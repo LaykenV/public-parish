@@ -2015,6 +2015,13 @@ button.pp-area-row:hover {
   color: var(--primary);
 }
 
+/* Explore keeps its controls on screen while results load, so the shared
+   page loader does not hide the footer here. Left visible, the footer paints
+   under the spinner and then jumps down when the results arrive. */
+.resident-loading-content:has(.pp-explore-loading) > .resident-footer {
+  visibility: hidden;
+}
+
 @media (min-width: 64.0625rem) {
   .pp-explore-page .pp-result-sequence,
   .pp-explore-page .pp-card-grid {
