@@ -84,9 +84,12 @@ below come from code and public data, not from the monitoring ledger.
   GitHub Actions workflow had run since the November 10 deploy.
 - SpaceX and Boyce showed "Next review planned Sep 18, 2026" and the ten
   ballot measures showed September 17. Past meetings still read "Scheduled".
-- A sample of 30 published citations all held, seven with a caveat. The
-  Amendment 5 evidence excerpt shows a sentence the Act strikes through as
-  live text.
+- A sample of 30 published citations all held, seven with a caveat. A
+  separate check of the ten ballot Acts found six measure pages whose Act
+  excerpt shows struck-through text as plain text: Amendments 1, 2, 4, 5, 7
+  and 9. The Acts print deletions in struck-through type, and the saved text
+  drops the marks. On Amendment 2, two page statements say "prior year's
+  maximum authorized millage rate". Act 273 strikes "prior year's".
 - Checks passed: typecheck, lint, build, the vitest suite apart from the
   flaky test below, and the owner and reading browser suites on Chromium.
   `convex/issues.test.ts` fails about
@@ -131,8 +134,11 @@ None of these are done.
 - [ ] Decide whether a document that fails the same way week after week
   gets a terminal state, so one blocked file stops freezing a body's
   completed-check date.
-- [ ] Check each ballot Act excerpt for struck-through text shown as live
-  text, starting with Amendment 5 (Act 606).
+- [ ] Correct the ballot pages that show struck-through Act text as plain
+  text. Amendment 2 first: two statements repeat words Act 273 deletes.
+  Then the excerpts on Amendments 1, 4 and 5, where the struck words change
+  how the proposal reads. Amendments 7 and 9 are minor. This is story data,
+  so it goes through the reviewed story pipeline.
 - [ ] Decide on a smaller Meta story image. `convex/stories/ownerMedia.ts`
   accepts only the approved PNG.
 - [ ] Fix Explore's "Scheduled" filter in its own pull request. It runs on
