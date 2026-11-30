@@ -11,8 +11,13 @@ import {
   overrideGatewayTokenMinterForTests,
   resetGatewayTokenMinterForTests,
 } from './ai/chatCompletions'
-import { expectedIssueReviewVerdictV1 } from './issues/contractV1'
+import {
+  expectedIssueReviewVerdictV1,
+  schemaNameForIssueCandidateV1,
+  schemaNameForIssueReviewV1,
+} from './issues/contractV1'
 import type { IssueCandidateV1 } from './issues/contractV1'
+import { MODEL_STEP_RETRY } from './pipeline/state'
 import schema from './schema'
 import { sha256HexOfText } from './sources/hashing'
 
@@ -20,6 +25,8 @@ const modules = import.meta.glob('./**/*.ts')
 const GATEWAY_URL = 'https://ai-gateway.convex.dev/v1/chat/completions'
 const TERRA_MODEL = 'openai/gpt-6.1-terra'
 const LUNA_MODEL = 'openai/gpt-6-luna'
+const LINKER_SCHEMA = schemaNameForIssueCandidateV1()
+const REVIEWER_SCHEMA = schemaNameForIssueReviewV1()
 const SHARED_COUNTERPARTY = 'Terrebonne Parish Consolidated Government'
 
 type TestConvex = TestConvexForDataModelAndIdentity<DataModel>
@@ -656,11 +663,31 @@ function issueReview(
   }
 }
 
+function gatewaySchemaName(request: Record<string, unknown>): string {
+  const format = request.response_format as
+    | { json_schema?: { name?: unknown } }
+    | undefined
+  const name = format?.json_schema?.name
+  if (typeof name !== 'string') {
+    throw new Error('Gateway request has no response_format.json_schema.name')
+  }
+  return name
+}
+
+// Answers each gateway request with the next reply stubbed for the schema the
+// request names, repeating that schema's last reply once its list runs out.
+// Picking by schema, not by call order, matters because the linker and
+// reviewer steps run with workpool retries on. convex-test's storage write
+// checks a global "in a transaction" flag, so an action's ctx.storage.store
+// that runs while a timer-fired workpool mutation holds the lock skips its own
+// transaction and throws once that mutation commits. The workpool then retries
+// the step, and the retry must get its own schema's reply, not the next one.
 function stubIssueFetch(
-  responses: Array<{ model: string; content: unknown }>,
+  responses: Array<{ schema: string; model: string; content: unknown }>,
   requests: Array<Record<string, unknown>> = [],
 ) {
-  let call = 0
+  let total = 0
+  const callsBySchema = new Map<string, number>()
   const fetchMock = vi.fn(
     async (input: string | URL | Request, init?: RequestInit) => {
       const url =
@@ -670,12 +697,20 @@ function stubIssueFetch(
             ? input.toString()
             : input.url
       if (url !== GATEWAY_URL) throw new Error(`Unexpected URL ${url}`)
-      requests.push(JSON.parse(String(init?.body)))
-      const response = responses[Math.min(call, responses.length - 1)]
-      call += 1
+      const request = JSON.parse(String(init?.body)) as Record<string, unknown>
+      requests.push(request)
+      const schemaName = gatewaySchemaName(request)
+      const replies = responses.filter((reply) => reply.schema === schemaName)
+      if (replies.length === 0) {
+        throw new Error(`No stubbed gateway reply for schema ${schemaName}`)
+      }
+      const call = callsBySchema.get(schemaName) ?? 0
+      callsBySchema.set(schemaName, call + 1)
+      const response = replies[Math.min(call, replies.length - 1)]
+      total += 1
       return new Response(
         JSON.stringify({
-          id: `issue-response-${call}`,
+          id: `issue-response-${total}`,
           object: 'chat.completion',
           model: response.model,
           choices: [
@@ -737,8 +772,8 @@ test('two atomic decisions publish one cited issue, score, timeline, and materia
   const requests: Array<Record<string, unknown>> = []
   const fetchMock = stubIssueFetch(
     [
-      { model: TERRA_MODEL, content: candidate },
-      { model: LUNA_MODEL, content: issueReview(candidate) },
+      { schema: LINKER_SCHEMA, model: TERRA_MODEL, content: candidate },
+      { schema: REVIEWER_SCHEMA, model: LUNA_MODEL, content: issueReview(candidate) },
     ],
     requests,
   )
@@ -749,6 +784,32 @@ test('two atomic decisions publish one cited issue, score, timeline, and materia
     { runId: started.runId },
   )
   expect(evidence.run?.state).toBe('succeeded')
+  // Each model step runs with workpool retries on. Under convex-test an
+  // action's storage write can land outside its transaction and throw (see
+  // stubIssueFetch), so a step can run twice. A retry resends the same request
+  // and records its own aiCalls row, so check per step instead of a fixed total.
+  const linkerRequests = requests.filter(
+    (request) => gatewaySchemaName(request) === LINKER_SCHEMA,
+  )
+  const reviewerRequests = requests.filter(
+    (request) => gatewaySchemaName(request) === REVIEWER_SCHEMA,
+  )
+  expect(linkerRequests.length).toBeGreaterThanOrEqual(1)
+  expect(reviewerRequests.length).toBeGreaterThanOrEqual(1)
+  // No step may call the gateway more often than its retry policy allows.
+  expect(linkerRequests.length).toBeLessThanOrEqual(MODEL_STEP_RETRY.maxAttempts)
+  expect(reviewerRequests.length).toBeLessThanOrEqual(
+    MODEL_STEP_RETRY.maxAttempts,
+  )
+  // The reviewer needs the linker's candidate, so the linker asks first.
+  expect(gatewaySchemaName(requests[0])).toBe(LINKER_SCHEMA)
+  expect(linkerRequests.length + reviewerRequests.length).toBe(requests.length)
+  for (const request of linkerRequests) {
+    expect(request).toEqual(linkerRequests[0])
+  }
+  for (const request of reviewerRequests) {
+    expect(request).toEqual(reviewerRequests[0])
+  }
   expect(evidence.build).toMatchObject({
     state: 'published',
     modelRole: 'MODEL_STRONG',
@@ -789,7 +850,13 @@ test('two atomic decisions publish one cited issue, score, timeline, and materia
       maxPoints: 20,
     }),
   ])
-  expect(evidence.aiCalls).toHaveLength(2)
+  expect(evidence.aiCalls).toHaveLength(requests.length)
+  expect(
+    evidence.aiCalls.filter((call) => call.modelRole === 'MODEL_STRONG'),
+  ).toHaveLength(linkerRequests.length)
+  expect(
+    evidence.aiCalls.filter((call) => call.modelRole === 'MODEL_FAST'),
+  ).toHaveLength(reviewerRequests.length)
   expect(evidence.issueVersion).toMatchObject({
     version: 1,
     mode: 'full',
@@ -825,7 +892,7 @@ test('two atomic decisions publish one cited issue, score, timeline, and materia
         decision.citations.length === 6,
     ),
   ).toBe(true)
-  expect(requests[0]).toMatchObject({
+  expect(linkerRequests[0]).toMatchObject({
     model: TERRA_MODEL,
     reasoning_effort: 'high',
     response_format: {
@@ -833,33 +900,36 @@ test('two atomic decisions publish one cited issue, score, timeline, and materia
       json_schema: { name: 'public_parish_issue_candidate_v1', strict: true },
     },
   })
-  expect(JSON.stringify(requests[0].messages)).toContain(
+  expect(JSON.stringify(linkerRequests[0].messages)).toContain(
     'copy its corresponding output field exactly, character for character',
   )
-  expect(JSON.stringify(requests[0].messages)).toContain(
+  expect(JSON.stringify(linkerRequests[0].messages)).toContain(
     'must state the documented consequence',
   )
-  expect(JSON.stringify(requests[0].messages)).toContain(
+  expect(JSON.stringify(linkerRequests[0].messages)).toContain(
     'support every actor, action, outcome, descriptor, date, amount, place, and relationship',
   )
-  expect(JSON.stringify(requests[0].messages)).toContain(
+  expect(JSON.stringify(linkerRequests[0].messages)).toContain(
     'cite both the action being considered and the cited outcome or vote',
   )
-  expect(JSON.stringify(requests[0].messages)).toContain(
+  expect(JSON.stringify(linkerRequests[0].messages)).toContain(
     'cite an excerpt that names that actor or remove the actor',
   )
-  expect(JSON.stringify(requests[0].messages)).toContain(
+  expect(JSON.stringify(linkerRequests[0].messages)).toContain(
     'Cite both the shared subject and the documented action or outcome',
   )
-  expect(requests[1]).toMatchObject({
+  expect(reviewerRequests[0]).toMatchObject({
     model: LUNA_MODEL,
     response_format: {
       type: 'json_schema',
       json_schema: { name: 'public_parish_issue_review_v1', strict: true },
     },
   })
-  expect(JSON.stringify(requests[1].messages)).not.toContain('SOURCE BEGIN')
+  expect(JSON.stringify(reviewerRequests[0].messages)).not.toContain(
+    'SOURCE BEGIN',
+  )
 
+  const callsBeforeReplay = requests.length
   const replay = await t.mutation(internal.operations.issues.startIssueBuild, {
     recordIds: [...seeded.recordIds].reverse(),
     trigger: 'manual_issue_build',
@@ -869,14 +939,14 @@ test('two atomic decisions publish one cited issue, score, timeline, and materia
     issueBuildId: started.issueBuildId,
     reused: true,
   })
-  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(fetchMock).toHaveBeenCalledTimes(callsBeforeReplay)
 })
 
 test('a generic title-level similarity signal fails before independent review', async () => {
   const t = await initTest()
   const seeded = await seedIssueInput(t)
   const candidate = issueCandidate(seeded, { genericSignal: true })
-  const fetchMock = stubIssueFetch([{ model: TERRA_MODEL, content: candidate }])
+  const fetchMock = stubIssueFetch([{ schema: LINKER_SCHEMA, model: TERRA_MODEL, content: candidate }])
 
   const started = await startAndDrain(t, seeded.recordIds)
   const evidence = await t.query(
@@ -899,7 +969,7 @@ test('the home jurisdiction cannot be the only shared signal', async () => {
   const t = await initTest()
   const seeded = await seedIssueInput(t)
   const candidate = issueCandidate(seeded, { jurisdictionSignal: true })
-  const fetchMock = stubIssueFetch([{ model: TERRA_MODEL, content: candidate }])
+  const fetchMock = stubIssueFetch([{ schema: LINKER_SCHEMA, model: TERRA_MODEL, content: candidate }])
 
   const started = await startAndDrain(t, seeded.recordIds)
   const evidence = await t.query(
@@ -922,9 +992,9 @@ test('a failed issue build can retry the same deterministic input', async () => 
   const rejectedCandidate = issueCandidate(seeded, { genericSignal: true })
   const acceptedCandidate = issueCandidate(seeded)
   const fetchMock = stubIssueFetch([
-    { model: TERRA_MODEL, content: rejectedCandidate },
-    { model: TERRA_MODEL, content: acceptedCandidate },
-    { model: LUNA_MODEL, content: issueReview(acceptedCandidate) },
+    { schema: LINKER_SCHEMA, model: TERRA_MODEL, content: rejectedCandidate },
+    { schema: LINKER_SCHEMA, model: TERRA_MODEL, content: acceptedCandidate },
+    { schema: REVIEWER_SCHEMA, model: LUNA_MODEL, content: issueReview(acceptedCandidate) },
   ])
 
   const failed = await startAndDrain(t, seeded.recordIds)
@@ -961,7 +1031,7 @@ test('a contract-invalid linker response keeps its raw evidence', async () => {
   )
   if (!rationaleFact) throw new Error('Public-assets rationale fact is missing')
   rationaleFact.value = 'The decisions transfer public pickup trucks.'
-  const fetchMock = stubIssueFetch([{ model: TERRA_MODEL, content: candidate }])
+  const fetchMock = stubIssueFetch([{ schema: LINKER_SCHEMA, model: TERRA_MODEL, content: candidate }])
 
   const started = await startAndDrain(t, seeded.recordIds)
   const evidence = await t.query(
@@ -987,7 +1057,7 @@ test('a link reason with evidence from only its own record fails before review',
   )
   if (!firstLinkFact) throw new Error('First link fact is missing')
   firstLinkFact.citationIds = [seeded.citationsByRecord[0].titleCitationId]
-  const fetchMock = stubIssueFetch([{ model: TERRA_MODEL, content: candidate }])
+  const fetchMock = stubIssueFetch([{ schema: LINKER_SCHEMA, model: TERRA_MODEL, content: candidate }])
 
   const started = await startAndDrain(t, seeded.recordIds)
   const evidence = await t.query(
@@ -1040,8 +1110,8 @@ test('an unsupported importance factor contributes zero without reducing another
     '/importanceFactors/public_assets/rationale': 'unsupported',
   })
   stubIssueFetch([
-    { model: TERRA_MODEL, content: candidate },
-    { model: LUNA_MODEL, content: review },
+    { schema: LINKER_SCHEMA, model: TERRA_MODEL, content: candidate },
+    { schema: REVIEWER_SCHEMA, model: LUNA_MODEL, content: review },
   ])
 
   const started = await startAndDrain(t, seeded.recordIds)
@@ -1074,7 +1144,7 @@ test('the independent issue reviewer cannot use the linking model', async () => 
   const t = await initTest(TERRA_MODEL)
   const seeded = await seedIssueInput(t)
   const candidate = issueCandidate(seeded)
-  const fetchMock = stubIssueFetch([{ model: TERRA_MODEL, content: candidate }])
+  const fetchMock = stubIssueFetch([{ schema: LINKER_SCHEMA, model: TERRA_MODEL, content: candidate }])
 
   const started = await startAndDrain(t, seeded.recordIds)
   const evidence = await t.query(
@@ -1095,8 +1165,9 @@ test('unsupported core issue evidence writes history without a current pointer',
   const seeded = await seedIssueInput(t)
   const candidate = issueCandidate(seeded)
   stubIssueFetch([
-    { model: TERRA_MODEL, content: candidate },
+    { schema: LINKER_SCHEMA, model: TERRA_MODEL, content: candidate },
     {
+      schema: REVIEWER_SCHEMA,
       model: LUNA_MODEL,
       content: issueReview(candidate, { '/summary': 'unsupported' }),
     },
@@ -1125,8 +1196,8 @@ test('a published decision refresh creates one new issue version and replays wit
   const seeded = await seedIssueInput(t)
   const firstCandidate = issueCandidate(seeded)
   stubIssueFetch([
-    { model: TERRA_MODEL, content: firstCandidate },
-    { model: LUNA_MODEL, content: issueReview(firstCandidate) },
+    { schema: LINKER_SCHEMA, model: TERRA_MODEL, content: firstCandidate },
+    { schema: REVIEWER_SCHEMA, model: LUNA_MODEL, content: issueReview(firstCandidate) },
   ])
   const firstStarted = await startAndDrain(t, seeded.recordIds)
   const firstEvidence = await t.query(
@@ -1169,8 +1240,8 @@ test('a published decision refresh creates one new issue version and replays wit
   ).toEqual([])
   const refreshedCandidate = issueCandidate(refreshedInput)
   const refreshFetch = stubIssueFetch([
-    { model: TERRA_MODEL, content: refreshedCandidate },
-    { model: LUNA_MODEL, content: issueReview(refreshedCandidate) },
+    { schema: LINKER_SCHEMA, model: TERRA_MODEL, content: refreshedCandidate },
+    { schema: REVIEWER_SCHEMA, model: LUNA_MODEL, content: issueReview(refreshedCandidate) },
   ])
   await t.mutation(internal.operations.issues.refreshLinkedIssues, {
     recordId: seeded.recordIds[0],
@@ -1232,8 +1303,9 @@ test('a published decision refresh creates one new issue version and replays wit
   const withheldInput = await advanceCurrentVersions(t, refreshedInput)
   const withheldCandidate = issueCandidate(withheldInput)
   const withheldFetch = stubIssueFetch([
-    { model: TERRA_MODEL, content: withheldCandidate },
+    { schema: LINKER_SCHEMA, model: TERRA_MODEL, content: withheldCandidate },
     {
+      schema: REVIEWER_SCHEMA,
       model: LUNA_MODEL,
       content: issueReview(withheldCandidate, { '/summary': 'unsupported' }),
     },
@@ -1271,7 +1343,7 @@ test('an extension retains the original issue URL and old members beyond the mod
   const t = await initTest()
   const seeded = await seedIssueInput(t)
   const candidate = issueCandidate(seeded)
-  stubIssueFetch([{ model: TERRA_MODEL, content: candidate }, { model: LUNA_MODEL, content: issueReview(candidate) }])
+  stubIssueFetch([{ schema: LINKER_SCHEMA, model: TERRA_MODEL, content: candidate }, { schema: REVIEWER_SCHEMA, model: LUNA_MODEL, content: issueReview(candidate) }])
   const started = await startAndDrain(t, seeded.recordIds)
   const first = await t.query(internal.operations.issues.readIssueBuildEvidence, { runId: started.runId })
   const issueId = first.issue!._id
@@ -1292,7 +1364,7 @@ test('an extension retains the original issue URL and old members beyond the mod
     }
   })
   vi.unstubAllGlobals()
-  stubIssueFetch([{ model: TERRA_MODEL, content: candidate }, { model: LUNA_MODEL, content: issueReview(candidate) }])
+  stubIssueFetch([{ schema: LINKER_SCHEMA, model: TERRA_MODEL, content: candidate }, { schema: REVIEWER_SCHEMA, model: LUNA_MODEL, content: issueReview(candidate) }])
   const extension = await t.mutation(internal.operations.issues.startIssueBuild, { recordIds: seeded.recordIds, targetIssueId: issueId, trigger: 'decision_published' })
   vi.useFakeTimers()
   await t.finishAllScheduledFunctions(vi.runAllTimers)
@@ -1308,7 +1380,7 @@ test('an automatic extension with too many changed members stays visible for att
   const t = await initTest()
   const seeded = await seedIssueInput(t)
   const candidate = issueCandidate(seeded)
-  stubIssueFetch([{ model: TERRA_MODEL, content: candidate }, { model: LUNA_MODEL, content: issueReview(candidate) }])
+  stubIssueFetch([{ schema: LINKER_SCHEMA, model: TERRA_MODEL, content: candidate }, { schema: REVIEWER_SCHEMA, model: LUNA_MODEL, content: issueReview(candidate) }])
   const started = await startAndDrain(t, seeded.recordIds)
   const { proposalId, matches } = await t.run(async ctx => {
     const record = (await ctx.db.get(seeded.recordIds[0]))!
@@ -1330,7 +1402,7 @@ test('a proposal reuses an issue refresh that already accepted the same publicat
   const t = await initTest()
   const seeded = await seedIssueInput(t)
   const candidate = issueCandidate(seeded)
-  stubIssueFetch([{ model: TERRA_MODEL, content: candidate }, { model: LUNA_MODEL, content: issueReview(candidate) }])
+  stubIssueFetch([{ schema: LINKER_SCHEMA, model: TERRA_MODEL, content: candidate }, { schema: REVIEWER_SCHEMA, model: LUNA_MODEL, content: issueReview(candidate) }])
   const started = await startAndDrain(t, seeded.recordIds)
   const proposalId = await t.run(async ctx => {
     const record = (await ctx.db.get(seeded.recordIds[0]))!
@@ -1346,7 +1418,7 @@ test.each([0, 2])('a stale proposal build retries only within its two-attempt bo
   const t = await initTest()
   const seeded = await seedIssueInput(t)
   const candidate = issueCandidate(seeded)
-  stubIssueFetch([{ model: TERRA_MODEL, content: candidate }, { model: LUNA_MODEL, content: issueReview(candidate) }])
+  stubIssueFetch([{ schema: LINKER_SCHEMA, model: TERRA_MODEL, content: candidate }, { schema: REVIEWER_SCHEMA, model: LUNA_MODEL, content: issueReview(candidate) }])
   const started = await startAndDrain(t, seeded.recordIds)
   const ids = await t.run(async ctx => {
     const original = (await ctx.db.get(started.issueBuildId))!
@@ -1377,7 +1449,7 @@ test('an interrupted scan resumes accepted matches without duplicating the publi
   vi.stubEnv('SOURCE_MONITORING_ENABLED', 'true')
   const seeded = await seedIssueInput(t)
   const candidate = issueCandidate(seeded)
-  stubIssueFetch([{ model: TERRA_MODEL, content: candidate }, { model: LUNA_MODEL, content: issueReview(candidate) }])
+  stubIssueFetch([{ schema: LINKER_SCHEMA, model: TERRA_MODEL, content: candidate }, { schema: REVIEWER_SCHEMA, model: LUNA_MODEL, content: issueReview(candidate) }])
   const started = await startAndDrain(t, seeded.recordIds)
   const proposalId = await t.run(ctx => ctx.db.insert('issueLinkProposals', { recordId: seeded.recordIds[0], publicationVersionId: seeded.currentVersionIds[0], originRunId: started.runId, state: 'pending', scanComplete: true, cursor: 'accepted-cursor', matchedRecordIds: [seeded.recordIds[1]], scanned: 10, scanPages: 1, errorClass: 'monitoring_daily_limit', retryAt: 0, recoveryAttempts: 2, startedAt: Date.now(), updatedAt: Date.now() }))
   vi.useFakeTimers()
@@ -1393,7 +1465,7 @@ test.each([0, 2])('malformed issue builds retry at most twice, prior attempts %s
   const t = await initTest()
   const seeded = await seedIssueInput(t)
   const candidate = issueCandidate(seeded)
-  stubIssueFetch([{ model: TERRA_MODEL, content: candidate }, { model: LUNA_MODEL, content: issueReview(candidate) }])
+  stubIssueFetch([{ schema: LINKER_SCHEMA, model: TERRA_MODEL, content: candidate }, { schema: REVIEWER_SCHEMA, model: LUNA_MODEL, content: issueReview(candidate) }])
   const started = await startAndDrain(t, seeded.recordIds)
   const proposalId = await t.run(async ctx => {
     await ctx.db.patch(started.issueBuildId, { state: 'failed', errorClass: 'schema_invalid' })
@@ -1420,8 +1492,8 @@ test('selected parish issues survive newer issue rows in another parish', async 
   const seeded = await seedIssueInput(t)
   const candidate = issueCandidate(seeded)
   stubIssueFetch([
-    { model: TERRA_MODEL, content: candidate },
-    { model: LUNA_MODEL, content: issueReview(candidate) },
+    { schema: LINKER_SCHEMA, model: TERRA_MODEL, content: candidate },
+    { schema: REVIEWER_SCHEMA, model: LUNA_MODEL, content: issueReview(candidate) },
   ])
   const started = await startAndDrain(t, seeded.recordIds)
   const evidence = await t.query(internal.operations.issues.readIssueBuildEvidence, { runId: started.runId })
@@ -1463,8 +1535,8 @@ test('Home leads with the strongest cited consequence and keeps its citations', 
   const seeded = await seedIssueInput(t)
   const candidate = issueCandidate(seeded)
   stubIssueFetch([
-    { model: TERRA_MODEL, content: candidate },
-    { model: LUNA_MODEL, content: issueReview(candidate) },
+    { schema: LINKER_SCHEMA, model: TERRA_MODEL, content: candidate },
+    { schema: REVIEWER_SCHEMA, model: LUNA_MODEL, content: issueReview(candidate) },
   ])
   const started = await startAndDrain(t, seeded.recordIds)
   const evidence = await t.query(internal.operations.issues.readIssueBuildEvidence, { runId: started.runId })
@@ -1494,8 +1566,8 @@ test('an issue whose consequence no longer cites current evidence stays off Home
   const seeded = await seedIssueInput(t)
   const candidate = issueCandidate(seeded)
   stubIssueFetch([
-    { model: TERRA_MODEL, content: candidate },
-    { model: LUNA_MODEL, content: issueReview(candidate) },
+    { schema: LINKER_SCHEMA, model: TERRA_MODEL, content: candidate },
+    { schema: REVIEWER_SCHEMA, model: LUNA_MODEL, content: issueReview(candidate) },
   ])
   const started = await startAndDrain(t, seeded.recordIds)
   const evidence = await t.query(internal.operations.issues.readIssueBuildEvidence, { runId: started.runId })
@@ -1527,8 +1599,8 @@ test('Home selects older consequences beyond forty newer issues and repairs lega
   const seeded = await seedIssueInput(t)
   const candidate = issueCandidate(seeded)
   stubIssueFetch([
-    { model: TERRA_MODEL, content: candidate },
-    { model: LUNA_MODEL, content: issueReview(candidate) },
+    { schema: LINKER_SCHEMA, model: TERRA_MODEL, content: candidate },
+    { schema: REVIEWER_SCHEMA, model: LUNA_MODEL, content: issueReview(candidate) },
   ])
   await startAndDrain(t, seeded.recordIds)
   const original = (await t.query(api.resident.evidence.listPublishedIssues, {}))[0]
