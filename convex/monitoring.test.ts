@@ -271,6 +271,21 @@ test('continuation rejects different locator fragments of an already inventoried
   expect(inventoryContract({ ...inventory, targets: [{ printedId: '2026-15', title: 'Library repairs', excerpt: '2026-15 Library repairs' }] }, source, 'Test Council', [prior])).toBeNull()
 })
 
+test('public coverage health returns the raw estimate beside its sentence, so the page can tell when the date has passed', async () => {
+  const { t, registryId, proposalId } = await monitoringFixture()
+  const expectedBy = Date.parse('2026-10-29')
+  await t.run(async ctx => {
+    await ctx.db.insert('sourceExpectations', { registryId, proposalId, sourceKind: 'agenda', cadence: 'monthly', basis: 'inferred', expectedFrom: expectedBy - 7 * DAY, expectedBy, createdAt: 1 })
+  })
+  const bodies = (await t.query(api.coverage.publicHealth.regions, {})).flatMap(region => region.bodies)
+  const dated = bodies.find(body => body.id === 'lafayette-city-council')
+  expect(dated?.nextExpected).toEqual({ sourceKind: 'agenda', by: '2026-10-29' })
+  expect(dated?.nextExpectedArtifact).toBe('agenda expected by 2026-10-29, based on observed cadence. This is an estimate.')
+  const undated = bodies.find(body => body.id === 'youngsville-city-council')
+  expect(undated?.nextExpectedArtifact).toBe('The official sources have not established the next artifact date.')
+  expect(undated).not.toHaveProperty('nextExpected')
+})
+
 test.each([false, true])('cadence incidents require a completed initial inventory: %s', async baselineComplete => {
   const { t, runId, policyId, registryId, proposalId } = await monitoringFixture()
   await t.run(async ctx => {
