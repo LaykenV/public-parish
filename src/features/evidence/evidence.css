@@ -681,6 +681,10 @@
   margin: 0;
 }
 
+.ev-fields dl {
+  margin: 0;
+}
+
 .ev-fields .ev-claim {
   padding-block: 0.7rem;
   border-top: 1px solid var(--border);

@@ -220,19 +220,24 @@ function DecisionView({
 
         <div className="ev-column">
           <Section id="fields" title="Accepted details">
-            <dl className="ev-fields">
+            {/* One list per pair. A single outer dl would hold each claim's
+                wrapper and source button, which a dl may not contain, and
+                screen readers would lose the label for each value. */}
+            <div className="ev-fields">
               {decision.fields.map((field) => (
                 <Claim citationId={field.citationId} key={field.label}>
-                  <dt>{field.label}</dt>
-                  <dd>
-                    {field.value}
-                    {field.note ? (
-                      <span className="ev-field-note">{field.note}</span>
-                    ) : null}
-                  </dd>
+                  <dl>
+                    <dt>{field.label}</dt>
+                    <dd>
+                      {field.value}
+                      {field.note ? (
+                        <span className="ev-field-note">{field.note}</span>
+                      ) : null}
+                    </dd>
+                  </dl>
                 </Claim>
               ))}
-            </dl>
+            </div>
           </Section>
 
           <Section id="official-title" title="Official item title">
