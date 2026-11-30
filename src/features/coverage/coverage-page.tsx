@@ -16,11 +16,12 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 
 import { formatDate } from '../discovery/format'
+import { localDay } from '../discovery/live-publications'
 import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { FollowAction } from '../following/follow-action'
 import type { CoverageBody, CoverageState } from './contracts'
-import { coverageStateDescription } from './contracts'
+import { coverageStateDescription, expectedArtifactNote } from './contracts'
 import type {
   CoveragePageData,
   CoverageRequestPageData,
@@ -185,7 +186,7 @@ function CoverageBodyRow({
             <CalendarClockIcon aria-hidden="true" />
             Next expected artifact
           </dt>
-          <dd>{body.nextExpectedArtifact ?? 'Not known'}</dd>
+          <dd>{expectedArtifactNote(body, localDay())}</dd>
         </div>
       </dl>
 

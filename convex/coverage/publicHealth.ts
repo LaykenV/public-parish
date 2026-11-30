@@ -4,7 +4,7 @@ import { env, query } from '../_generated/server'
 import { PUBLIC_BODY_LABELS } from './labels'
 import { listRootManifests } from './roots'
 
-const bodyView = v.object({ id: v.string(), name: v.string(), state: v.union(v.literal('Supported'), v.literal('Degraded'), v.literal('Paused'), v.literal('Validating sources'), v.literal('Not supported')), sourceKinds: v.array(v.string()), lastSuccessfulCheck: v.optional(v.string()), nextExpectedArtifact: v.optional(v.string()), limitation: v.string(), followAvailable: v.boolean() })
+const bodyView = v.object({ id: v.string(), name: v.string(), state: v.union(v.literal('Supported'), v.literal('Degraded'), v.literal('Paused'), v.literal('Validating sources'), v.literal('Not supported')), sourceKinds: v.array(v.string()), lastSuccessfulCheck: v.optional(v.string()), nextExpectedArtifact: v.optional(v.string()), nextExpected: v.optional(v.object({ sourceKind: v.string(), by: v.string() })), limitation: v.string(), followAvailable: v.boolean() })
 export const regions = query({
   args: {}, returns: v.array(v.object({ name: v.string(), bodies: v.array(bodyView) })),
   handler: async ctx => {
@@ -19,7 +19,9 @@ export const regions = query({
       const state = status === 'supported' && proposal ? 'Supported' as const : status === 'degraded' ? 'Degraded' as const : status === 'paused' ? 'Paused' as const : 'Validating sources' as const
       const expectations = registry ? await ctx.db.query('sourceExpectations').withIndex('by_registry_and_source_kind', q => q.eq('registryId', registry._id)).take(30) : []
       const next = expectations.filter(item => item.expectedBy !== undefined).sort((a, b) => a.expectedBy! - b.expectedBy!)[0]
-      const nextExpectedArtifact = next ? `${next.sourceKind} expected by ${new Date(next.expectedBy!).toISOString().slice(0, 10)}, based on observed cadence. This is an estimate.` : 'The official sources have not established the next artifact date.'
+      // The raw estimate goes out too. A query cannot read today's date, so the page decides whether it has passed.
+      const nextExpectedBy = next ? new Date(next.expectedBy!).toISOString().slice(0, 10) : undefined
+      const nextExpectedArtifact = next ? `${next.sourceKind} expected by ${nextExpectedBy}, based on observed cadence. This is an estimate.` : 'The official sources have not established the next artifact date.'
       const last = policy?.lastCompletedAt ?? registry?.lastHealthyAt
       const limitation = state === 'Supported'
         ? `Coverage includes ${registry?.sourceKinds.join(', ') || 'the approved source types'} for this body. ${policy?.enabled && env.SOURCE_MONITORING_ENABLED === 'true' ? 'Scheduled checks depend on available processing capacity. Use the last successful check to assess freshness.' : 'An owner currently starts source updates.'} Other bodies and source types are not implied.`
@@ -27,7 +29,7 @@ export const regions = query({
         : state === 'Paused' ? 'Source monitoring is paused. Previously accepted evidence remains available with its dates.'
         : 'This body has not completed the publication and coverage checks. A reachable source page alone does not establish support.'
       const region = regions.get(manifest.jurisdictionSlug) ?? { name: manifest.jurisdictionSlug === 'louisiana' ? 'Statewide' : manifest.jurisdictionName, bodies: [] }
-      region.bodies.push({ id: manifest.bodyKey, name: PUBLIC_BODY_LABELS[manifest.bodyKey]?.displayName ?? manifest.bodyName, state, sourceKinds: registry?.sourceKinds ?? [], ...(last ? { lastSuccessfulCheck: new Date(last).toISOString() } : {}), nextExpectedArtifact, limitation, followAvailable: state === 'Supported' })
+      region.bodies.push({ id: manifest.bodyKey, name: PUBLIC_BODY_LABELS[manifest.bodyKey]?.displayName ?? manifest.bodyName, state, sourceKinds: registry?.sourceKinds ?? [], ...(last ? { lastSuccessfulCheck: new Date(last).toISOString() } : {}), nextExpectedArtifact, ...(next && nextExpectedBy ? { nextExpected: { sourceKind: next.sourceKind, by: nextExpectedBy } } : {}), limitation, followAvailable: state === 'Supported' })
       regions.set(manifest.jurisdictionSlug, region)
     }
     return [...regions.values()]
