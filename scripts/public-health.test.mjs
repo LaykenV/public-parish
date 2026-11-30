@@ -54,6 +54,13 @@ describe('weekly public health check', () => {
     expect(summary).toContain('A pass does not mean coverage is healthy.')
   })
 
+  it('fails when the baseline has lost its age limit', () => {
+    const { maxAgeDays: _dropped, ...noLimit } = baseline
+    expect(assessPublicHealth(regions(...healthy()), noLimit, NOW).problems).toEqual([
+      'The baseline has no usable maxAgeDays. Fix the baseline.',
+    ])
+  })
+
   it('fails on a baseline state it does not know', () => {
     const typo = { ...baseline, bodies: { ...baseline.bodies, current: { state: 'Suported' } } }
     expect(assessPublicHealth(regions(...healthy()), typo, NOW).problems).toContain(

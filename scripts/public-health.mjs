@@ -21,6 +21,10 @@ export function assessPublicHealth(regions, baseline, now) {
   const rows = []
   const problems = []
   const improved = []
+  // Without a limit, `age > undefined` is always false and stopped checks would pass.
+  if (!(Number.isFinite(baseline.maxAgeDays) && baseline.maxAgeDays > 0)) {
+    problems.push('The baseline has no usable maxAgeDays. Fix the baseline.')
+  }
   for (const [id, expected] of Object.entries(baseline.bodies)) {
     // A misspelled baseline state would rank below everything and silence the body.
     if (!(expected.state in RANK)) problems.push(`${id} has an unknown baseline state "${expected.state}". Fix the baseline.`)
