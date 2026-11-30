@@ -190,6 +190,9 @@ describe('a scheduled record after its date', () => {
   it('keeps Scheduled on a decision and meeting through the meeting day', () => {
     const decision = toDecisionFixture(publishedDecision, '2026-09-16')
     expect(decision?.decision.state).toBe('Scheduled')
+    expect(
+      decision?.decision.fields.find((field) => field.label === 'Current state'),
+    ).not.toHaveProperty('note')
     const data = toMeetingFixture(publishedMeeting, '2026-09-15')
     expect(data?.fixture.meeting.status).toBe('Scheduled')
     expect(data?.fixture.meeting.decisions[0].state).toBe('Scheduled')
@@ -198,9 +201,14 @@ describe('a scheduled record after its date', () => {
   it('says Date passed on a decision and meeting after the meeting day', () => {
     const decision = toDecisionFixture(past, today)
     expect(decision?.decision.state).toBe('Date passed')
-    expect(
-      decision?.decision.fields.find((field) => field.label === 'Current state')?.value,
-    ).toBe('Date passed')
+    const current = decision?.decision.fields.find(
+      (field) => field.label === 'Current state',
+    )
+    expect(current?.value).toBe('Date passed')
+    // The row cites the agenda, so it says what the agenda supports.
+    expect(current?.note).toBe(
+      'The cited agenda scheduled this item for the meeting date, which has passed. Public Parish has not published a later record.',
+    )
     const data = toMeetingFixture(meeting, today)
     expect(data?.fixture.meeting.status).toBe('Date passed')
     expect(data?.fixture.meeting.decisions[0].state).toBe('Date passed')

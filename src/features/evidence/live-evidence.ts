@@ -192,6 +192,13 @@ export function toDecisionFixture(
       citationId: citationFor('/lifecycleState'),
       label: 'Current state',
       value: state,
+      // The citation supports "scheduled". "Date passed" adds only today's
+      // date, so the row says which part the cited agenda supports.
+      ...(state === 'Date passed'
+        ? {
+            note: 'The cited agenda scheduled this item for the meeting date, which has passed. Public Parish has not published a later record.',
+          }
+        : {}),
     },
     ...published.affectedPlaces.map((place, index) => ({
       citationId: citationFor(`/affectedPlaces/${index}`),
