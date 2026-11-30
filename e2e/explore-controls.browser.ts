@@ -30,9 +30,13 @@ test('Explore keeps controls anchored while filter results load', async ({
     'aria-busy',
     'false',
   )
+  // The footer stays out of view until results arrive, so it cannot paint
+  // under the spinner and then jump down.
+  await expect(page.locator('.resident-footer')).toBeHidden()
   release()
   await expect(results).toHaveAttribute('aria-busy', 'false')
   await expect(results.locator('.pp-result-sequence > *').first()).toBeVisible()
+  await expect(page.locator('.resident-footer')).toBeVisible()
 
   hold = true
   const place = page.getByRole('button', { name: 'Place', exact: true })
