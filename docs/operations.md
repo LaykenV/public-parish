@@ -371,6 +371,32 @@ story review dates, failed Ask calls, delivery problems and public routes. Keep
 public explanations accurate when checks pause. Triage resident failures before
 new content. [Work](work.md) records findings and completion evidence.
 
+### Weekly public health check
+
+`.github/workflows/public-health.yml` runs every Monday and on demand. It
+runs `scripts/public-health.mjs`, which reads the public coverage query and
+compares each body with `scripts/public-health-baseline.json`. The run fails
+when a body's state is worse than the baseline records, when a body the
+baseline does not mark `stale` has had no successful check for more than
+`maxAgeDays`, or when a body is missing. GitHub emails the person who last
+changed the workflow's schedule line when a scheduled run fails, if their
+notification settings allow it. It reads public data only, uses no secret
+and spends nothing.
+
+The baseline records what was already degraded or stale on the day it was
+written, so those bodies do not fail every week. It is not a statement that
+they are healthy. A passing run means no body's state is worse than the
+baseline and no body outside the stale list went more than `maxAgeDays`
+without a check. It does not mean coverage is healthy, and a body already
+marked `stale` can get staler without a failure. The date it reads is the
+Coverage page's "Last successful check", which is the last finished pass
+when one exists and otherwise the last saved snapshot.
+
+When a body recovers, the run's summary lists it under "Better than the
+baseline". Tighten that entry then, or a later relapse will not fail. GitHub
+turns scheduled workflows off after 60 days without repository activity, so
+check that it still runs after a quiet stretch.
+
 The [historical runbook](archive/pre-stories-2026-09-07/docs/slice-9-operations-runbook.md)
 preserves old one-time commands and receipts. They are not current grants or
 instructions to replay a previous development or production exception.

@@ -1,0 +1,32 @@
+name: Public health regressions
+
+# Runs weekly and by hand. It reads the public coverage query and fails when
+# a body is worse off than scripts/public-health-baseline.json records. A
+# green run means nothing got worse than that baseline, not that coverage is
+# healthy. GitHub emails whoever last changed the schedule line when a
+# scheduled run fails, and turns scheduled workflows off after 60 days with
+# no repository activity.
+on:
+  schedule:
+    - cron: '17 14 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Compare public coverage health with the baseline
+        run: node scripts/public-health.mjs
