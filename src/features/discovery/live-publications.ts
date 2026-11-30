@@ -50,6 +50,41 @@ export function localDay(now: Date = new Date()): string {
   return `${now.getFullYear()}-${month}-${day}`
 }
 
+/** True when an ISO date's calendar day, as the source printed it, is before today. */
+export function isPastDay(
+  date: string | null | undefined,
+  today: string,
+): boolean {
+  const day = date?.match(/^\d{4}-\d{2}-\d{2}/)?.[0]
+  return day !== undefined && day < today
+}
+
+/**
+ * A "Scheduled" label is only true until its date. After that, Public Parish
+ * knows only that the date passed and it has published no later record.
+ */
+export function stateOnDay<TState extends string>(
+  state: TState,
+  date: string | null | undefined,
+  today: string,
+): TState | 'Date passed' {
+  return state === 'Scheduled' && isPastDay(date, today) ? 'Date passed' : state
+}
+
+/**
+ * The date a scheduled decision is scheduled for, when the record can tell.
+ * An agenda schedules its items for its own meeting. Minutes can schedule a
+ * later hearing, and no field carries that later date. So only an agenda
+ * record gets its meeting date here. Any other source, or an unknown one,
+ * gets no date and keeps "Scheduled".
+ */
+export function agendaMeetingDate(
+  sourceKind: string | null | undefined,
+  meetingAt: string | null | undefined,
+): string | undefined {
+  return sourceKind === 'agenda' ? (meetingAt ?? undefined) : undefined
+}
+
 export function issueEvidenceNote(issue: {
   decisionCount: number
   coverageStatus: string
@@ -65,9 +100,14 @@ export function issueEvidenceNote(issue: {
   return records
 }
 
-export function toIssueCard(issue: PublishedIssue): IssueCardData | null {
+export function toIssueCard(
+  issue: PublishedIssue,
+  today: string = localDay(),
+): IssueCardData | null {
   const placeSlug = issue.placeSlug === 'louisiana' ? 'louisiana' : toAreaSlug(issue.placeSlug)
   if (!placeSlug) return null
+  const nextAt = issue.nextKnownAction?.at ?? undefined
+  const nextPassed = isPastDay(nextAt, today)
 
   return {
     body: issue.bodyName,
@@ -79,16 +119,19 @@ export function toIssueCard(issue: PublishedIssue): IssueCardData | null {
     },
     href: `/issues/${encodeURIComponent(issue.slug)}`,
     latestOutcome:
-      !issue.nextKnownAction?.at && issue.latestMeetingAt
-        ? { date: issue.latestMeetingAt, label: 'Latest record' }
+      nextAt && nextPassed
+        ? { date: nextAt, label: 'Date passed' }
+        : !nextAt && issue.latestMeetingAt
+          ? { date: issue.latestMeetingAt, label: 'Latest record' }
+          : undefined,
+    nextDate:
+      nextAt && !nextPassed
+        ? { date: nextAt, label: 'Next known action' }
         : undefined,
-    nextDate: issue.nextKnownAction?.at
-      ? { date: issue.nextKnownAction.at, label: 'Next known action' }
-      : undefined,
     place: issue.placeName,
     placeSlug,
     slug: issue.slug,
-    state: toIssueLifecycleState(issue.lifecycleState),
+    state: stateOnDay(toIssueLifecycleState(issue.lifecycleState), nextAt, today),
     title: issue.title,
     topics: issue.topics,
     // The strongest cited consequence; the cited summary stands in when no
@@ -99,6 +142,7 @@ export function toIssueCard(issue: PublishedIssue): IssueCardData | null {
 
 export function toDecisionCard(
   decision: PublishedDecision,
+  today: string = localDay(),
 ): IssueCardData | null {
   const placeSlug = decision.placeSlug === 'louisiana' ? 'louisiana' : toAreaSlug(decision.placeSlug)
   if (!placeSlug) return null
@@ -122,14 +166,21 @@ export function toDecisionCard(
     primaryActionLabel: 'View decision',
     showSecondaryActions: false,
     slug: decision.recordKey,
-    state: toLifecycleState(decision.lifecycleState),
+    state: stateOnDay(
+      toLifecycleState(decision.lifecycleState),
+      agendaMeetingDate(decision.source.sourceKind, decision.meetingAt),
+      today,
+    ),
     title: decision.title,
     topics: [],
     whyMatter: decision.summary ?? undefined,
   }
 }
 
-export function toDecisionRow(decision: PublishedDecision): ResultRowData {
+export function toDecisionRow(
+  decision: PublishedDecision,
+  today: string = localDay(),
+): ResultRowData {
   return {
     body: decision.bodyName,
     date: decision.meetingAt ?? undefined,
@@ -139,7 +190,11 @@ export function toDecisionRow(decision: PublishedDecision): ResultRowData {
     place: decision.placeName,
     sourceStatus:
       decision.mode === 'full' ? 'Evidence available' : 'Limited information',
-    state: toLifecycleState(decision.lifecycleState),
+    state: stateOnDay(
+      toLifecycleState(decision.lifecycleState),
+      agendaMeetingDate(decision.source.sourceKind, decision.meetingAt),
+      today,
+    ),
     title: decision.title,
   }
 }

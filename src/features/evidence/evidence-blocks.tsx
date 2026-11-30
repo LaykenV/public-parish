@@ -76,7 +76,9 @@ export function StateLine({ state }: { state: LifecycleState }) {
   const tone =
     state === 'Decided' || state === 'Completed' || state === 'Postponed'
       ? 'settled'
-      : state === 'Canceled' || state === 'Status not stated'
+      : state === 'Canceled' ||
+          state === 'Status not stated' ||
+          state === 'Date passed'
         ? 'muted'
         : 'active'
 

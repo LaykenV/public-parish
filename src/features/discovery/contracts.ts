@@ -13,6 +13,9 @@ export type AreaRecord = {
 export type LifecycleState =
   | 'Developing'
   | 'Scheduled'
+  // A stored "scheduled" record whose date is before today, with no later
+  // record published. It says nothing about whether the meeting happened.
+  | 'Date passed'
   | 'In progress'
   | 'Postponed'
   | 'Decided'

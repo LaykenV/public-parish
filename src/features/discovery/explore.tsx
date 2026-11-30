@@ -104,7 +104,7 @@ export function ExplorePage({ search }: { search: ExploreSearch }) {
   const entries = useMemo(
     () => {
       if (fixturesEnabled) return getExploreEntries(effectiveSearch, ISSUE_FIXTURES, EXPLORE_ROW_FIXTURES)
-      const searchEntries = liveSearch.results.map(toSearchEntry)
+      const searchEntries = liveSearch.results.map((row) => toSearchEntry(row))
       return recommended ? recommendExploreEntries(searchEntries, stories ?? [], usefulIssues ?? []) : searchEntries
     },
     [effectiveSearch, fixturesEnabled, liveSearch.results, recommended, stories, usefulIssues],

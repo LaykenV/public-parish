@@ -231,7 +231,7 @@ function LocalIssues({
     fixturesEnabled
       ? fixtureIssues
       : (publishedIssues ?? [])
-          .map(toIssueCard)
+          .map((issue) => toIssueCard(issue))
           .filter((issue): issue is IssueCardData => issue !== null),
     watching,
   )
@@ -309,7 +309,7 @@ function LocalDecisionRecords({
       )
     : (publishedDecisions ?? [])
         .filter((decision) => isWatched(decision.placeSlug, watching))
-        .map(toDecisionRow)
+        .map((decision) => toDecisionRow(decision))
   return (
     <DecisionRecordsSection
       loading={!fixturesEnabled && publishedDecisions === undefined}
