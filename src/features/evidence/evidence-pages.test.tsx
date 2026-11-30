@@ -259,6 +259,26 @@ describe('resident interface Slice 3 pages', () => {
     ).toBe(true)
   })
 
+  it('marks each accepted detail as a label and value pair a screen reader can announce', () => {
+    const html = decision('CO-022-2026')
+    const fields = html.slice(
+      html.indexOf('class="ev-fields"'),
+      html.indexOf('official-title-title'),
+    )
+
+    // A definition list may hold only terms and descriptions. The source
+    // button and the claim wrapper stay outside each list.
+    expect(html).not.toContain('<dl class="ev-fields"')
+    const lists = fields.match(/<dl>.*?<\/dl>/gs) ?? []
+    expect(lists.length).toBeGreaterThan(0)
+    expect(lists.length).toBe(fields.split('class="ev-claim"').length - 1)
+    for (const list of lists) {
+      expect(list).toMatch(/^<dl><dt>[^<]+<\/dt><dd>/)
+      expect(list).not.toContain('<button')
+      expect(list).not.toContain('<div')
+    }
+  })
+
   it('keeps a record limited when its newest source supports less', () => {
     const html = decision('res-recycling-contract-2026')
 
