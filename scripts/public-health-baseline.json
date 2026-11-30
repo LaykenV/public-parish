@@ -1,0 +1,20 @@
+{
+  "recorded": "2026-11-30",
+  "note": "What the public coverage query returned on the recorded day. `stale: true` marks a body whose last successful check was already older than maxAgeDays on that day. Update a body here only after its state is restored or its checks complete again.",
+  "maxAgeDays": 21,
+  "bodies": {
+    "louisiana-public-service-commission": { "state": "Degraded" },
+    "lafayette-city-council": { "state": "Degraded", "stale": true },
+    "lafayette-city-planning-commission": { "state": "Degraded", "stale": true },
+    "lafayette-parish-planning-commission": { "state": "Degraded", "stale": true },
+    "lafayette-city-zoning-commission": { "state": "Degraded", "stale": true },
+    "lafayette-board-of-zoning-adjustment": { "state": "Degraded", "stale": true },
+    "lafayette-hearing-examiner": { "state": "Degraded", "stale": true },
+    "youngsville-city-council": { "state": "Degraded" },
+    "alexandria-city-council": { "state": "Degraded" },
+    "pineville-city-council": { "state": "Degraded", "stale": true },
+    "rapides-parish-police-jury": { "state": "Supported", "stale": true },
+    "ebr-metropolitan-council": { "state": "Supported" },
+    "baton-rouge-planning-commission": { "state": "Supported" }
+  }
+}
