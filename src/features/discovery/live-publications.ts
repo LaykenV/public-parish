@@ -50,12 +50,47 @@ export function localDay(now: Date = new Date()): string {
   return `${now.getFullYear()}-${month}-${day}`
 }
 
-/** True when an ISO date's calendar day, as the source printed it, is before today. */
+const MONTH_NAMES = [
+  'january',
+  'february',
+  'march',
+  'april',
+  'may',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
+]
+
+/**
+ * The calendar day a date names, as `YYYY-MM-DD`. Reads an ISO date, or a
+ * date a source printed in full, such as "August 26, 2026" or "September 29,
+ * 2026, at Noon". Issue next-action dates are stored as the source printed
+ * them. Anything else, such as "at Noon" or an abbreviated month, has no day
+ * it can read.
+ */
+export function calendarDay(
+  date: string | null | undefined,
+): string | undefined {
+  const iso = date?.match(/^\d{4}-\d{2}-\d{2}/)?.[0]
+  if (iso) return iso
+  const printed = date?.match(/^([A-Za-z]+) (\d{1,2}), (\d{4})(?!\d)/)
+  if (!printed) return undefined
+  const month = MONTH_NAMES.indexOf(printed[1].toLowerCase()) + 1
+  const day = Number(printed[2])
+  if (month === 0 || day < 1 || day > 31) return undefined
+  return `${printed[3]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
+/** True when a date's calendar day, as the source printed it, is before today. */
 export function isPastDay(
   date: string | null | undefined,
   today: string,
 ): boolean {
-  const day = date?.match(/^\d{4}-\d{2}-\d{2}/)?.[0]
+  const day = calendarDay(date)
   return day !== undefined && day < today
 }
 
