@@ -2,6 +2,11 @@ import { useQuery } from 'convex/react'
 import type { FunctionReturnType } from 'convex/server'
 
 import { api } from '../../../convex/_generated/api'
+import {
+  agendaMeetingDate,
+  localDay,
+  stateOnDay,
+} from '../discovery/live-publications'
 import type {
   AreaSlug,
   LifecycleState,
@@ -43,6 +48,7 @@ export function usePublishedMeeting(meetingKey: string) {
 
 export function toIssueFixture(
   published: PublishedIssue,
+  today: string = localDay(),
 ): IssueDetailFixture | null {
   const placeSlug = toEvidencePlaceSlug(published.placeSlug)
   if (!placeSlug) return null
@@ -61,6 +67,7 @@ export function toIssueFixture(
       citationId: firstCitation(link.citationIds),
       date: link.meetingAt ?? undefined,
       recordKey: link.recordKey,
+      // A link does not carry its source kind, so it keeps its stored state.
       state: toLifecycleState(link.lifecycleState),
       summary: link.summary ?? link.reason,
       type: relationshipLabel(link.relationship),
@@ -145,7 +152,7 @@ export function toIssueFixture(
           : []
       }),
       slug: published.slug,
-      state: toIssueLifecycleState(published.lifecycleState),
+      state: stateOnDay(toIssueLifecycleState(published.lifecycleState), nextAt, today),
       timeline,
       title: published.title,
       uncertain: [],
@@ -157,8 +164,14 @@ export function toIssueFixture(
 
 export function toDecisionFixture(
   published: PublishedDecision,
+  today: string = localDay(),
 ): DecisionDetailFixture | null {
   if (!toEvidencePlaceSlug(published.placeSlug)) return null
+  const state = stateOnDay(
+    toLifecycleState(published.lifecycleState),
+    agendaMeetingDate(citedSourceKind(published.citations), published.meetingAt),
+    today,
+  )
   const citations = toCitationMap(published.citations, coverageWarning(published.coverageStatus))
   const citationFor = (path: string) =>
     published.citations.find((citation) => citation.fieldPath === path)?.id
@@ -178,7 +191,14 @@ export function toDecisionFixture(
     {
       citationId: citationFor('/lifecycleState'),
       label: 'Current state',
-      value: toLifecycleState(published.lifecycleState),
+      value: state,
+      // The citation supports "scheduled". "Date passed" adds only today's
+      // date, so the row says which part the cited agenda supports.
+      ...(state === 'Date passed'
+        ? {
+            note: 'The cited agenda scheduled this item for the meeting date, which has passed. Public Parish has not published a later record.',
+          }
+        : {}),
     },
     ...published.affectedPlaces.map((place, index) => ({
       citationId: citationFor(`/affectedPlaces/${index}`),
@@ -257,7 +277,7 @@ export function toDecisionFixture(
       recordType: published.recordType
         ? sentenceCase(published.recordType)
         : 'Decision record',
-      state: toLifecycleState(published.lifecycleState),
+      state,
       summary: published.summary
         ? [
             {
@@ -275,6 +295,7 @@ export function toDecisionFixture(
 
 export function toMeetingFixture(
   published: PublishedMeeting,
+  today: string = localDay(),
 ): { fixture: MeetingDetailFixture; issues: [] } | null {
   const placeSlug = toEvidencePlaceSlug(published.placeSlug)
   if (!placeSlug) return null
@@ -308,7 +329,14 @@ export function toMeetingFixture(
             (citation) => citation.fieldPath === '/title',
           )?.id,
           recordKey: decision.recordKey,
-          state: toLifecycleState(decision.lifecycleState),
+          state: stateOnDay(
+            toLifecycleState(decision.lifecycleState),
+            agendaMeetingDate(
+              citedSourceKind(decision.citations),
+              published.meetingAt,
+            ),
+            today,
+          ),
           summary:
             decision.summary ??
             'The accepted source does not publish a plain-language summary.',
@@ -321,7 +349,11 @@ export function toMeetingFixture(
         place: published.placeName,
         placeSlug,
         routine: [],
-        status: meetingStatus(published.decisions),
+        status: stateOnDay(
+          meetingStatus(published.decisions),
+          published.meetingAt,
+          today,
+        ),
         timeKnown: !/T00:00:00(?:\.000)?(?:Z|[+-]\d{2}:\d{2})?$/.test(
           published.meetingAt,
         ),
@@ -571,6 +603,14 @@ function newestRetrieval(citations: PublishedCitation[]): number {
     (latest, citation) => Math.max(latest, citation.retrievedAt),
     0,
   )
+}
+
+/** The one source kind every citation of a record shares, when they agree. */
+function citedSourceKind(
+  citations: ReadonlyArray<{ sourceKind: string }>,
+): string | undefined {
+  const kinds = new Set(citations.map((citation) => citation.sourceKind))
+  return kinds.size === 1 ? [...kinds][0] : undefined
 }
 
 function meetingStatus(decisions: PublishedMeeting['decisions']): string {

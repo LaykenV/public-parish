@@ -176,3 +176,76 @@ it('still rejects unknown places across all evidence readers', () => {
   ).toBeNull()
   expect(toIssueFixture({ ...publishedIssue, placeSlug: 'unknown' })).toBeNull()
 })
+
+describe('a scheduled record after its date', () => {
+  const today = '2026-11-30'
+  const agendaCitation = { ...citation, sourceKind: 'agenda' as const }
+  const past = {
+    ...publishedDecision,
+    meetingAt: '2026-11-18T09:00:00-06:00',
+    citations: [agendaCitation],
+  }
+  const meeting = { ...publishedMeeting, meetingAt: past.meetingAt, decisions: [past] }
+
+  it('keeps Scheduled on a decision and meeting through the meeting day', () => {
+    const decision = toDecisionFixture(publishedDecision, '2026-09-16')
+    expect(decision?.decision.state).toBe('Scheduled')
+    expect(
+      decision?.decision.fields.find((field) => field.label === 'Current state'),
+    ).not.toHaveProperty('note')
+    const data = toMeetingFixture(publishedMeeting, '2026-09-15')
+    expect(data?.fixture.meeting.status).toBe('Scheduled')
+    expect(data?.fixture.meeting.decisions[0].state).toBe('Scheduled')
+  })
+
+  it('says Date passed on a decision and meeting after the meeting day', () => {
+    const decision = toDecisionFixture(past, today)
+    expect(decision?.decision.state).toBe('Date passed')
+    const current = decision?.decision.fields.find(
+      (field) => field.label === 'Current state',
+    )
+    expect(current?.value).toBe('Date passed')
+    // The row cites the agenda, so it says what the agenda supports.
+    expect(current?.note).toBe(
+      'The cited agenda scheduled this item for the meeting date, which has passed. Public Parish has not published a later record.',
+    )
+    const data = toMeetingFixture(meeting, today)
+    expect(data?.fixture.meeting.status).toBe('Date passed')
+    expect(data?.fixture.meeting.decisions[0].state).toBe('Date passed')
+  })
+
+  it('keeps Scheduled on a decision that minutes scheduled, while the meeting date itself has passed', () => {
+    const fromMinutes = { ...publishedDecision, meetingAt: past.meetingAt }
+    expect(fromMinutes.citations[0].sourceKind).toBe('minutes')
+    expect(toDecisionFixture(fromMinutes, today)?.decision.state).toBe('Scheduled')
+    const data = toMeetingFixture({ ...meeting, decisions: [fromMinutes] }, today)
+    expect(data?.fixture.meeting.decisions[0].state).toBe('Scheduled')
+    expect(data?.fixture.meeting.status).toBe('Date passed')
+  })
+
+  it('leaves a decided record decided after its date', () => {
+    const decided = { ...past, lifecycleState: 'decided' as const }
+    expect(toDecisionFixture(decided, today)?.decision.state).toBe('Decided')
+    expect(
+      toMeetingFixture({ ...meeting, decisions: [decided] }, today)?.fixture.meeting.status,
+    ).toBe('Outcome posted')
+  })
+
+  it('uses the next known action date for a scheduled issue and leaves its timeline links as stored', () => {
+    const issue = {
+      ...publishedIssue,
+      lifecycleState: 'scheduled',
+      nextKnownAction: { at: '2026-08-26', description: 'Council vote' },
+      links: publishedIssue.links.map((link) => ({ ...link, lifecycleState: 'scheduled' as const })),
+    }
+    const fixture = toIssueFixture(issue, today)
+    expect(fixture?.issue.state).toBe('Date passed')
+    expect(fixture?.issue.timeline.map((entry) => entry.state)).toEqual([
+      'Scheduled',
+      'Scheduled',
+    ])
+    expect(
+      toIssueFixture({ ...issue, nextKnownAction: null }, today)?.issue.state,
+    ).toBe('Scheduled')
+  })
+})

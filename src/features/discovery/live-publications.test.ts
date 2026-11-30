@@ -3,7 +3,11 @@ import { describe, expect, it } from 'vitest'
 import type { PublishedDecision, PublishedIssue } from './live-publications'
 import {
   issueEvidenceNote,
+  agendaMeetingDate,
+  calendarDay,
+  isPastDay,
   localDay,
+  stateOnDay,
   toDecisionCard,
   toDecisionRow,
   toIssueCard,
@@ -157,4 +161,111 @@ describe('live publication discovery adapter', () => {
 
 it('reports paused checks even while coverage remains supported', () => {
   expect(issueEvidenceNote({ decisionCount: 2, coverageStatus: 'supported', sourceChecksPaused: true })).toContain('Source checks for this body are paused.')
+})
+
+describe('a scheduled record after its date', () => {
+  const today = '2026-11-30'
+
+  it('keeps Scheduled through the scheduled day and says Date passed after it', () => {
+    expect(stateOnDay('Scheduled', '2026-12-07T17:30:00-06:00', today)).toBe('Scheduled')
+    expect(stateOnDay('Scheduled', '2026-11-30T17:30:00-06:00', today)).toBe('Scheduled')
+    expect(stateOnDay('Scheduled', '2026-11-30', today)).toBe('Scheduled')
+    expect(stateOnDay('Scheduled', '2026-09-14T00:00:00-05:00', today)).toBe('Date passed')
+  })
+
+  it('keeps Scheduled when there is no date it can read', () => {
+    expect(stateOnDay('Scheduled', null, today)).toBe('Scheduled')
+    expect(stateOnDay('Scheduled', undefined, today)).toBe('Scheduled')
+    expect(stateOnDay('Scheduled', 'at Noon', today)).toBe('Scheduled')
+    expect(isPastDay('at Noon', today)).toBe(false)
+  })
+
+  it('reads a date the source printed in full, which is how issue next actions are stored', () => {
+    expect(calendarDay('August 26, 2026')).toBe('2026-08-26')
+    expect(calendarDay('September 29, 2026, at Noon')).toBe('2026-09-29')
+    expect(calendarDay('December 1, 2026')).toBe('2026-12-01')
+    expect(isPastDay('August 26, 2026', today)).toBe(true)
+    expect(isPastDay('September 29, 2026, at Noon', today)).toBe(true)
+    expect(isPastDay('November 30, 2026', today)).toBe(false)
+    expect(isPastDay('December 14, 2026', today)).toBe(false)
+    // Anything it cannot read for certain keeps today's behavior.
+    expect(calendarDay('Sept. 9, 2026')).toBeUndefined()
+    expect(calendarDay('Augst 26, 2026')).toBeUndefined()
+    expect(calendarDay('August 32, 2026')).toBeUndefined()
+    expect(calendarDay('9/9/2026')).toBeUndefined()
+    expect(calendarDay('at Noon')).toBeUndefined()
+  })
+
+  it('says Date passed on an issue card whose next action was printed as a past date', () => {
+    const issue = {
+      ...fullIssue,
+      lifecycleState: 'scheduled',
+      nextKnownAction: { at: 'August 26, 2026', description: 'Council vote' },
+    }
+    const card = toIssueCard(issue, today)
+    expect(card?.nextDate).toBeUndefined()
+    expect(card?.latestOutcome).toEqual({ date: 'August 26, 2026', label: 'Date passed' })
+    expect(card?.state).toBe('Date passed')
+    const upcoming = toIssueCard(
+      { ...issue, nextKnownAction: { at: 'December 14, 2026', description: 'Council vote' } },
+      today,
+    )
+    expect(upcoming?.nextDate).toEqual({ date: 'December 14, 2026', label: 'Next known action' })
+    expect(upcoming?.state).toBe('Scheduled')
+  })
+
+  it('leaves every other state alone when its date has passed', () => {
+    expect(stateOnDay('Decided', '2026-09-14', today)).toBe('Decided')
+    expect(stateOnDay('Postponed', '2026-09-14', today)).toBe('Postponed')
+    expect(stateOnDay('Status not stated', '2026-09-14', today)).toBe('Status not stated')
+  })
+
+  it('labels past agenda decision cards and rows without calling them scheduled', () => {
+    const past = {
+      ...fullDecision,
+      lifecycleState: 'scheduled' as const,
+      meetingAt: '2026-09-14T17:30:00-05:00',
+      source: { ...fullDecision.source, sourceKind: 'agenda' as const },
+    }
+    const future = { ...past, meetingAt: '2026-12-14T17:30:00-06:00' }
+    expect(toDecisionCard(past, today)?.state).toBe('Date passed')
+    expect(toDecisionRow(past, today).state).toBe('Date passed')
+    expect(toDecisionCard(future, today)?.state).toBe('Scheduled')
+    expect(toDecisionRow(future, today).state).toBe('Scheduled')
+    expect(toDecisionRow({ ...past, meetingAt: null }, today).state).toBe('Scheduled')
+  })
+
+  it('keeps Scheduled on a decision that minutes scheduled, because the hearing can still be ahead', () => {
+    const fromMinutes = {
+      ...fullDecision,
+      lifecycleState: 'scheduled' as const,
+      meetingAt: '2026-11-03T17:30:00-06:00',
+    }
+    expect(fromMinutes.source.sourceKind).toBe('minutes')
+    expect(toDecisionCard(fromMinutes, today)?.state).toBe('Scheduled')
+    expect(toDecisionRow(fromMinutes, today).state).toBe('Scheduled')
+    expect(agendaMeetingDate('minutes', fromMinutes.meetingAt)).toBeUndefined()
+    expect(agendaMeetingDate(undefined, fromMinutes.meetingAt)).toBeUndefined()
+    expect(agendaMeetingDate('agenda', fromMinutes.meetingAt)).toBe(fromMinutes.meetingAt)
+  })
+
+  it('does not call a past date the next known action on an issue card', () => {
+    const issue = {
+      ...fullIssue,
+      lifecycleState: 'scheduled',
+      nextKnownAction: { at: '2026-08-26', description: 'Council vote' },
+    }
+    const card = toIssueCard(issue, today)
+    expect(card?.nextDate).toBeUndefined()
+    expect(card?.latestOutcome).toEqual({ date: '2026-08-26', label: 'Date passed' })
+    expect(card?.state).toBe('Date passed')
+
+    const upcoming = toIssueCard({ ...issue, nextKnownAction: { at: '2026-12-02', description: 'Council vote' } }, today)
+    expect(upcoming?.nextDate).toEqual({ date: '2026-12-02', label: 'Next known action' })
+    expect(upcoming?.state).toBe('Scheduled')
+
+    const active = toIssueCard({ ...issue, lifecycleState: 'active' }, today)
+    expect(active?.nextDate).toBeUndefined()
+    expect(active?.state).toBe('In progress')
+  })
 })

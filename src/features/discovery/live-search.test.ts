@@ -46,6 +46,21 @@ describe('Explore card data', () => {
       expect(result.row.checked).toBeUndefined()
     },
   )
+  it('says Date passed for a scheduled issue whose next action is before today, and leaves decision rows as stored', () => {
+    const today = '2026-11-30'
+    const scheduled = { ...record, lifecycle: 'Scheduled' }
+    // A decision row does not say whether an agenda or minutes scheduled it.
+    expect(toSearchEntry(scheduled, today)).toMatchObject({ row: { state: 'Scheduled' } })
+    expect(toSearchEntry({ ...scheduled, date: '2026-12-08' }, today)).toMatchObject({ row: { state: 'Scheduled' } })
+    expect(toSearchEntry({ ...scheduled, date: null }, today)).toMatchObject({ row: { state: 'Scheduled' } })
+    expect(toSearchEntry(record, today)).toMatchObject({ row: { state: 'Decided' } })
+
+    const issue = toSearchEntry({ ...scheduled, kind: 'issue', key: 'issue:one' }, today)
+    if (issue.kind !== 'issue') throw new Error('Expected issue')
+    expect(issue.issue.state).toBe('Date passed')
+    expect(issue.issue.nextDate).toBeUndefined()
+    expect(issue.issue.latestOutcome).toEqual({ date: '2026-09-08', label: 'Date passed' })
+  })
   it('labels story review dates separately from meeting dates', () => {
     expect(toSearchEntry({ ...record, kind: 'story' })).toMatchObject({
       row: {
