@@ -14,12 +14,14 @@ import { ResidentSectionBoundary } from '../resident-blueprint/resident-recovery
 import { SourceActions } from '../evidence/source-actions'
 import { recordCivicEvent } from '../analytics/product-analytics'
 import { formatDate } from '../discovery/format'
+import { localDay } from '../discovery/live-publications'
 import { Button } from '../../components/ui/button'
 import { ShareButton } from '../discovery/share'
 import { FollowAction } from '../following/follow-action'
 import { ReportProblem } from '../evidence/evidence-blocks'
 import { useStory, useFeaturedStories } from './story-page.data'
 import type { PublicStory } from './story-page.data'
+import { storyReviewNote } from './review-note'
 import './stories.css'
 
 function StoryImage({
@@ -211,8 +213,11 @@ export function StoryPage({ slug }: { slug: string }) {
           story={story}
         />
         <p className="pp-story-meta">
-          Reviewed through {formatDate(story.reviewedThrough)}. Next review
-          planned {formatDate(story.nextReviewAt)}.{' '}
+          {storyReviewNote(
+            story.reviewedThrough,
+            story.nextReviewAt,
+            localDay(),
+          )}{' '}
           {story.mode === 'limited' ? 'Some questions remain unanswered.' : ''}
         </p>
         <div className="pp-story-actions">
