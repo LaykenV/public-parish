@@ -222,9 +222,9 @@ describe('owner functions', () => {
     )
     const user = t.withIdentity({ subject: userId })
     await expect(
-      user.mutation(api.sources.store.runNow, { slug: 'lpsc' }),
+      user.mutation(api.sources.owner.runNow, { slug: 'lpsc' }),
     ).rejects.toThrow(/Owner access/)
-    await expect(user.query(api.sources.store.health, {})).rejects.toThrow(
+    await expect(user.query(api.sources.owner.health, {})).rejects.toThrow(
       /Owner access/,
     )
     vi.unstubAllEnvs()

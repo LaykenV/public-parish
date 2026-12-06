@@ -46,6 +46,7 @@ import type * as receipts_store from "../receipts/store.js";
 import type * as receipts_validation from "../receipts/validation.js";
 import type * as sourceReports_reports from "../sourceReports/reports.js";
 import type * as sources_adapters from "../sources/adapters.js";
+import type * as sources_owner from "../sources/owner.js";
 import type * as sources_registry from "../sources/registry.js";
 import type * as sources_run from "../sources/run.js";
 import type * as sources_store from "../sources/store.js";
@@ -99,6 +100,7 @@ declare const fullApi: ApiFromModules<{
   "receipts/validation": typeof receipts_validation;
   "sourceReports/reports": typeof sourceReports_reports;
   "sources/adapters": typeof sources_adapters;
+  "sources/owner": typeof sources_owner;
   "sources/registry": typeof sources_registry;
   "sources/run": typeof sources_run;
   "sources/store": typeof sources_store;
