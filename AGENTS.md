@@ -22,8 +22,10 @@ six seeded trackers with rule-based linking (`convex/trackerLinks.ts`),
 instant and weekly email alerts (`convex/email/alerts.ts`), Ask
 (`convex/ask.ts`), and the studio radar API (`GET /api/studio/radar`). The
 source cron runs only when `SOURCE_MONITORING_ENABLED` is `true`. The v2
-pages (`/receipt`, `/tracker`, `/ask`, `/studio`) are not built yet.
-Production still runs v1 until the cutover.
+pages are built: home, `/receipt`, `/tracker`, `/ask`, `/following`, the
+email pages, and the owner-only `/studio`. `npm run test:e2e` runs a
+Playwright smoke check against the built site and dev Convex. Production
+still runs v1 until the cutover.
 
 ## Evidence rules
 

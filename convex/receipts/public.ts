@@ -4,7 +4,8 @@ import {
 } from 'convex/server'
 import { v } from 'convex/values'
 
-import type { Doc } from '../_generated/dataModel'
+import type { Doc, Id } from '../_generated/dataModel'
+import type { QueryCtx } from '../_generated/server'
 import { query } from '../_generated/server'
 import { requireOwner } from '../auth/authorization'
 import {
@@ -28,6 +29,8 @@ export const publicReceipt = v.object({
   _id: v.id('receipts'),
   slug: v.string(),
   jurisdictionSlug,
+  // The name of the agency whose record this is, for the source stamp.
+  sourceName: v.string(),
   category: receiptCategory,
   headline: v.string(),
   tldrBullets: v.array(v.string()),
@@ -42,29 +45,45 @@ export const publicReceipt = v.object({
   publishedAt: v.number(),
 })
 
-function toPublic(receipt: Doc<'receipts'>) {
-  if (receipt.reviewState !== 'verified' || receipt.publishedAt === undefined) {
-    return null
+// Public views of verified receipts, in order. Each source name is read once
+// per call. Anything not verified and published is dropped.
+async function toPublicList(ctx: QueryCtx, receipts: Array<Doc<'receipts'>>) {
+  const names = new Map<Id<'sources'>, string>()
+  const views = []
+  for (const receipt of receipts) {
+    if (
+      receipt.reviewState !== 'verified' ||
+      receipt.publishedAt === undefined
+    ) {
+      continue
+    }
+    let sourceName = names.get(receipt.sourceId)
+    if (sourceName === undefined) {
+      sourceName = (await ctx.db.get('sources', receipt.sourceId))?.name ?? ''
+      names.set(receipt.sourceId, sourceName)
+    }
+    views.push({
+      _id: receipt._id,
+      slug: receipt.slug,
+      jurisdictionSlug: receipt.jurisdictionSlug,
+      sourceName,
+      category: receipt.category,
+      headline: receipt.headline,
+      tldrBullets: receipt.tldrBullets,
+      moneyImpact: receipt.moneyImpact,
+      ...(receipt.whoIsAffected === undefined
+        ? {}
+        : { whoIsAffected: receipt.whoIsAffected }),
+      status: receipt.status,
+      nextDeadline: receipt.nextDeadline,
+      citizenHeatScore: receipt.citizenHeatScore,
+      heatSignals: receipt.heatSignals,
+      citations: receipt.citations,
+      trackerIds: receipt.trackerIds,
+      publishedAt: receipt.publishedAt,
+    })
   }
-  return {
-    _id: receipt._id,
-    slug: receipt.slug,
-    jurisdictionSlug: receipt.jurisdictionSlug,
-    category: receipt.category,
-    headline: receipt.headline,
-    tldrBullets: receipt.tldrBullets,
-    moneyImpact: receipt.moneyImpact,
-    ...(receipt.whoIsAffected === undefined
-      ? {}
-      : { whoIsAffected: receipt.whoIsAffected }),
-    status: receipt.status,
-    nextDeadline: receipt.nextDeadline,
-    citizenHeatScore: receipt.citizenHeatScore,
-    heatSignals: receipt.heatSignals,
-    citations: receipt.citations,
-    trackerIds: receipt.trackerIds,
-    publishedAt: receipt.publishedAt,
-  }
+  return views
 }
 
 // Home feed: hottest first, newest first on ties. minHeat 1 shows routine
@@ -103,13 +122,7 @@ export const feed = query({
             )
             .order('desc')
             .paginate(args.paginationOpts)
-    return {
-      ...page,
-      page: page.page.flatMap((receipt) => {
-        const view = toPublic(receipt)
-        return view === null ? [] : [view]
-      }),
-    }
+    return { ...page, page: await toPublicList(ctx, page.page) }
   },
 })
 
@@ -121,7 +134,8 @@ export const bySlug = query({
       .query('receipts')
       .withIndex('by_slug', (q) => q.eq('slug', args.slug))
       .unique()
-    return receipt === null ? null : toPublic(receipt)
+    if (receipt === null) return null
+    return (await toPublicList(ctx, [receipt]))[0] ?? null
   },
 })
 
@@ -150,10 +164,7 @@ export const search = query({
         return filtered
       })
       .take(10)
-    return results.flatMap((receipt) => {
-      const view = toPublic(receipt)
-      return view === null ? [] : [view]
-    })
+    return await toPublicList(ctx, results)
   },
 })
 
@@ -177,16 +188,19 @@ export const byTracker = query({
     const receipts = []
     for (const link of links) {
       const receipt = await ctx.db.get('receipts', link.receiptId)
-      const view = receipt === null ? null : toPublic(receipt)
-      if (view !== null) receipts.push(view)
+      if (receipt !== null) receipts.push(receipt)
     }
-    return receipts
+    return await toPublicList(ctx, receipts)
   },
 })
 
-// Owner-only Video Radar for /studio: verified, unfilmed, hottest first.
+// Owner-only Video Radar for /studio: verified receipts in one filmed
+// status (unfilmed by default), hottest first.
 export const videoRadar = query({
-  args: { limit: v.optional(v.number()) },
+  args: {
+    limit: v.optional(v.number()),
+    filmedStatus: v.optional(filmedStatus),
+  },
   returns: v.array(
     v.object({
       receipt: publicReceipt,
@@ -200,21 +214,25 @@ export const videoRadar = query({
     const rows = await ctx.db
       .query('receipts')
       .withIndex('by_reviewState_and_filmedStatus_and_citizenHeatScore', (q) =>
-        q.eq('reviewState', 'verified').eq('filmedStatus', 'unfilmed'),
+        q
+          .eq('reviewState', 'verified')
+          .eq('filmedStatus', args.filmedStatus ?? 'unfilmed'),
       )
       .order('desc')
       .take(limit)
-    return rows.flatMap((row) => {
-      const view = toPublic(row)
-      return view === null
-        ? []
-        : [
+    const views = await toPublicList(ctx, rows)
+    const byId = new Map(rows.map((row) => [row._id, row]))
+    return views.flatMap((view) => {
+      const row = byId.get(view._id)
+      return row
+        ? [
             {
               receipt: view,
               videoBrief: row.videoBrief,
               filmedStatus: row.filmedStatus,
             },
           ]
+        : []
     })
   },
 })
@@ -240,9 +258,6 @@ export const latestInJurisdiction = query({
       )
       .order('desc')
       .take(limit)
-    return rows.flatMap((row) => {
-      const view = toPublic(row)
-      return view === null ? [] : [view]
-    })
+    return await toPublicList(ctx, rows)
   },
 })

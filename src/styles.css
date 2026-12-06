@@ -1,212 +1,324 @@
 @import 'tailwindcss';
 
-@theme inline {
-  --font-sans: var(--font-sans);
-  --font-heading: var(--font-heading);
-  --font-mono: var(--font-mono);
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --color-card: var(--card);
-  --color-card-foreground: var(--card-foreground);
-  --color-popover: var(--popover);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-primary: var(--primary);
-  --color-primary-hover: var(--primary-hover);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-secondary: var(--secondary);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-muted: var(--muted);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-destructive: var(--destructive);
-  --color-destructive-foreground: var(--destructive-foreground);
-  --color-info: var(--info);
-  --color-info-foreground: var(--info-foreground);
-  --color-success: var(--success);
-  --color-success-foreground: var(--success-foreground);
-  --color-warning: var(--warning);
-  --color-warning-foreground: var(--warning-foreground);
-  --color-border: var(--border);
-  --color-input: var(--input);
-  --color-ring: var(--ring);
+/* Latin subsets only, served from this site. */
+@font-face {
+  font-family: 'Libre Franklin';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('@fontsource-variable/libre-franklin/files/libre-franklin-latin-wght-normal.woff2')
+    format('woff2-variations');
 }
 
-:root {
-  --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
-  --font-heading: 'Inter', ui-sans-serif, system-ui, sans-serif;
+@font-face {
+  font-family: 'Source Serif 4';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 900;
+  src: url('@fontsource-variable/source-serif-4/files/source-serif-4-latin-wght-normal.woff2')
+    format('woff2-variations');
+}
+
+@font-face {
+  font-family: 'Source Serif 4';
+  font-style: italic;
+  font-display: swap;
+  font-weight: 200 900;
+  src: url('@fontsource-variable/source-serif-4/files/source-serif-4-latin-wght-italic.woff2')
+    format('woff2-variations');
+}
+
+@theme {
+  --color-paper: #fdfdfb;
+  --color-tape: #f4f1e8;
+  --color-ink: #17131f;
+  --color-ink-soft: #55505f;
+  --color-rule: #d9d6de;
+  --color-violet: #5b36a0;
+  --color-highlighter: #ffe45c;
+  --color-alert: #b3261e;
+  --color-verified: #1e6b4a;
+
+  --font-sans: 'Libre Franklin', ui-sans-serif, system-ui, sans-serif;
+  --font-serif: 'Source Serif 4', Georgia, 'Times New Roman', serif;
   --font-mono:
-    'Geist Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace;
-  --radius: 0.625rem;
-  --radius-sm: calc(var(--radius) - 0.25rem);
-  --radius-md: calc(var(--radius) - 0.125rem);
-  --radius-lg: var(--radius);
-  --background: #f7f6fa;
-  --foreground: #242131;
-  --card: #ffffff;
-  --section: #fdfcfe;
-  --body-foreground: #494352;
-  --footer: var(--background);
-  --pp-shadow-card: 0 2px 8px rgb(36 33 49 / 3%);
-  --card-foreground: #242131;
-  --popover: #ffffff;
-  --popover-foreground: #242131;
-  --primary: #6340a3;
-  --primary-hover: #4f2f89;
-  --primary-foreground: #ffffff;
-  --secondary: #eee8f7;
-  --secondary-foreground: #4f2f89;
-  --muted: #f2f0f6;
-  --muted-foreground: #6b6575;
-  --accent: #eee8f7;
-  --accent-foreground: #4f2f89;
-  --destructive: #ef4444;
-  --destructive-foreground: #b91c1c;
-  --info: #566696;
-  --info-foreground: #40527f;
-  --success: #10b981;
-  --success-foreground: #267563;
-  --warning: #f59e0b;
-  --warning-foreground: #895b18;
-  --border: #e2ddea;
-  --input: #cec6db;
-  --ring: #6340a3;
-  --pp-text-caption: 0.75rem;
-  --pp-text-small: 0.875rem;
-  --pp-text-body: 1rem;
-  --pp-text-reading: 0.9375rem;
-  --pp-text-subhead: 1.125rem;
-  --pp-text-card-title: 1.25rem;
-  --pp-text-page: clamp(1.85rem, 4vw, 2.75rem);
-  --pp-page-space: clamp(1.5rem, 4vw, 3rem);
-  --pp-text-section: clamp(1.5rem, 2.5vw, 2rem);
-  --pp-control-height: 2.75rem;
-  --pp-control-height-large: 3.25rem;
-  --pp-border-control: color-mix(in srgb, var(--foreground) 20%, transparent);
-  --pp-border-hover: color-mix(in srgb, var(--foreground) 26%, transparent);
-  --pp-border-strong: color-mix(in srgb, var(--foreground) 38%, transparent);
-  --pp-backdrop: color-mix(in srgb, var(--foreground) 36%, transparent);
-  --pp-shadow-control: 0 2px 10px
-    color-mix(in srgb, var(--foreground) 10%, transparent);
-  --pp-shadow-menu: 0 12px 32px
-    color-mix(in srgb, var(--foreground) 12%, transparent);
-  --pp-shadow-drawer: 0 -12px 48px
-    color-mix(in srgb, var(--foreground) 16%, transparent);
-  --pp-shadow-dialog: 0 24px 64px
-    color-mix(in srgb, var(--foreground) 18%, transparent);
-  --dur-instant: 100ms;
-  --dur-fast: 160ms;
-  --dur-standard: 240ms;
-  --dur-deliberate: 520ms;
-  --dur-drawer: 500ms;
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+    ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono',
+    monospace;
 }
 
-* {
-  box-sizing: border-box;
-}
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+  }
 
-/* Controls give their own press feedback, so drop the browser's tap flash. */
-html {
-  -webkit-tap-highlight-color: transparent;
-}
+  body {
+    background: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+  }
 
-/* Press feedback for feature controls. The shared Button has its own. The
-   scale property leaves each control's transform alone. */
-.pp-sheet-close:active,
-.pp-pill:active,
-.pp-rail-arrow:active,
-.ev-source-action:active,
-.pp-source-control:active,
-.ask-screen-back:active,
-.ask-suggestion:active,
-.blueprint-action:active,
-.pp-search-clear:active,
-.pp-filter-clear:active,
-.ev-panel-close:active,
-.account-sign-out:active,
-.coverage-ops-run:active,
-.story-selection:active {
-  scale: 0.97;
-}
+  :focus-visible {
+    outline: 2px solid var(--color-violet);
+    outline-offset: 2px;
+  }
 
-@media (prefers-reduced-motion: no-preference) {
-  .pp-sheet-close,
-  .pp-pill,
-  .pp-rail-arrow,
-  .ev-source-action,
-  .pp-source-control,
-  .ask-screen-back,
-  .ask-suggestion,
-  .blueprint-action,
-  .pp-search-clear,
-  .pp-filter-clear,
-  .ev-panel-close,
-  .account-sign-out,
-  .coverage-ops-run,
-  .story-selection {
-    transition: scale var(--dur-instant) var(--ease-out);
+  a {
+    color: var(--color-violet);
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+  }
+
+  h1,
+  h2,
+  h3 {
+    overflow-wrap: anywhere;
+  }
+
+  button,
+  summary {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    button:not(:disabled):active,
+    .press:active {
+      scale: 0.98;
+    }
   }
 }
 
-html,
-body,
-#app {
-  min-height: 100%;
-}
+@layer components {
+  /* Uppercase labels: kicker lines, section names, slip labels. */
+  .label {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    line-height: 1.35;
+    text-transform: uppercase;
+  }
 
-html,
-body {
-  overflow-x: clip;
-}
+  /* A section opens on a heavy ink rule with an uppercase label. */
+  .section-head {
+    border-top: 3px solid var(--color-ink);
+    padding-top: 8px;
+  }
 
-body {
-  position: relative;
-  margin: 0;
-  color: var(--foreground);
-  background: var(--background);
-  font-family: var(--font-sans);
-}
+  .btn {
+    display: inline-flex;
+    min-height: 48px;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    border: 1.5px solid var(--color-ink);
+    border-radius: 2px;
+    padding: 0 20px;
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1.2;
+    text-align: center;
+    text-decoration: none;
+  }
 
-#app {
-  position: relative;
-  isolation: isolate;
-}
+  .btn-primary {
+    background: var(--color-ink);
+    color: var(--color-paper);
+  }
 
-code {
-  font-family: var(--font-mono);
-}
+  .btn-secondary {
+    background: transparent;
+    color: var(--color-ink);
+  }
 
-.eyebrow {
-  margin: 0 0 0.75rem;
-  color: var(--info-foreground);
-  font-size: 0.78rem;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
+  .btn:disabled {
+    opacity: 0.55;
+  }
 
-.configuration-error {
-  display: block;
-  width: min(100% - 2rem, 42rem);
-  margin: 10vh auto;
-  padding: 2rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--card);
-  box-shadow: 0 1.5rem 4rem rgb(0 0 0 / 8%);
-}
+  .field {
+    display: block;
+    width: 100%;
+    min-height: 48px;
+    border: 1.5px solid var(--color-ink);
+    border-radius: 2px;
+    background: #fff;
+    padding: 10px 12px;
+    color: var(--color-ink);
+    font-size: 17px;
+  }
 
-.configuration-error h1 {
-  margin: 0;
-  font-size: clamp(1.9rem, 6vw, 3.2rem);
-  font-weight: 650;
-  letter-spacing: -0.05em;
-  line-height: 1.02;
-}
+  .field::placeholder {
+    color: var(--color-ink-soft);
+  }
 
-.configuration-error p {
-  max-width: 34rem;
-  line-height: 1.6;
+  .pill {
+    display: inline-flex;
+    min-height: 44px;
+    flex: none;
+    align-items: center;
+    border: 1.5px solid var(--color-ink);
+    border-radius: 999px;
+    padding: 0 16px;
+    background: transparent;
+    color: var(--color-ink);
+    font-size: 15px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .pill[aria-pressed='true'] {
+    background: var(--color-ink);
+    color: var(--color-paper);
+  }
+
+  /* The highlighter swipe. Only ever behind a dollar figure. */
+  .hl {
+    background: linear-gradient(
+      transparent 14%,
+      var(--color-highlighter) 14% 86%,
+      transparent 86%
+    );
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+    padding: 0 0.12em;
+  }
+
+  .figure {
+    font-weight: 900;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+  }
+
+  /* The money slip: register tape with a torn edge top and bottom. */
+  .slip {
+    --tooth: 9px;
+    background: var(--color-tape);
+    padding: calc(var(--tooth) + 18px) 20px;
+    -webkit-mask:
+      conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg)
+        bottom / calc(2 * var(--tooth)) 51% repeat-x,
+      conic-gradient(from 135deg at top, #0000, #000 1deg 89deg, #0000 90deg)
+        top / calc(2 * var(--tooth)) 51% repeat-x;
+    mask:
+      conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg)
+        bottom / calc(2 * var(--tooth)) 51% repeat-x,
+      conic-gradient(from 135deg at top, #0000, #000 1deg 89deg, #0000 90deg)
+        top / calc(2 * var(--tooth)) 51% repeat-x;
+  }
+
+  /* label ........ value, with the value wrapping under the label. */
+  .leader {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 6px;
+    font-size: 15px;
+  }
+
+  .leader::after {
+    order: 1;
+    flex: 1 1 24px;
+    min-width: 24px;
+    border-bottom: 2px dotted var(--color-ink-soft);
+    content: '';
+  }
+
+  .leader > dd {
+    order: 2;
+    margin-left: auto;
+    font-weight: 700;
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+
+  .stamp {
+    display: inline-block;
+    rotate: -2deg;
+    border: 4px double var(--color-verified);
+    border-radius: 2px;
+    padding: 4px 12px;
+    color: var(--color-verified);
+    font-size: 18px;
+    font-weight: 800;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+
+  .reading {
+    font-family: var(--font-serif);
+    font-size: 18px;
+    line-height: 1.55;
+  }
+
+  /* Square ink bullets for plain-English lists. */
+  .ink-list > li {
+    position: relative;
+    padding-left: 22px;
+  }
+
+  .ink-list > li + li {
+    margin-top: 10px;
+  }
+
+  .ink-list > li::before {
+    position: absolute;
+    top: 0.62em;
+    left: 2px;
+    width: 8px;
+    height: 8px;
+    background: var(--color-ink);
+    content: '';
+  }
+
+  /* Full-width checkbox and radio rows. */
+  .choice {
+    display: flex;
+    min-height: 52px;
+    align-items: center;
+    gap: 12px;
+    border: 1.5px solid var(--color-ink);
+    border-radius: 2px;
+    padding: 8px 14px;
+    background: var(--color-paper);
+    cursor: pointer;
+  }
+
+  .choice:has(input:checked) {
+    background: var(--color-tape);
+  }
+
+  .choice:has(input:focus-visible) {
+    outline: 2px solid var(--color-violet);
+    outline-offset: 2px;
+  }
+
+  .choice input {
+    width: 20px;
+    height: 20px;
+    flex: none;
+    margin: 0;
+    border: 1.5px solid var(--color-ink);
+    background: #fff;
+    appearance: none;
+  }
+
+  .choice input[type='radio'] {
+    border-radius: 999px;
+  }
+
+  .choice input:checked {
+    background: var(--color-ink);
+    box-shadow: inset 0 0 0 3px #fff;
+  }
+
+  .scroll-row {
+    scrollbar-width: none;
+  }
+
+  .scroll-row::-webkit-scrollbar {
+    display: none;
+  }
 }

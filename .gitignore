@@ -23,3 +23,8 @@ skills-lock.json
 # Convex local state and generated deployment artifacts
 .convex/
 
+
+# Local visual QA and Playwright output
+_wave4-shots/
+test-results/
+playwright-report/

@@ -205,6 +205,85 @@ describe('email verification', () => {
   })
 })
 
+describe('adding follows after one email check', () => {
+  test('adds the remaining picks with the new token', async () => {
+    const t = setup()
+    await t.run(async (ctx) => {
+      await ctx.db.insert('trackers', {
+        slug: 'louisiana-utility-bill-hikes',
+        title: 'Utility bills',
+        category: 'utilities',
+        jurisdictionSlug: 'louisiana',
+        summaryPlainEnglish: 'Bills.',
+        statusLabel: 'Watching',
+        totalDollarsLabel: 'No running total yet',
+        updatedAt: 0,
+      })
+    })
+    const { token } = await verifiedToken(t)
+    await t.mutation(api.email.management.addFollows, {
+      token,
+      cadence: 'instant',
+      targets: [
+        { targetType: 'jurisdiction', targetKey: 'louisiana' },
+        { targetType: 'tracker', targetKey: 'louisiana-utility-bill-hikes' },
+      ],
+    })
+    const view = await t.mutation(api.email.management.view, { token })
+    expect(
+      view?.follows
+        .map((follow) => `${follow.targetKey}:${follow.cadence}`)
+        .sort(),
+    ).toEqual([
+      'louisiana-utility-bill-hikes:instant',
+      'louisiana:instant',
+      'rapides-parish:weekly',
+    ])
+  })
+
+  test('refuses an unknown target, too many targets, and a bad token', async () => {
+    const t = setup()
+    const { token } = await verifiedToken(t)
+    await expect(
+      t.mutation(api.email.management.addFollows, {
+        token,
+        cadence: 'weekly',
+        targets: [{ targetType: 'tracker', targetKey: 'no-such-tracker' }],
+      }),
+    ).rejects.toThrow('That tracker does not exist.')
+    await expect(
+      t.mutation(api.email.management.addFollows, {
+        token,
+        cadence: 'weekly',
+        targets: Array.from({ length: 13 }, () => ({
+          targetType: 'jurisdiction' as const,
+          targetKey: 'louisiana',
+        })),
+      }),
+    ).rejects.toThrow('Pick up to 12')
+    await expect(
+      t.mutation(api.email.management.addFollows, {
+        token: 'x'.repeat(40),
+        cadence: 'weekly',
+        targets: [],
+      }),
+    ).rejects.toThrow('This link has expired')
+  })
+
+  test('refuses a subscriber who has unsubscribed', async () => {
+    const t = setup()
+    const { token } = await verifiedToken(t)
+    await t.mutation(api.email.management.unsubscribe, { token })
+    await expect(
+      t.mutation(api.email.management.addFollows, {
+        token,
+        cadence: 'weekly',
+        targets: [{ targetType: 'jurisdiction', targetKey: 'louisiana' }],
+      }),
+    ).rejects.toThrow('Confirm your email first.')
+  })
+})
+
 describe('retention', () => {
   test('drains every delivery row before deleting an unverified subscriber', async () => {
     const t = setup()

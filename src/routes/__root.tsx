@@ -1,11 +1,15 @@
 import { HeadContent, Scripts, createRootRoute } from '@tanstack/react-router'
-import { TanStackRouterDevtoolsPanel } from '@tanstack/react-router-devtools'
-import { TanStackDevtools } from '@tanstack/react-devtools'
+import { Suspense, lazy } from 'react'
 
+import { NotFound } from '../components/site-shell'
 import ConvexProvider from '../integrations/convex/provider'
-import { NotFound } from '../features/site/site-shell'
 
 import appCss from '../styles.css?url'
+
+// Devtools stay out of the production bundle.
+const Devtools = import.meta.env.DEV
+  ? lazy(() => import('../integrations/devtools/devtools'))
+  : () => null
 
 export const Route = createRootRoute({
   head: () => ({
@@ -28,7 +32,7 @@ export const Route = createRootRoute({
       },
       {
         name: 'theme-color',
-        content: '#F7F6FA',
+        content: '#FDFDFB',
       },
       {
         property: 'og:image',
@@ -62,19 +66,6 @@ export const Route = createRootRoute({
         sizes: '180x180',
       },
       {
-        rel: 'preconnect',
-        href: 'https://fonts.googleapis.com',
-      },
-      {
-        rel: 'preconnect',
-        href: 'https://fonts.gstatic.com',
-        crossOrigin: 'anonymous',
-      },
-      {
-        rel: 'stylesheet',
-        href: 'https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap',
-      },
-      {
         rel: 'stylesheet',
         href: appCss,
       },
@@ -93,17 +84,9 @@ function RootDocument({ children }: { children: React.ReactNode }) {
       <body>
         <ConvexProvider>
           {children}
-          <TanStackDevtools
-            config={{
-              position: 'bottom-right',
-            }}
-            plugins={[
-              {
-                name: 'Tanstack Router',
-                render: <TanStackRouterDevtoolsPanel />,
-              },
-            ]}
-          />
+          <Suspense>
+            <Devtools />
+          </Suspense>
         </ConvexProvider>
         <Scripts />
       </body>

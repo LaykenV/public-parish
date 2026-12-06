@@ -1,6 +1,6 @@
 import { createRouter as createTanStackRouter } from '@tanstack/react-router'
 
-import { RouteError } from './features/site/site-shell'
+import { RouteError } from './components/site-shell'
 import { routeTree } from './routeTree.gen'
 
 export function getRouter() {

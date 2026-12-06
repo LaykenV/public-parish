@@ -1,9 +1,10 @@
 import { createFileRoute } from '@tanstack/react-router'
 
-import { ManageAlertsPage } from '../features/site/manage-alerts-page'
-import { SiteShell } from '../features/site/site-shell'
+import { SiteShell } from '../components/site-shell'
+import { ManageAlertsPage } from '../features/alerts/manage-alerts-page'
 
 export const Route = createFileRoute('/email/manage/$token')({
+  head: () => ({ meta: [{ title: 'Your alerts | Public Parish' }] }),
   component: ManageAlerts,
 })
 

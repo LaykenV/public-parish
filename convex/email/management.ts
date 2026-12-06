@@ -3,9 +3,11 @@ import { ConvexError, v } from 'convex/values'
 import type { Doc } from '../_generated/dataModel'
 import type { MutationCtx } from '../_generated/server'
 import { internalMutation, mutation } from '../_generated/server'
-import { followCadence } from '../validators'
+import { followCadence, followTargetType } from '../validators'
 import { hashAccessToken } from './secrets'
-import { followView } from './subscriptions'
+import { followView, requireFollowTarget, upsertFollow } from './subscriptions'
+
+const MAX_FOLLOWS_PER_CALL = 12
 
 // Everything on /email/manage/$token. The link carries a random token; only
 // its HMAC is stored, so a database read cannot rebuild a working link.
@@ -141,6 +143,42 @@ export const setCadence = mutation({
       cadence: args.cadence,
       updatedAt: Date.now(),
     })
+    return null
+  },
+})
+
+// Adds several follows after one email check. The sign-up form verifies the
+// first pick, then sends the rest here with the new management token.
+export const addFollows = mutation({
+  args: {
+    token: v.string(),
+    targets: v.array(
+      v.object({ targetType: followTargetType, targetKey: v.string() }),
+    ),
+    cadence: followCadence,
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const subscriber = await requireSubscriber(ctx, args.token)
+    if (subscriber.state !== 'verified') {
+      throw new ConvexError({
+        code: 'NOT_VERIFIED',
+        message: 'Confirm your email first.',
+      })
+    }
+    if (args.targets.length > MAX_FOLLOWS_PER_CALL) {
+      throw new ConvexError({
+        code: 'TOO_MANY_TARGETS',
+        message: `Pick up to ${MAX_FOLLOWS_PER_CALL} things at a time.`,
+      })
+    }
+    for (const target of args.targets) {
+      await requireFollowTarget(ctx, target)
+      await upsertFollow(ctx, subscriber._id, {
+        ...target,
+        cadence: args.cadence,
+      })
+    }
     return null
   },
 })

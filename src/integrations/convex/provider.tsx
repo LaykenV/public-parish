@@ -1,42 +1,24 @@
 import { ConvexAuthProvider } from '@convex-dev/auth/react'
-import { ConvexQueryClient } from '@convex-dev/react-query'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ConvexReactClient } from 'convex/react'
 
 import { api } from '../../../convex/_generated/api'
 
 const convexUrl = import.meta.env.VITE_CONVEX_URL
 
-function createClients(url: string) {
-  const convexClient = new ConvexReactClient(url)
-  const convexQueryClient = new ConvexQueryClient(convexClient)
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: {
-        queryKeyHashFn: convexQueryClient.hashFn(),
-        queryFn: convexQueryClient.queryFn(),
-      },
-    },
-  })
-
-  convexQueryClient.connect(queryClient)
-
-  return { convexClient, queryClient }
-}
-
-const clients = convexUrl ? createClients(convexUrl) : null
+// One client for the app. Route loaders use it for one-off reads, such as
+// the receipt headline for the page title.
+export const convexClient = convexUrl ? new ConvexReactClient(convexUrl) : null
 
 export default function AppConvexProvider({
   children,
 }: {
   children: React.ReactNode
 }) {
-  if (!clients) {
+  if (!convexClient) {
     return (
-      <main className="configuration-error">
-        <p className="eyebrow">Setup needed</p>
-        <h1>Convex is not configured.</h1>
-        <p>
+      <main className="p-6">
+        <h1 className="text-2xl font-black">Convex is not configured.</h1>
+        <p className="mt-3">
           Run <code>npx convex dev</code> to create <code>.env.local</code>,
           then restart the web server.
         </p>
@@ -50,11 +32,9 @@ export default function AppConvexProvider({
         refreshSession: api.auth.refreshSession,
         signOut: api.auth.signOut,
       }}
-      client={clients.convexClient}
+      client={convexClient}
     >
-      <QueryClientProvider client={clients.queryClient}>
-        {children}
-      </QueryClientProvider>
+      {children}
     </ConvexAuthProvider>
   )
 }

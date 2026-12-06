@@ -1,0 +1,35 @@
+import { createFileRoute } from '@tanstack/react-router'
+
+import { api } from '../../convex/_generated/api'
+import { SiteShell } from '../components/site-shell'
+import { ReceiptPage } from '../features/receipt/receipt-page'
+import { convexClient } from '../integrations/convex/provider'
+import { withTimeout } from '../lib/with-timeout'
+
+export const Route = createFileRoute('/receipt/$slug')({
+  loader: async ({ params }) => ({
+    receipt: await withTimeout(
+      convexClient?.query(api.receipts.public.bySlug, { slug: params.slug }),
+    ),
+  }),
+  head: ({ loaderData }) => ({
+    meta: [
+      {
+        title: loaderData?.receipt
+          ? `${loaderData.receipt.headline} | Public Parish`
+          : 'Receipt | Public Parish',
+      },
+    ],
+  }),
+  component: Receipt,
+})
+
+function Receipt() {
+  const { slug } = Route.useParams()
+  const { receipt } = Route.useLoaderData()
+  return (
+    <SiteShell>
+      <ReceiptPage initial={receipt} key={slug} slug={slug} />
+    </SiteShell>
+  )
+}
