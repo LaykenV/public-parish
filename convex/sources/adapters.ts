@@ -258,6 +258,18 @@ async function llaReports(source: SourceConfig): Promise<FoundDocument[]> {
   return found
 }
 
+// Firecrawl's markdown keeps bold marks, tags, escapes, and the line break
+// after a hyphen that wrapped in the PDF ("Mayor-\nPresident"). A quote the
+// model copies cleanly cannot match those word for word, so they go. Letters
+// and digits are never changed.
+export function plainText(markdown: string): string {
+  return markdown
+    .replace(/\*\*|__/g, '')
+    .replace(/<\/?[a-z][^>]*>/gi, '')
+    .replace(/\\([\\`*_{}[\]()#+\-.!$|])/g, '$1')
+    .replace(/(\p{L})-[ \t]*\r?\n[ \t]*(?=\p{L})/gu, '$1-')
+}
+
 // Reads one document through Firecrawl. Firecrawl's PDF text has no page
 // breaks, so the stored text carries no [[Page N]] markers.
 export async function fetchDocument(
@@ -309,9 +321,9 @@ export async function fetchDocument(
   if (BLOCKED_PAGE.test(markdown.slice(0, 2_000))) {
     throw new Error(`${url} returned a bot check page through Firecrawl.`)
   }
+  const clean = neutralizeMarkers(plainText(markdown))
   const pagesCut =
     Number(metadata.totalPages ?? 0) > Number(metadata.numPages ?? 0)
-  const clean = neutralizeMarkers(markdown)
   return {
     text: clean.slice(0, MAX_TEXT_CHARS),
     truncated: pagesCut || clean.length > MAX_TEXT_CHARS,

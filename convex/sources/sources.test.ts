@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { api, internal } from '../_generated/api'
 import schema from '../schema'
 import { modules } from '../test.setup'
-import { documentLinks } from './adapters'
+import { documentLinks, plainText } from './adapters'
 import { SOURCES } from './registry'
 import { isDue, STALE_RUN_MS } from './store'
 
@@ -42,6 +42,18 @@ describe('listing filters', () => {
       'https://www.brla.gov/AgendaCenter/ViewFile/Agenda/_12082026-2504',
     ])
     expect(found[0].title).toContain('December 9, 2026')
+  })
+})
+
+describe('stored text', () => {
+  test('a wrapped hyphen, bold marks, and escapes do not break a quote', () => {
+    expect(
+      plainText(
+        '**Tuesday, December 8, 2026**\nsubmitted by the Mayor-\nPresident for \\$320,000.00 <u>Cover</u>',
+      ),
+    ).toBe(
+      'Tuesday, December 8, 2026\nsubmitted by the Mayor-President for $320,000.00 Cover',
+    )
   })
 })
 
