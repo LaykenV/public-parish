@@ -68,8 +68,12 @@ export default defineSchema({
     // current attemptId can save results.
     attemptId: v.optional(v.string()),
     claimedAt: v.optional(v.number()),
+    // The ingestion run that stored it. Lets a run count its receipts.
+    ingestionRunId: v.optional(v.id('ingestionRuns')),
   })
     .index('by_sourceId_and_contentHash', ['sourceId', 'contentHash'])
+    // A URL stored once for a source is never fetched again.
+    .index('by_sourceId_and_url', ['sourceId', 'url'])
     .index('by_status_and_fetchedAt', ['status', 'fetchedAt']),
 
   ingestionRuns: defineTable({
@@ -78,6 +82,14 @@ export default defineSchema({
     finishedAt: v.optional(v.number()),
     docsFound: v.number(),
     receiptsCreated: v.number(),
+    // Filled in as each stored document finishes the receipt pipeline.
+    receiptCounts: v.optional(
+      v.object({
+        verified: v.number(),
+        flagged: v.number(),
+        pending: v.number(),
+      }),
+    ),
     status: ingestionRunStatus,
     error: v.optional(v.string()),
   }).index('by_sourceId_and_startedAt', ['sourceId', 'startedAt']),

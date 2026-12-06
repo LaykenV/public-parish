@@ -25,4 +25,12 @@ crons.interval(
   {},
 )
 
+// Does nothing unless SOURCE_MONITORING_ENABLED is "true".
+crons.interval(
+  'run sources that are due',
+  { hours: 1 },
+  internal.sources.run.runDue,
+  {},
+)
+
 export default crons
