@@ -1,0 +1,35 @@
+import { createFileRoute } from '@tanstack/react-router'
+
+import { api } from '../../convex/_generated/api'
+import { SiteShell } from '../components/site-shell'
+import { TrackerPage } from '../features/tracker/tracker-page'
+import { convexClient } from '../integrations/convex/provider'
+import { withTimeout } from '../lib/with-timeout'
+
+export const Route = createFileRoute('/tracker/$slug')({
+  loader: async ({ params }) => ({
+    tracker: await withTimeout(
+      convexClient?.query(api.trackers.bySlug, { slug: params.slug }),
+    ),
+  }),
+  head: ({ loaderData }) => ({
+    meta: [
+      {
+        title: loaderData?.tracker
+          ? `${loaderData.tracker.title} | Public Parish`
+          : 'Tracker | Public Parish',
+      },
+    ],
+  }),
+  component: Tracker,
+})
+
+function Tracker() {
+  const { slug } = Route.useParams()
+  const { tracker } = Route.useLoaderData()
+  return (
+    <SiteShell>
+      <TrackerPage initial={tracker} key={slug} slug={slug} />
+    </SiteShell>
+  )
+}

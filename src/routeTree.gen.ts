@@ -11,8 +11,14 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as SplatRouteImport } from './routes/$'
+import { Route as AskRouteImport } from './routes/ask'
+import { Route as FollowingRouteImport } from './routes/following'
 import { Route as PrivacyRouteImport } from './routes/privacy'
+import { Route as StudioRouteImport } from './routes/studio'
+import { Route as ReceiptSlugRouteImport } from './routes/receipt.$slug'
+import { Route as TrackerSlugRouteImport } from './routes/tracker.$slug'
 import { Route as EmailManageTokenRouteImport } from './routes/email.manage.$token'
+import { Route as EmailUnsubscribeTokenRouteImport } from './routes/email.unsubscribe.$token'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -24,9 +30,34 @@ const SplatRoute = SplatRouteImport.update({
   path: '/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AskRoute = AskRouteImport.update({
+  id: '/ask',
+  path: '/ask',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const FollowingRoute = FollowingRouteImport.update({
+  id: '/following',
+  path: '/following',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PrivacyRoute = PrivacyRouteImport.update({
   id: '/privacy',
   path: '/privacy',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const StudioRoute = StudioRouteImport.update({
+  id: '/studio',
+  path: '/studio',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ReceiptSlugRoute = ReceiptSlugRouteImport.update({
+  id: '/receipt/$slug',
+  path: '/receipt/$slug',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TrackerSlugRoute = TrackerSlugRouteImport.update({
+  id: '/tracker/$slug',
+  path: '/tracker/$slug',
   getParentRoute: () => rootRouteImport,
 } as any)
 const EmailManageTokenRoute = EmailManageTokenRouteImport.update({
@@ -34,39 +65,99 @@ const EmailManageTokenRoute = EmailManageTokenRouteImport.update({
   path: '/email/manage/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
+const EmailUnsubscribeTokenRoute = EmailUnsubscribeTokenRouteImport.update({
+  id: '/email/unsubscribe/$token',
+  path: '/email/unsubscribe/$token',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/$': typeof SplatRoute
+  '/ask': typeof AskRoute
+  '/following': typeof FollowingRoute
   '/privacy': typeof PrivacyRoute
+  '/studio': typeof StudioRoute
+  '/receipt/$slug': typeof ReceiptSlugRoute
+  '/tracker/$slug': typeof TrackerSlugRoute
   '/email/manage/$token': typeof EmailManageTokenRoute
+  '/email/unsubscribe/$token': typeof EmailUnsubscribeTokenRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/$': typeof SplatRoute
+  '/ask': typeof AskRoute
+  '/following': typeof FollowingRoute
   '/privacy': typeof PrivacyRoute
+  '/studio': typeof StudioRoute
+  '/receipt/$slug': typeof ReceiptSlugRoute
+  '/tracker/$slug': typeof TrackerSlugRoute
   '/email/manage/$token': typeof EmailManageTokenRoute
+  '/email/unsubscribe/$token': typeof EmailUnsubscribeTokenRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/$': typeof SplatRoute
+  '/ask': typeof AskRoute
+  '/following': typeof FollowingRoute
   '/privacy': typeof PrivacyRoute
+  '/studio': typeof StudioRoute
+  '/receipt/$slug': typeof ReceiptSlugRoute
+  '/tracker/$slug': typeof TrackerSlugRoute
   '/email/manage/$token': typeof EmailManageTokenRoute
+  '/email/unsubscribe/$token': typeof EmailUnsubscribeTokenRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/$' | '/privacy' | '/email/manage/$token'
+  fullPaths:
+    | '/'
+    | '/$'
+    | '/ask'
+    | '/following'
+    | '/privacy'
+    | '/studio'
+    | '/receipt/$slug'
+    | '/tracker/$slug'
+    | '/email/manage/$token'
+    | '/email/unsubscribe/$token'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/$' | '/privacy' | '/email/manage/$token'
-  id: '__root__' | '/' | '/$' | '/privacy' | '/email/manage/$token'
+  to:
+    | '/'
+    | '/$'
+    | '/ask'
+    | '/following'
+    | '/privacy'
+    | '/studio'
+    | '/receipt/$slug'
+    | '/tracker/$slug'
+    | '/email/manage/$token'
+    | '/email/unsubscribe/$token'
+  id:
+    | '__root__'
+    | '/'
+    | '/$'
+    | '/ask'
+    | '/following'
+    | '/privacy'
+    | '/studio'
+    | '/receipt/$slug'
+    | '/tracker/$slug'
+    | '/email/manage/$token'
+    | '/email/unsubscribe/$token'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   SplatRoute: typeof SplatRoute
+  AskRoute: typeof AskRoute
+  FollowingRoute: typeof FollowingRoute
   PrivacyRoute: typeof PrivacyRoute
+  StudioRoute: typeof StudioRoute
+  ReceiptSlugRoute: typeof ReceiptSlugRoute
+  TrackerSlugRoute: typeof TrackerSlugRoute
   EmailManageTokenRoute: typeof EmailManageTokenRoute
+  EmailUnsubscribeTokenRoute: typeof EmailUnsubscribeTokenRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -85,11 +176,46 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/ask': {
+      id: '/ask'
+      path: '/ask'
+      fullPath: '/ask'
+      preLoaderRoute: typeof AskRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/following': {
+      id: '/following'
+      path: '/following'
+      fullPath: '/following'
+      preLoaderRoute: typeof FollowingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/privacy': {
       id: '/privacy'
       path: '/privacy'
       fullPath: '/privacy'
       preLoaderRoute: typeof PrivacyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/studio': {
+      id: '/studio'
+      path: '/studio'
+      fullPath: '/studio'
+      preLoaderRoute: typeof StudioRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/receipt/$slug': {
+      id: '/receipt/$slug'
+      path: '/receipt/$slug'
+      fullPath: '/receipt/$slug'
+      preLoaderRoute: typeof ReceiptSlugRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/tracker/$slug': {
+      id: '/tracker/$slug'
+      path: '/tracker/$slug'
+      fullPath: '/tracker/$slug'
+      preLoaderRoute: typeof TrackerSlugRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/email/manage/$token': {
@@ -99,14 +225,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof EmailManageTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/email/unsubscribe/$token': {
+      id: '/email/unsubscribe/$token'
+      path: '/email/unsubscribe/$token'
+      fullPath: '/email/unsubscribe/$token'
+      preLoaderRoute: typeof EmailUnsubscribeTokenRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   SplatRoute: SplatRoute,
+  AskRoute: AskRoute,
+  FollowingRoute: FollowingRoute,
   PrivacyRoute: PrivacyRoute,
+  StudioRoute: StudioRoute,
+  ReceiptSlugRoute: ReceiptSlugRoute,
+  TrackerSlugRoute: TrackerSlugRoute,
   EmailManageTokenRoute: EmailManageTokenRoute,
+  EmailUnsubscribeTokenRoute: EmailUnsubscribeTokenRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

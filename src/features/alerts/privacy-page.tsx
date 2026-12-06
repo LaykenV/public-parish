@@ -1,4 +1,5 @@
-const CONTACT = 'public-parish-reports@agentmail.to'
+import { PageTitle } from '../../components/section'
+import { CONTACT_EMAIL } from '../../lib/labels'
 
 const sections = [
   {
@@ -26,24 +27,27 @@ const sections = [
 export function PrivacyPage() {
   return (
     <article>
-      <h1 className="text-3xl font-semibold tracking-tight">Privacy</h1>
-      <p className="mt-2 text-sm text-muted-foreground">
+      <PageTitle>Privacy</PageTitle>
+      <p className="mt-2 text-[15px] text-ink-soft">
         Last updated December 6, 2026
       </p>
-      <p className="mt-4">
+      <p className="reading mt-5">
         Public Parish publishes what government does with public money. It does
         not publish anything about you.
       </p>
       {sections.map((section) => (
-        <section className="mt-6" key={section.title}>
-          <h2 className="text-xl font-semibold">{section.title}</h2>
-          <p className="mt-2">{section.body}</p>
+        <section className="section-head mt-8" key={section.title}>
+          <h2 className="label">{section.title}</h2>
+          <p className="reading mt-2">{section.body}</p>
         </section>
       ))}
-      <p className="mt-8">
+      <p className="reading mt-10">
         Questions or deletion requests:{' '}
-        <a className="underline" href={`mailto:${CONTACT}`}>
-          {CONTACT}
+        <a
+          className="[overflow-wrap:anywhere]"
+          href={`mailto:${CONTACT_EMAIL}`}
+        >
+          {CONTACT_EMAIL}
         </a>
       </p>
     </article>

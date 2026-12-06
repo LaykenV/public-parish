@@ -1,16 +1,13 @@
 import { createFileRoute } from '@tanstack/react-router'
 
-import { PrivacyPage } from '../features/site/privacy-page'
-import { SiteShell } from '../features/site/site-shell'
+import { SiteShell } from '../components/site-shell'
+import { PrivacyPage } from '../features/alerts/privacy-page'
 
 export const Route = createFileRoute('/privacy')({
-  component: Privacy,
-})
-
-function Privacy() {
-  return (
+  head: () => ({ meta: [{ title: 'Privacy | Public Parish' }] }),
+  component: () => (
     <SiteShell>
       <PrivacyPage />
     </SiteShell>
-  )
-}
+  ),
+})
