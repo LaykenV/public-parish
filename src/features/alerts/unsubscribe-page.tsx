@@ -1,4 +1,5 @@
 import { useMutation } from 'convex/react'
+import { ConvexError } from 'convex/values'
 import { useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
@@ -7,7 +8,10 @@ import { PageTitle } from '../../components/section'
 // Never unsubscribes on load. Mail scanners open links, so a person has to
 // press the button.
 export function UnsubscribePage({ token }: { token: string }) {
-  const unsubscribe = useMutation(api.email.management.unsubscribeFromDelivery)
+  const stopByDelivery = useMutation(
+    api.email.management.unsubscribeFromDelivery,
+  )
+  const stopByManageLink = useMutation(api.email.management.unsubscribe)
   const [result, setResult] = useState<boolean | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -16,9 +20,17 @@ export function UnsubscribePage({ token }: { token: string }) {
     setBusy(true)
     setError(null)
     try {
-      setResult(await unsubscribe({ token }))
-    } catch {
-      setError('That did not go through. Try again.')
+      // The token is either a one-email token or the manage-link token that
+      // alert emails carry today. Try both.
+      if (await stopByDelivery({ token })) {
+        setResult(true)
+        return
+      }
+      await stopByManageLink({ token })
+      setResult(true)
+    } catch (caught) {
+      if (caught instanceof ConvexError) setResult(false)
+      else setError('That did not go through. Try again.')
     } finally {
       setBusy(false)
     }

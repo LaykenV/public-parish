@@ -39,12 +39,13 @@ export function ShareActions({ receipt }: { receipt: PublicReceipt }) {
         try {
           await navigator.share({ files: [file], title: receipt.headline })
           flash('Shared')
+          return
         } catch (error) {
-          if (!(error instanceof DOMException && error.name === 'AbortError')) {
-            flash('Sharing did not work')
+          if (error instanceof DOMException && error.name === 'AbortError') {
+            return
           }
+          // The share sheet refused. Save the file instead.
         }
-        return
       }
       const { downloadBlob } = await import('../share-card/draw-share-card')
       downloadBlob(blob, filename)

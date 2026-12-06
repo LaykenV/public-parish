@@ -162,13 +162,19 @@ function CardPreview({
     ).catch(() => setError(true))
   }, [content, format])
 
+  // Draws the picked card again on its own canvas. The preview may still be
+  // drawing, and exporting it could save the last card under this name.
   const download = async () => {
-    if (!canvas.current) return
-    const blob = await canvasToPng(canvas.current)
-    downloadBlob(
-      blob,
-      `public-parish-${name}-${format === '4:5' ? '4x5' : '9x16'}.png`,
-    )
+    try {
+      const fresh = document.createElement('canvas')
+      await drawShareCard(fresh, card, format)
+      downloadBlob(
+        await canvasToPng(fresh),
+        `public-parish-${name}-${format === '4:5' ? '4x5' : '9x16'}.png`,
+      )
+    } catch {
+      setError(true)
+    }
   }
 
   return (
