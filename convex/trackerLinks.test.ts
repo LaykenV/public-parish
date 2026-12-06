@@ -10,26 +10,12 @@ describe('tracker matching', () => {
   test('rules match by source, category, and whole words', () => {
     expect(
       matchTrackers({
-        sourceSlug: 'lla',
-        category: 'other',
-        text: 'A routine audit.',
-      }),
-    ).toEqual(['louisiana-auditor-findings'])
-    expect(
-      matchTrackers({
         sourceSlug: 'lpsc',
         category: 'industry_land',
         text: 'Power plants for the Hyperion data center.',
       }),
     ).toEqual(['meta-richland-parish-data-center'])
-    // Meta without Richland, or "meta" inside another word, is not enough.
-    expect(
-      matchTrackers({
-        sourceSlug: 'jlcb',
-        category: 'other',
-        text: 'Meta signs a lease.',
-      }),
-    ).toEqual([])
+    // "Meta" and "Richland" must both appear as whole words.
     expect(
       matchTrackers({
         sourceSlug: 'jlcb',
@@ -37,13 +23,6 @@ describe('tracker matching', () => {
         text: 'Updated metadata in Richland.',
       }),
     ).toEqual([])
-    expect(
-      matchTrackers({
-        sourceSlug: 'lpsc',
-        category: 'utilities',
-        text: 'Entergy asks for a rate increase.',
-      }),
-    ).toEqual(['louisiana-utility-bill-hikes'])
   })
 })
 

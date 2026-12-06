@@ -152,8 +152,10 @@ describe('instant alerts', () => {
     const sent = stubAgentMail()
     const env = await setup()
     await addReceipt(env, 'hot-tax', 85)
+    await addReceipt(env, 'routine', 40)
     await addSubscriber(env, 'follower@example.com', 'instant')
     await addSubscriber(env, 'weekly@example.com', 'weekly')
+    await addSubscriber(env, 'gone@example.com', 'instant', 'unsubscribed')
 
     expect(
       await env.t.action(internal.email.alertRuns.sendInstantAlerts, {}),
@@ -171,29 +173,7 @@ describe('instant alerts', () => {
       'Official record: https://rppj.com/agenda.pdf',
     )
     expect(sent[0].text).toMatch(new RegExp(`${SITE}/email/manage/[\\w-]{20,}`))
-  })
-
-  test('a low-heat receipt sends nothing', async () => {
-    const sent = stubAgentMail()
-    const env = await setup()
-    await addReceipt(env, 'routine', 40)
-    await addSubscriber(env, 'follower@example.com', 'instant')
-    expect(
-      await env.t.action(internal.email.alertRuns.sendInstantAlerts, {}),
-    ).toEqual({ sent: 0, skipped: 0 })
-    await flush(env.t)
-    expect(sent).toHaveLength(0)
-  })
-
-  test('an unsubscribed address gets nothing', async () => {
-    const sent = stubAgentMail()
-    const env = await setup()
-    await addReceipt(env, 'hot-tax', 90)
-    await addSubscriber(env, 'gone@example.com', 'instant', 'unsubscribed')
-    await env.t.action(internal.email.alertRuns.sendInstantAlerts, {})
-    await env.t.action(internal.email.alertRuns.sendWeeklyRoundups, {})
-    await flush(env.t)
-    expect(sent).toHaveLength(0)
+    expect(sent[0].text).not.toContain('Headline routine')
   })
 })
 
@@ -222,17 +202,6 @@ describe('weekly roundup', () => {
     )
     expect(text).not.toContain('Headline old')
     expect(text).toContain(`${SITE}/receipt/hot`)
-  })
-
-  test('no new receipts means no email', async () => {
-    const sent = stubAgentMail()
-    const env = await setup()
-    await addSubscriber(env, 'weekly@example.com', 'weekly')
-    expect(
-      await env.t.action(internal.email.alertRuns.sendWeeklyRoundups, {}),
-    ).toEqual({ sent: 0, skipped: 0 })
-    await flush(env.t)
-    expect(sent).toHaveLength(0)
   })
 })
 

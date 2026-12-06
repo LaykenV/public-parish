@@ -68,8 +68,6 @@ export default defineSchema({
     // current attemptId can save results.
     attemptId: v.optional(v.string()),
     claimedAt: v.optional(v.number()),
-    // The ingestion run that stored it. Lets a run count its receipts.
-    ingestionRunId: v.optional(v.id('ingestionRuns')),
   })
     .index('by_sourceId_and_contentHash', ['sourceId', 'contentHash'])
     // A URL stored once for a source is never fetched again.

@@ -109,9 +109,8 @@ export const runSource = internalAction({
           internal.sources.store.storeDocument,
           {
             sourceId,
-            runId,
             url: doc.url,
-            title: doc.title || fetched.title || doc.url,
+            title: doc.title || doc.url,
             text: fetched.text,
             truncated: fetched.truncated,
             contentHash: await sha256HexOfText(fetched.text),
@@ -151,16 +150,9 @@ export const processForRun = internalAction({
   returns: v.null(),
   handler: async (ctx, args) => {
     const summary = await processDocumentWith(ctx, args.documentId)
-    // The provider says this when the allowance ran out mid-run.
-    const stopped =
-      summary.status === 'failed' &&
-      /Paid AI processing is paused/.test(summary.detail ?? '')
     await ctx.runMutation(internal.sources.store.recordDocumentResult, {
       runId: args.runId,
       reviewStates: summary.receipts.map((receipt) => receipt.reviewState),
-      ...(stopped
-        ? { stopReason: `Stopped: ${summary.detail ?? 'allowance'}` }
-        : {}),
     })
     return null
   },
@@ -190,43 +182,6 @@ export const runDue = internalAction({
       )
     }
     return due
-  },
-})
-
-// Dry run for a new or broken listing: what each listing would offer, with
-// no Firecrawl or model spend.
-//   npx convex run sources/run:previewListings '{"slug":"cpra"}'
-export const previewListings = internalAction({
-  args: { slug: v.string() },
-  returns: v.array(
-    v.object({
-      label: v.string(),
-      error: v.optional(v.string()),
-      documents: v.array(v.object({ url: v.string(), title: v.string() })),
-    }),
-  ),
-  handler: async (_ctx, args) => {
-    const config = sourceConfig(args.slug)
-    if (!config) throw new Error(`Unknown source ${args.slug}.`)
-    const rows = []
-    for (const listing of config.listings) {
-      try {
-        const found = await listDocuments(config, listing, new Date())
-        rows.push({
-          label: listing.label,
-          documents: found
-            .slice(0, 5)
-            .map((doc) => ({ url: doc.url, title: doc.title })),
-        })
-      } catch (error) {
-        rows.push({
-          label: listing.label,
-          error: errorText(error),
-          documents: [],
-        })
-      }
-    }
-    return rows
   },
 })
 

@@ -14,8 +14,6 @@ export type FoundDocument = {
 export type FetchedDocument = {
   text: string
   truncated: boolean
-  title: string | null
-  creditsUsed: number
 }
 
 // Caps that keep one document cheap. A Firecrawl PDF page costs one credit,
@@ -50,10 +48,6 @@ function requireAllowed(url: string, allowedHosts: string[]): void {
   }
 }
 
-export function withYear(url: string, now: Date): string {
-  return url.replaceAll('{year}', String(now.getUTCFullYear()))
-}
-
 const ENTITIES: Record<string, string> = {
   amp: '&',
   lt: '<',
@@ -73,31 +67,8 @@ function decodeEntities(text: string): string {
   })
 }
 
-// Every <a href> on a page, as an absolute URL and its visible text.
-export function extractLinks(
-  html: string,
-  baseUrl: string,
-): Array<{ url: string; text: string }> {
-  const links: Array<{ url: string; text: string }> = []
-  for (const match of html.matchAll(
-    /<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
-  )) {
-    let url: string
-    try {
-      url = new URL(decodeEntities(match[1]), baseUrl).href
-    } catch {
-      continue
-    }
-    const text = decodeEntities(match[2].replace(/<[^>]+>/g, ' '))
-      .replace(/\s+/g, ' ')
-      .trim()
-    links.push({ url, text })
-  }
-  return links
-}
-
-// The links a listing counts as documents, in page order, one per URL.
-// The test is on "URL text", so a filter can use either part.
+// The <a href> links a listing counts as documents, in page order, one per
+// URL. The test is on "URL text", so a filter can use either part.
 export function documentLinks(
   html: string,
   baseUrl: string,
@@ -106,10 +77,20 @@ export function documentLinks(
 ): FoundDocument[] {
   const seen = new Set<string>()
   const found: FoundDocument[] = []
-  for (const link of extractLinks(html, baseUrl)) {
-    const url = link.url.split('#')[0]
+  for (const anchor of html.matchAll(
+    /<a\b[^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
+  )) {
+    let url: string
+    try {
+      url = new URL(decodeEntities(anchor[1]), baseUrl).href.split('#')[0]
+    } catch {
+      continue
+    }
+    const text = decodeEntities(anchor[2].replace(/<[^>]+>/g, ' '))
+      .replace(/\s+/g, ' ')
+      .trim()
     if (seen.has(url) || !hostAllowed(url, allowedHosts)) continue
-    if (!match.test(`${url} ${link.text}`)) continue
+    if (!match.test(`${url} ${text}`)) continue
     seen.add(url)
     // "Jury Agenda" or "View the Agenda" alone says little, so short link
     // text gets the file name added.
@@ -117,9 +98,7 @@ export function documentLinks(
       new URL(url).pathname.split('/').pop() ?? '',
     )
     const title =
-      link.text.length >= 25 || file.length === 0
-        ? link.text || url
-        : `${link.text} (${file})`
+      text.length >= 25 || file.length === 0 ? text || url : `${text} (${file})`
     found.push({ url, title })
   }
   return found
@@ -166,7 +145,7 @@ export async function listDocuments(
 ): Promise<FoundDocument[]> {
   switch (listing.kind) {
     case 'html': {
-      const url = withYear(listing.url, now)
+      const url = listing.url.replaceAll('{year}', String(now.getUTCFullYear()))
       const html = await getText(url, source.allowedHosts)
       return documentLinks(html, url, listing.match, source.allowedHosts)
     }
@@ -262,7 +241,7 @@ async function llaReports(source: SourceConfig): Promise<FoundDocument[]> {
 // after a hyphen that wrapped in the PDF ("Mayor-\nPresident"). A quote the
 // model copies cleanly cannot match those word for word, so they go. Letters
 // and digits are never changed.
-export function plainText(markdown: string): string {
+function plainText(markdown: string): string {
   return markdown
     .replace(/\*\*|__/g, '')
     .replace(/<\/?[a-z][^>]*>/gi, '')
@@ -327,7 +306,5 @@ export async function fetchDocument(
   return {
     text: clean.slice(0, MAX_TEXT_CHARS),
     truncated: pagesCut || clean.length > MAX_TEXT_CHARS,
-    title: typeof metadata.title === 'string' ? metadata.title : null,
-    creditsUsed: Number(metadata.creditsUsed ?? 0),
   }
 }

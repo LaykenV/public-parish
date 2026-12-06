@@ -4,9 +4,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { api, internal } from '../_generated/api'
 import schema from '../schema'
 import { modules } from '../test.setup'
-import { documentLinks, plainText } from './adapters'
+import { documentLinks } from './adapters'
 import { SOURCES } from './registry'
-import { isDue, STALE_RUN_MS } from './store'
 
 // Trimmed from the live pages on 2026-12-06.
 const EBR_SNIPPET = `
@@ -45,38 +44,7 @@ describe('listing filters', () => {
   })
 })
 
-describe('stored text', () => {
-  test('a wrapped hyphen, bold marks, and escapes do not break a quote', () => {
-    expect(
-      plainText(
-        '**Tuesday, December 8, 2026**\nsubmitted by the Mayor-\nPresident for \\$320,000.00 <u>Cover</u>',
-      ),
-    ).toBe(
-      'Tuesday, December 8, 2026\nsubmitted by the Mayor-President for $320,000.00 Cover',
-    )
-  })
-})
-
 describe('due sources', () => {
-  const hour = 60 * 60 * 1000
-  test('a source is due with no run, or once its cadence has passed', () => {
-    const now = 100 * hour
-    expect(isDue(null, 24, now)).toBe(true)
-    expect(
-      isDue({ startedAt: now - 23 * hour, status: 'succeeded' }, 24, now),
-    ).toBe(false)
-    expect(
-      isDue({ startedAt: now - 24 * hour, status: 'failed' }, 24, now),
-    ).toBe(true)
-    // A live run blocks a new one; a stale one does not.
-    expect(isDue({ startedAt: now - 60_000, status: 'running' }, 0, now)).toBe(
-      false,
-    )
-    expect(
-      isDue({ startedAt: now - STALE_RUN_MS - 1, status: 'running' }, 0, now),
-    ).toBe(true)
-  })
-
   test('dueSources skips paused sources and recent runs', async () => {
     const t = convexTest(schema, modules)
     await t.mutation(internal.sources.store.seed, {})

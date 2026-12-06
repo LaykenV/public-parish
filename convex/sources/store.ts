@@ -7,7 +7,7 @@ import { SOURCES } from './registry'
 
 const HOUR_MS = 60 * 60 * 1000
 // A run still marked running after this long died without finishing.
-export const STALE_RUN_MS = 30 * 60 * 1000
+const STALE_RUN_MS = 30 * 60 * 1000
 // Stop before a run when less than this is left, so one document does not
 // fail halfway through for lack of money.
 const MIN_HEADROOM_MICROS = 500_000
@@ -47,7 +47,7 @@ export const seed = internalMutation({
   },
 })
 
-export function isDue(
+function isDue(
   lastRun: Pick<Doc<'ingestionRuns'>, 'startedAt' | 'status'> | null,
   cadenceHours: number,
   now: number,
@@ -170,7 +170,6 @@ export const knownUrls = internalQuery({
 export const storeDocument = internalMutation({
   args: {
     sourceId: v.id('sources'),
-    runId: v.id('ingestionRuns'),
     url: v.string(),
     title: v.string(),
     text: v.string(),
@@ -205,7 +204,6 @@ export const storeDocument = internalMutation({
         : { publishedDate: args.publishedDate }),
       fetchedAt: Date.now(),
       status: 'fetched',
-      ingestionRunId: args.runId,
     })
   },
 })
@@ -242,13 +240,11 @@ export const finishRun = internalMutation({
   },
 })
 
-// Adds one document's pipeline result to its run. A stop reason, such as an
-// empty allowance, is written to the run and the source.
+// Adds one document's pipeline result to its run.
 export const recordDocumentResult = internalMutation({
   args: {
     runId: v.id('ingestionRuns'),
     reviewStates: v.array(reviewState),
-    stopReason: v.optional(v.string()),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -259,15 +255,7 @@ export const recordDocumentResult = internalMutation({
     await ctx.db.patch('ingestionRuns', run._id, {
       receiptsCreated: run.receiptsCreated + args.reviewStates.length,
       receiptCounts: counts,
-      ...(args.stopReason === undefined
-        ? {}
-        : { error: args.stopReason.slice(0, 1_000) }),
     })
-    if (args.stopReason !== undefined) {
-      await ctx.db.patch('sources', run.sourceId, {
-        lastError: args.stopReason.slice(0, 1_000),
-      })
-    }
     return null
   },
 })
