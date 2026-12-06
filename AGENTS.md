@@ -16,7 +16,8 @@ the coverage compiler) are being removed. Don't extend them.
 
 This guide describes the v2 target. Until the rebuild lands, the code still
 runs v1: the v1 routes are live, there is no `/receipt` or `/studio` yet, and
-the model roles in code are `MODEL_STRONG_ID` and `MODEL_FAST_ID`.
+the model roles in code are `MODEL_STRONG` and `MODEL_FAST`, set by the
+`MODEL_STRONG_ID` and `MODEL_FAST_ID` env vars.
 
 ## Evidence rules
 

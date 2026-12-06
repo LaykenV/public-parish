@@ -22,11 +22,11 @@ npx convex dev --once   # first run only: links the dev deployment and pushes yo
 npm run dev             # Vite on http://localhost:3000 plus Convex dev sync
 ```
 
-The backend is the shared Convex dev deployment `woozy-wren-227`, not a local
-one. Every worktree syncs to the same database, and both dev commands push
-your local backend code to it. Check which deployment you are linked to before
-you run them. Never commit the generated
-`.env.local`.
+The shared backend is the Convex dev deployment `woozy-wren-227`, not a local
+one. Worktrees linked to it share one database. Both dev commands push your
+local backend code to whichever deployment the CLI resolves: the one in
+`.env.local`, or the one a `CONVEX_DEPLOY_KEY` in your environment points at.
+Check both before you run them. Never commit the generated `.env.local`.
 
 ## Verify it
 
