@@ -11,7 +11,13 @@ import type { ReviewResult } from './reviewPrompt'
 import type { Statement, StatementId } from './statements'
 import { formatUsd, signalOfStatement } from './statements'
 import type { DollarFigure, Qualifier } from './money'
-import { readMoney } from './money'
+import {
+  combineQualifiers,
+  labelQualifier,
+  moneyText,
+  readFoldedMoney,
+  readMoney,
+} from './money'
 import {
   appearsVerbatim,
   boundaryMatches,
@@ -78,17 +84,22 @@ export function unreadableMoney(text: string): string[] {
 //   Cash held in escrow-overpaid taxes 343,996
 //   Cash available for disbursement to taxing bodies 4,039,203
 //   Total cash available for settlements $ 7,242,199
-// An unprefixed number counts as dollars only when the arithmetic proves
-// it: in a column, the rows from a row with a dollar sign down to the row
-// before a "Total" row that also has a dollar sign must add up to that
-// total. Then every row in that run counts. A block that does not add up
-// adds nothing here, so only its "$" figures count (dollarFigures reads
-// those). A count or an ordinance number next to a dollar row never adds
-// up by accident.
+// The rule (round 5). An unprefixed number counts as dollars only when the
+// arithmetic proves it: in a column, the rows from a row with a dollar sign
+// down to the row before a "Total" row that also has a dollar sign must add
+// up to that total. The rows with a dollar sign anchor the sum. The sum only
+// supplies the currency for the unmarked cells in that run; the "$" cells
+// are read like any other money. Every cell in a row, marked or not, keeps
+// the qualifier of the row's label (labelQualifier in money.ts), so
+// "Paving cost not to exceed $250,000" is a cap even when the table adds
+// up. A qualified total ("Total estimated cost") qualifies every unmarked
+// cell it adds up. A block that does not add up adds nothing here. A count or an
+// ordinance number next to a dollar row never adds up by accident.
 const TABLE_CELL = /^(\()?(-)?(\$)?(\d{1,3}(?:,\d{3})+)(\.\d{2})?(\))?$/
 
 type TableRow = {
   label: string
+  qualifier: Qualifier | null
   cells: Array<{ cents: number; hasSign: boolean }>
 }
 
@@ -116,13 +127,17 @@ function tableRow(rawLine: string): TableRow | null {
     })
   }
   const label = tokens.join(' ')
-  return cells.length > 0 && /\p{L}/u.test(label) ? { label, cells } : null
+  return cells.length > 0 && /\p{L}/u.test(label)
+    ? { label, qualifier: labelQualifier(label), cells }
+    : null
 }
 
 const isTotalRow = (row: TableRow) => /^total\b/i.test(row.label)
 
-function tableBlockCents(block: TableRow[]): number[] {
-  const found: number[] = []
+type TableCell = { cents: number; qualifier: Qualifier | null }
+
+function tableBlockCells(block: TableRow[]): TableCell[] {
+  const found: TableCell[] = []
   block.forEach((first, start) => {
     if (isTotalRow(first)) return
     const width = first.cells.length
@@ -135,7 +150,13 @@ function tableBlockCents(block: TableRow[]): number[] {
         if (end > start && isTotalRow(row)) {
           if (row.cells[column].hasSign && row.cells[column].cents === sum) {
             for (let index = start; index <= end; index += 1) {
-              found.push(block[index].cells[column].cents)
+              const added = block[index]
+              if (added.cells[column].hasSign) continue
+              // "Total estimated cost" makes every row it adds up unsure.
+              found.push({
+                cents: added.cells[column].cents,
+                qualifier: combineQualifiers(added.qualifier, row.qualifier),
+              })
             }
           }
           return
@@ -147,19 +168,18 @@ function tableBlockCents(block: TableRow[]): number[] {
   return found
 }
 
-function tableDollarCents(text: string): number[] {
-  const found: number[] = []
+function tableDollarCells(rows: ReadonlyArray<TableRow | null>): TableCell[] {
+  const found: TableCell[] = []
   let block: TableRow[] = []
-  for (const line of text.split(/\r?\n/)) {
-    const row = tableRow(line)
+  for (const row of rows) {
     if (row !== null) {
       block.push(row)
       continue
     }
-    if (block.length > 0) found.push(...tableBlockCents(block))
+    if (block.length > 0) found.push(...tableBlockCells(block))
     block = []
   }
-  if (block.length > 0) found.push(...tableBlockCents(block))
+  if (block.length > 0) found.push(...tableBlockCells(block))
   return found
 }
 
@@ -173,21 +193,38 @@ export type RecordFigure = {
 
 // Every dollar figure the record states. Money is read from the record with
 // its page and section marker lines taken out, so a page break cannot split
-// a figure from its qualifier. Table rows that add up count as exact.
+// a figure from its qualifier. Each line is folded on its own and joined
+// with a space, which is what folding the whole text gives, so every figure
+// can be traced back to its line and that line's table row.
 export function recordFigures(documentText: string): RecordFigure[] {
-  const text = parseRecord(documentText).withoutMarkers
+  const lines = parseRecord(documentText).withoutMarkers.split('\n')
+  const rows = lines.map(tableRow)
+  const lineSpans: Array<{ end: number; row: TableRow | null }> = []
+  let joined = ''
+  lines.forEach((line, index) => {
+    const folded = moneyText(line)
+    if (folded.length === 0) return
+    if (joined.length > 0) joined += ' '
+    joined += folded
+    lineSpans.push({ end: joined.length, row: rows[index] })
+  })
+  const rowAt = (position: number) =>
+    lineSpans.find((span) => position < span.end)?.row ?? null
   const found = new Map<string, RecordFigure>()
   const add = (figure: RecordFigure) =>
     found.set(`${figure.cents}|${figure.stepCents}|${figure.qualifier}`, figure)
-  for (const figure of dollarFigures(text)) {
+  for (const figure of readFoldedMoney(joined).figures) {
     add({
       cents: figure.cents,
       stepCents: figure.stepCents,
-      qualifier: figure.qualifier,
+      qualifier: combineQualifiers(
+        figure.qualifier,
+        rowAt(figure.start)?.qualifier ?? null,
+      ),
     })
   }
-  for (const cents of tableDollarCents(text)) {
-    add({ cents, stepCents: 1, qualifier: null })
+  for (const cell of tableDollarCells(rows)) {
+    add({ cents: cell.cents, stepCents: 1, qualifier: cell.qualifier })
   }
   return [...found.values()]
 }
@@ -224,20 +261,66 @@ function sameAmount(figure: DollarFigure, recordCents: number): boolean {
   return rounded === size
 }
 
-// Every record figure a draft figure could stand for. An exact record
-// figure takes any draft wording. A qualified one needs a draft qualifier
-// of the same direction: "about" for "approximately", "up to" for
-// "nearly", "at least" for "more than".
+const isBound = (qualifier: Qualifier | null) =>
+  qualifier === 'atLeast' || qualifier === 'atMost'
+
+// The rule (round 5). Every record figure a draft figure could stand for.
+// An exact record figure takes a plain or "about" draft figure, rounded or
+// not. A draft bound ("more than", "up to") on an exact record figure must
+// copy it exactly, since rounding can make the bound false. A qualified
+// record figure needs the same direction and the same value, with no
+// rounding at all: "at least $999,999" is never "at least $1.00 million".
+// An unknown qualifier, on either side, matches nothing.
 export function compatibleRecordFigures(
   figure: DollarFigure,
   record: readonly RecordFigure[],
 ): RecordFigure[] {
-  return record.filter(
-    (candidate) =>
-      (candidate.qualifier === null ||
-        candidate.qualifier === figure.qualifier) &&
-      sameAmount(figure, candidate.cents),
+  if (figure.qualifier === 'unknown') return []
+  return record.filter((candidate) => {
+    if (candidate.qualifier === null) {
+      return isBound(figure.qualifier)
+        ? candidate.cents === figure.cents
+        : sameAmount(figure, candidate.cents)
+    }
+    return (
+      candidate.qualifier !== 'unknown' &&
+      candidate.qualifier === figure.qualifier &&
+      candidate.cents === figure.cents
+    )
+  })
+}
+
+// Why a draft figure matched nothing, in words the extraction model and the
+// owner can act on.
+function figureProblem(
+  figure: DollarFigure,
+  label: string,
+  record: readonly RecordFigure[],
+): string {
+  const close = record.filter((candidate) =>
+    sameAmount(figure, candidate.cents),
   )
+  const where = `Dollar figure "${figure.text}" in the ${label}`
+  if (
+    close.some(
+      (candidate) =>
+        candidate.qualifier !== null &&
+        candidate.qualifier !== 'unknown' &&
+        candidate.qualifier === figure.qualifier,
+    )
+  ) {
+    return `${where} rounds a figure the record qualifies. Copy the record's figure exactly.`
+  }
+  if (
+    isBound(figure.qualifier) &&
+    close.some((candidate) => candidate.qualifier === null)
+  ) {
+    return `${where} puts a bound on a rounded figure. Copy the record's figure exactly or drop the bound.`
+  }
+  if (close.length > 0) {
+    return `${where} does not keep the record's qualifier. Use a word like "about", "up to", or "at least" that matches the record.`
+  }
+  return `${where} does not match any dollar figure in the record.`
 }
 
 // Every place a resident or a viewer reads words from the draft.
@@ -282,14 +365,7 @@ export function unmatchedDollarFigures(
     }
     for (const figure of dollarFigures(text)) {
       if (compatibleRecordFigures(figure, record).length > 0) continue
-      const unqualified = record.some((candidate) =>
-        sameAmount(figure, candidate.cents),
-      )
-      problems.push(
-        unqualified
-          ? `Dollar figure "${figure.text}" in the ${label} does not keep the record's qualifier. Use a word like "about", "up to", or "at least" that matches the record.`
-          : `Dollar figure "${figure.text}" in the ${label} does not match any dollar figure in the record.`,
-      )
+      problems.push(figureProblem(figure, label, record))
     }
   }
   return problems
@@ -499,6 +575,8 @@ export const MIN_PASSAGE_WORDS = 2
 // and these punctuation marks, nothing else. No joining words. A dash, a
 // parenthesis, "$", "%", and every letter and digit must sit inside a span,
 // since each of them can change what a statement says ("-$5", "($5)", "5%").
+// Even these marks must be covered when they sit right before a digit, since
+// then they are part of the number: ".5%", "$.50", "'25".
 export const UNCOVERED_ALLOWED = /^[\s.,;:!?"']*$/
 
 type ReviewEntry = ReviewResult['results'][number]
@@ -513,15 +591,17 @@ export type SpanCoverage = {
 
 // Code, not the reviewer, checks that the spans cover the statement.
 //
-// The rule (round 4). A span is an exact copy of part of the statement:
+// The rule (rounds 4 and 5). A span is an exact copy of part of the statement:
 // spans are matched and gaps are measured against the original statement
 // text, with no folding of quotes, dashes, or spaces, on word boundaries.
 // Folding is only for matching passages against the record. A span that
 // appears more than once covers its first occurrence that no identical
 // span has taken yet. Spans may overlap and may come in any order. Every
 // character outside all spans must be whitespace or one of
-// UNCOVERED_ALLOWED, and a gap with no whitespace in it that sits between
-// two letters or digits is inside a word ("won't") and must be covered.
+// UNCOVERED_ALLOWED, a gap with no whitespace in it that sits between two
+// letters or digits is inside a word ("won't") and must be covered, and a
+// mark right before a digit is part of the number (".5%") and must be
+// covered. "in 2025." may leave its final period out.
 export function spanCoverage(
   statementText: string,
   spans: readonly string[],
@@ -557,7 +637,16 @@ export function spanCoverage(
       !/\s/.test(gap) &&
       isWordCharacter(text[index - 1]) &&
       isWordCharacter(text[end])
-    if (!UNCOVERED_ALLOWED.test(gap) || insideWord) {
+    // A mark right before a digit is part of the number.
+    let frontOfNumber = false
+    for (let at = index; at < end; at += 1) {
+      if (!/\s/.test(text[at]) && /\p{N}/u.test(text[at + 1] ?? '')) {
+        frontOfNumber = true
+      }
+    }
+    if (frontOfNumber) {
+      uncovered.push(gap.trim())
+    } else if (!UNCOVERED_ALLOWED.test(gap) || insideWord) {
       const trimmed = gap.replace(/^[\s.,;:!?"']+|[\s.,;:!?"']+$/g, '')
       uncovered.push(trimmed.length > 0 ? trimmed : gap)
     }
@@ -698,16 +787,16 @@ export function checkReview(
   }
 }
 
-// The rule (round 4). The largest amount the receipt itself states, in
+// The rule (round 5). The largest amount the receipt itself states, in
 // dollars, measured by the record. amountUsd must equal an exact record
 // figure. A figure in the text counts as the record figures it could stand
 // for, never as the draft's own rounding, and it counts only as much as the
 // smallest of them: "$1.00 million" with $999,999 and $1,000,000 in the
-// record counts as $999,999, even though one figure matches exactly. A
-// qualified record figure counts only for what it proves: "more than $1
-// million" proves $1 million, "about $1.2 million" proves $1.1 million (one
-// step of its written precision less), and "nearly" or "up to" proves
-// nothing.
+// record counts as $999,999, even though one figure matches exactly. Only
+// an exact figure or an explicit lower bound ("at least", "no less than",
+// "more than", "over", a range's low end) proves a minimum, at its stated
+// value. An estimate ("about", "approximately"), an upper bound ("nearly",
+// "up to"), or an unknown qualifier proves nothing.
 export function largestStatedUsd(
   draft: ReceiptDraft,
   documentText: string,
@@ -721,9 +810,7 @@ export function largestStatedUsd(
   const proves = (figure: RecordFigure) =>
     figure.qualifier === null || figure.qualifier === 'atLeast'
       ? figure.cents
-      : figure.qualifier === 'approx'
-        ? figure.cents - figure.stepCents
-        : -Infinity
+      : -Infinity
   for (const { text } of readerFacingTexts(draft)) {
     for (const figure of dollarFigures(text)) {
       const matches = compatibleRecordFigures(figure, record)

@@ -30,6 +30,7 @@ export const NOT_STATED = 'Not stated'
 export type MarkerKind = 'Page' | 'Section'
 
 const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/
+const LINE_BREAKS = new RegExp(LINE_BREAK.source, 'g')
 const MARKER_LINE =
   /^[ \t]*\[\[[ \t]*(page|section)[ \t]+([^[\]\n]*?)[ \t]*\]\][ \t]*$/i
 // Anything marker-shaped, anywhere, after folding. A citation quote that
@@ -37,12 +38,18 @@ const MARKER_LINE =
 // quote that copies one cannot be the record's own words.
 const MARKER_SHAPED = /\[\[\s*(?:page|section)\b[^\]]*\]\]/i
 
-// The line ingestion writes for a page or section break.
+// The line ingestion writes for a page or section break. Every line break
+// the parser knows (LINE_BREAK) becomes a space, so the marker stays one
+// line, and brackets are dropped. Spaces and tabs collapse the way
+// readMarker collapses them.
 export function markerLine(kind: MarkerKind, label: string): string {
   const clean = label
-    .replace(/[[\]\n]/g, '')
+    .replace(LINE_BREAKS, ' ')
+    .replace(/[[\]]/g, '')
+    .replace(/[ \t]+/g, ' ')
     .trim()
     .slice(0, 40)
+    .trim()
   if (clean.length === 0) throw new Error('A marker needs a label.')
   return `[[${kind} ${clean}]]`
 }

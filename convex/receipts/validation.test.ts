@@ -1416,6 +1416,59 @@ function readMoney(text: string): number[] | 'unreadable' {
   return figures.map((figure) => figure.cents)
 }
 
+function seededRandom(start: number) {
+  let seed = start
+  return () => {
+    seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31
+    return seed / 2 ** 31
+  }
+}
+
+// One money string from the grammar and its value in cents.
+function generateMoney(random: () => number): { text: string; cents: number } {
+  const pick = <T>(items: readonly T[]): T =>
+    items[Math.floor(random() * items.length)]
+  const SCALES: Array<[string, number, 'joined' | 'any']> = [
+    ['', 1, 'any'],
+    ['k', 1e3, 'joined'],
+    ['K', 1e3, 'joined'],
+    ['m', 1e6, 'joined'],
+    ['M', 1e6, 'joined'],
+    ['b', 1e9, 'joined'],
+    ['mm', 1e6, 'any'],
+    ['mn', 1e6, 'any'],
+    ['bn', 1e9, 'any'],
+    ['mil', 1e6, 'any'],
+    ['mln', 1e6, 'any'],
+    ['bln', 1e9, 'any'],
+    ['tn', 1e12, 'any'],
+    ['thousand', 1e3, 'any'],
+    ['million', 1e6, 'any'],
+    ['Million', 1e6, 'any'],
+    ['billion', 1e9, 'any'],
+    ['trillion', 1e12, 'any'],
+  ]
+  const whole = Math.floor(random() * 2_000_000)
+  const grouped = random() < 0.5
+  const digits = grouped ? whole.toLocaleString('en-US') : String(whole)
+  const decimals = random() < 0.3 ? `.${Math.floor(random() * 100)}` : ''
+  const [word, scale, join] = pick(SCALES)
+  const separator =
+    word === '' ? '' : join === 'joined' ? '' : pick(['', ' ', '-'])
+  const number = `${digits}${decimals}${separator}${word}`
+  const negative = random() < 0.2
+  const form = pick(['$', 'US$', 'USD ', 'suffix'] as const)
+  let text = form === 'suffix' ? `${number} dollars` : `${form}${number}`
+  if (negative) text = random() < 0.5 ? `-${text}` : `(${text})`
+  const value = Number(`${whole}${decimals}`) * scale
+  const cents = Math.round(value * 100) * (negative ? -1 : 1)
+  return { text, cents: cents === 0 ? 0 : cents }
+}
+
+const TEST_DOCUMENT_TEXT_CENTS = new Set(
+  dollarFigures(TEST_DOCUMENT_TEXT).map((figure) => figure.cents),
+)
+
 describe('round 4: money is read whole or not at all (U2)', () => {
   const M = 100_000_000 // $1 million in cents
   test.each<[string, number[] | 'unreadable']>([
@@ -1538,54 +1591,17 @@ describe('round 4: money is read whole or not at all (U2)', () => {
   // tokenizer must read the full value or call it unreadable, and never
   // stop early and return a figure that ends before the added character.
   test('fuzz: one more character never yields a prefix value', () => {
-    let seed = 20261206
-    const random = () => {
-      seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31
-      return seed / 2 ** 31
-    }
+    const random = seededRandom(20261206)
     const pick = <T>(items: readonly T[]): T =>
       items[Math.floor(random() * items.length)]
-    const SCALES: Array<[string, number, 'joined' | 'any']> = [
-      ['', 1, 'any'],
-      ['k', 1e3, 'joined'],
-      ['K', 1e3, 'joined'],
-      ['m', 1e6, 'joined'],
-      ['M', 1e6, 'joined'],
-      ['b', 1e9, 'joined'],
-      ['mm', 1e6, 'any'],
-      ['mn', 1e6, 'any'],
-      ['bn', 1e9, 'any'],
-      ['mil', 1e6, 'any'],
-      ['mln', 1e6, 'any'],
-      ['bln', 1e9, 'any'],
-      ['tn', 1e12, 'any'],
-      ['thousand', 1e3, 'any'],
-      ['million', 1e6, 'any'],
-      ['Million', 1e6, 'any'],
-      ['billion', 1e9, 'any'],
-      ['trillion', 1e12, 'any'],
-    ]
     const BOUNDARY = [' ', '.', ',', ';', ':', '!', '?', ')', ']', '"', "'"]
     const OTHER = [
       ...'abcdefghijklmnopqrstuvwxyzKMB0123456789',
       ...'-$%_&*+#@=<>~^|[{}(',
     ]
     for (let round = 0; round < 3_000; round += 1) {
-      const whole = Math.floor(random() * 2_000_000)
-      const grouped = random() < 0.5
-      const digits = grouped ? whole.toLocaleString('en-US') : String(whole)
-      const decimals = random() < 0.3 ? `.${Math.floor(random() * 100)}` : ''
-      const [word, scale, join] = pick(SCALES)
-      const separator =
-        word === '' ? '' : join === 'joined' ? '' : pick(['', ' ', '-'])
-      const number = `${digits}${decimals}${separator}${word}`
-      const negative = random() < 0.2
-      const form = pick(['$', 'US$', 'USD ', 'suffix'] as const)
-      let text = form === 'suffix' ? `${number} dollars` : `${form}${number}`
-      if (negative) text = random() < 0.5 ? `-${text}` : `(${text})`
-      const value = Number(`${whole}${decimals}`) * scale
-      const cents = Math.round(value * 100) * (negative ? -1 : 1)
-      expect([text, readMoney(text)]).toEqual([text, [cents === 0 ? 0 : cents]])
+      const { text, cents } = generateMoney(random)
+      expect([text, readMoney(text)]).toEqual([text, [cents]])
 
       const boundary = random() < 0.4
       const extra = boundary ? pick(BOUNDARY) : pick(OTHER)
@@ -1595,7 +1611,7 @@ describe('round 4: money is read whole or not at all (U2)', () => {
       if (boundary) {
         expect([longer, figures.map((f) => f.cents), unreadable]).toEqual([
           longer,
-          [cents === 0 ? 0 : cents],
+          [cents],
           [],
         ])
         continue
@@ -1606,6 +1622,117 @@ describe('round 4: money is read whole or not at all (U2)', () => {
       }
       if (figures.length === 0) {
         expect([longer, unreadable.length > 0]).toEqual([longer, true])
+      }
+    }
+  })
+
+  // Round 5. Puts a random qualifier or range connector next to a figure
+  // from the grammar. The figure must never come out plain: every figure
+  // read is qualified, or the text is unreadable.
+  test('fuzz: a qualifier or range connector never leaves a figure plain', () => {
+    const random = seededRandom(20261207)
+    const pick = <T>(items: readonly T[]): T =>
+      items[Math.floor(random() * items.length)]
+    const randomCase = (word: string) =>
+      [...word]
+        .map((character) =>
+          random() < 0.5 ? character.toUpperCase() : character.toLowerCase(),
+        )
+        .join('')
+    const BEFORE = [
+      'about',
+      'approximately',
+      'approx.',
+      'an estimated',
+      'roughly',
+      'some',
+      'nearly',
+      'almost',
+      'up to',
+      'as much as',
+      'no more than',
+      'not more than',
+      'not to exceed',
+      'shall not exceed',
+      'less than',
+      'under',
+      'below',
+      'at most',
+      'a maximum of',
+      'at least',
+      'more than',
+      'over',
+      'above',
+      'in excess of',
+      'no less than',
+      'not less than',
+      'a minimum of',
+      'greater than',
+      'not about',
+      '~',
+      '<',
+      '>=',
+    ]
+    const AFTER = [
+      ' or so',
+      ' or less',
+      ' or more',
+      ' and up',
+      ' more or less',
+      ' (estimated)',
+      ' (est.)',
+      ' (approximate)',
+      ' (not to exceed)',
+      ' (maximum)',
+      ' (2025 estimate)',
+      ', estimated',
+      ', approximately',
+      ', or more',
+      ', at least',
+      ' - estimated',
+      ' estimated',
+      ' maximum',
+      ' minimum',
+    ]
+    const CONNECTORS = [' to ', ' through ', ' thru ', '-', ' - ', '--', ' -- ']
+    for (let round = 0; round < 3_000; round += 1) {
+      const { text } = generateMoney(random)
+      const other = generateMoney(random).text
+      const bare = String(Math.floor(random() * 1_000))
+      const form = pick([
+        'before',
+        'after',
+        'rangeLow',
+        'rangeHigh',
+        'between',
+        'bareLow',
+      ] as const)
+      const connector = randomCase(pick(CONNECTORS))
+      const sentence =
+        form === 'before'
+          ? `It is ${randomCase(pick(BEFORE))} ${text} in all.`
+          : form === 'after'
+            ? `It is ${text}${randomCase(pick(AFTER))} in all.`
+            : form === 'rangeLow'
+              ? `It is ${text}${connector}${other} in all.`
+              : form === 'rangeHigh'
+                ? `It is ${other}${connector}${text} in all.`
+                : form === 'between'
+                  ? `It is ${randomCase('between')} ${other} ${randomCase('and')} ${text} in all.`
+                  : `It is ${bare}${connector}${text} in all.`
+      const figures = dollarFigures(sentence)
+      const plain = figures.filter((figure) => figure.qualifier === null)
+      expect([sentence, plain.map((figure) => figure.text)]).toEqual([
+        sentence,
+        [],
+      ])
+      const record = `${TEST_DOCUMENT_TEXT}\n${sentence}`
+      for (const figure of figures) {
+        expect([
+          sentence,
+          amountMatchesText(figure.cents / 100, record) &&
+            !TEST_DOCUMENT_TEXT_CENTS.has(figure.cents),
+        ]).toEqual([sentence, false])
       }
     }
   })
@@ -1742,14 +1869,13 @@ describe('round 4: qualified figures stay qualified (U3)', () => {
         'A break of nearly $1.2 million.',
       ),
     ).toBe(0)
-    // "about $1.2 million" is good to its last written digit: at least
-    // $1.1 million.
+    // Round 5: an estimate proves no minimum at all.
     expect(
       largest(
         'A break of about $1.2 million.',
         'A break of about $1.2 million.',
       ),
-    ).toBe(1_100_000)
+    ).toBe(0)
     expect(
       largest('A break of about $1 million.', 'A break of about $1 million.'),
     ).toBe(0)
