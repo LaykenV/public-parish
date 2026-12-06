@@ -54,13 +54,18 @@ export function ManageAlertsPage({ token }: { token: string }) {
   }
 
   if (view === undefined) {
-    return <div className="bg-rule h-9 w-2/3" />
+    return (
+      <div aria-busy="true" aria-label="Loading alerts">
+        <div className="skeleton h-10 w-2/3" />
+        <div className="skeleton mt-8 h-28 w-full rounded-(--radius-card)" />
+      </div>
+    )
   }
   if (view === null) {
     return (
       <>
         <PageTitle>This link has expired</PageTitle>
-        <p className="reading mt-4">
+        <p className="lede mt-4">
           Use the link in your newest Public Parish email.
         </p>
       </>
@@ -79,10 +84,10 @@ export function ManageAlertsPage({ token }: { token: string }) {
           You are not following anything right now.
         </p>
       ) : null}
-      <ul className="mt-6 border-t-[3px] border-ink">
+      <ul className="mt-8 grid gap-3">
         {view.follows.map((follow) => (
-          <li className="border-b border-rule py-4" key={follow.followId}>
-            <p className="text-[18px] leading-snug font-extrabold">
+          <li className="card p-5" key={follow.followId}>
+            <p className="text-[18px] leading-snug font-[650] tracking-[-0.015em]">
               {nameOf(follow)}
             </p>
             <p className="mt-1 text-[15px] text-ink-soft">
@@ -124,7 +129,7 @@ export function ManageAlertsPage({ token }: { token: string }) {
       </ul>
       {view.state !== 'unsubscribed' ? (
         <button
-          className="btn btn-secondary mt-8 border-alert text-alert"
+          className="btn btn-secondary mt-10 text-alert"
           onClick={() => run(() => unsubscribe({ token }))}
           type="button"
         >
@@ -132,7 +137,7 @@ export function ManageAlertsPage({ token }: { token: string }) {
         </button>
       ) : null}
       {error ? (
-        <p className="mt-4 font-semibold text-alert" role="alert">
+        <p className="mt-4 text-[15px] font-[550] text-alert" role="alert">
           {error}
         </p>
       ) : null}

@@ -69,7 +69,7 @@ export function ShareActions({ receipt }: { receipt: PublicReceipt }) {
   }
 
   return (
-    <div className="mt-12 border-t border-rule pt-6">
+    <div className="mt-14 border-t border-line pt-8">
       <div className="flex flex-wrap items-center gap-3">
         <button
           className="btn btn-secondary"
@@ -90,14 +90,14 @@ export function ShareActions({ receipt }: { receipt: PublicReceipt }) {
         ) : null}
         <span
           aria-live="polite"
-          className="text-[15px] font-bold"
+          className="text-[15px] font-[550] text-ink-soft"
           role="status"
         >
           {note}
         </span>
       </div>
       <button
-        className="mt-4 min-h-11 text-[15px] text-ink-soft underline"
+        className="link-quiet mt-3"
         onClick={() => setReporting(true)}
         type="button"
       >

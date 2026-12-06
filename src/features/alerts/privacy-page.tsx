@@ -1,4 +1,4 @@
-import { PageTitle } from '../../components/section'
+import { PageTitle, Section } from '../../components/section'
 import { CONTACT_EMAIL } from '../../lib/labels'
 
 const sections = [
@@ -31,17 +31,16 @@ export function PrivacyPage() {
       <p className="mt-2 text-[15px] text-ink-soft">
         Last updated December 6, 2026
       </p>
-      <p className="reading mt-5">
+      <p className="lede mt-6">
         Public Parish publishes what government does with public money. It does
         not publish anything about you.
       </p>
       {sections.map((section) => (
-        <section className="section-head mt-8" key={section.title}>
-          <h2 className="label">{section.title}</h2>
-          <p className="reading mt-2">{section.body}</p>
-        </section>
+        <Section className="mt-10" key={section.title} title={section.title}>
+          <p className="reading">{section.body}</p>
+        </Section>
       ))}
-      <p className="reading mt-10">
+      <p className="panel reading mt-12 p-5">
         Questions or deletion requests:{' '}
         <a
           className="[overflow-wrap:anywhere]"

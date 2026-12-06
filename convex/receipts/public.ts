@@ -87,10 +87,11 @@ async function toPublicList(ctx: QueryCtx, receipts: Array<Doc<'receipts'>>) {
 }
 
 // Home feed: hottest first, newest first on ties. minHeat 1 shows routine
-// filings too.
+// filings too. A place, a category, or both narrow it.
 export const feed = query({
   args: {
     jurisdictionSlug: v.optional(jurisdictionSlug),
+    category: v.optional(receiptCategory),
     minHeat: v.optional(v.number()),
     paginationOpts: paginationOptsValidator,
   },
@@ -100,29 +101,166 @@ export const feed = query({
       Math.max(args.minHeat ?? DEFAULT_FEED_MIN_HEAT, 1),
       100,
     )
-    const jurisdiction = args.jurisdictionSlug
-    const page =
-      jurisdiction === undefined
-        ? await ctx.db
-            .query('receipts')
-            .withIndex('by_reviewState_and_citizenHeatScore', (q) =>
-              q.eq('reviewState', 'verified').gte('citizenHeatScore', minHeat),
-            )
-            .order('desc')
-            .paginate(args.paginationOpts)
-        : await ctx.db
-            .query('receipts')
-            .withIndex(
+    const place = args.jurisdictionSlug
+    const category = args.category
+    const table = ctx.db.query('receipts')
+    const rows =
+      place !== undefined && category !== undefined
+        ? table.withIndex(
+            'by_reviewState_jurisdictionSlug_category_citizenHeatScore',
+            (q) =>
+              q
+                .eq('reviewState', 'verified')
+                .eq('jurisdictionSlug', place)
+                .eq('category', category)
+                .gte('citizenHeatScore', minHeat),
+          )
+        : place !== undefined
+          ? table.withIndex(
               'by_reviewState_and_jurisdictionSlug_and_citizenHeatScore',
               (q) =>
                 q
                   .eq('reviewState', 'verified')
-                  .eq('jurisdictionSlug', jurisdiction)
+                  .eq('jurisdictionSlug', place)
                   .gte('citizenHeatScore', minHeat),
             )
-            .order('desc')
-            .paginate(args.paginationOpts)
+          : category !== undefined
+            ? table.withIndex(
+                'by_reviewState_and_category_and_citizenHeatScore',
+                (q) =>
+                  q
+                    .eq('reviewState', 'verified')
+                    .eq('category', category)
+                    .gte('citizenHeatScore', minHeat),
+              )
+            : table.withIndex('by_reviewState_and_citizenHeatScore', (q) =>
+                q
+                  .eq('reviewState', 'verified')
+                  .gte('citizenHeatScore', minHeat),
+              )
+    const page = await rows.order('desc').paginate(args.paginationOpts)
     return { ...page, page: await toPublicList(ctx, page.page) }
+  },
+})
+
+// The most receipts one overview reads. Past this the totals carry a plus
+// sign. Move to a stored rollup before the table gets near it.
+const OVERVIEW_SCAN_LIMIT = 500
+
+// Counts and dollars behind the home map, the money bar, and the tracker
+// cards. Several receipts often cite the same dollar figure (an agenda, the
+// minutes, a press release), so a figure counts once per place, and once per
+// tracker. It lands on the category of the hottest receipt that names it.
+export const overview = query({
+  args: {},
+  returns: v.object({
+    cells: v.array(
+      v.object({
+        jurisdictionSlug,
+        category: receiptCategory,
+        receipts: v.number(),
+        // Receipts under the default feed heat. The feed hides them until
+        // the reader asks for routine filings.
+        routine: v.number(),
+        dollars: v.number(),
+      }),
+    ),
+    places: v.array(v.object({ jurisdictionSlug, sources: v.number() })),
+    sources: v.number(),
+    trackers: v.array(
+      v.object({
+        trackerId: v.id('trackers'),
+        receipts: v.number(),
+        dollars: v.number(),
+      }),
+    ),
+    capped: v.boolean(),
+  }),
+  handler: async (ctx) => {
+    const rows = await ctx.db
+      .query('receipts')
+      .withIndex('by_reviewState_and_citizenHeatScore', (q) =>
+        q.eq('reviewState', 'verified'),
+      )
+      .order('desc')
+      .take(OVERVIEW_SCAN_LIMIT + 1)
+    const capped = rows.length > OVERVIEW_SCAN_LIMIT
+    const cells = new Map<
+      string,
+      {
+        jurisdictionSlug: Doc<'receipts'>['jurisdictionSlug']
+        category: Doc<'receipts'>['category']
+        receipts: number
+        routine: number
+        dollars: number
+      }
+    >()
+    const placeSources = new Map<string, Set<Id<'sources'>>>()
+    const allSources = new Set<Id<'sources'>>()
+    const trackers = new Map<
+      Id<'trackers'>,
+      { receipts: number; dollars: number; seen: Set<number> }
+    >()
+    const seenFigures = new Set<string>()
+    for (const receipt of rows.slice(0, OVERVIEW_SCAN_LIMIT)) {
+      if (receipt.publishedAt === undefined) continue
+      const place = receipt.jurisdictionSlug
+      const key = `${place}|${receipt.category}`
+      let cell = cells.get(key)
+      if (!cell) {
+        cell = {
+          jurisdictionSlug: place,
+          category: receipt.category,
+          receipts: 0,
+          routine: 0,
+          dollars: 0,
+        }
+        cells.set(key, cell)
+      }
+      cell.receipts += 1
+      if (receipt.citizenHeatScore < DEFAULT_FEED_MIN_HEAT) cell.routine += 1
+
+      let sources = placeSources.get(place)
+      if (!sources) {
+        sources = new Set()
+        placeSources.set(place, sources)
+      }
+      sources.add(receipt.sourceId)
+      allSources.add(receipt.sourceId)
+
+      const amount = receipt.moneyImpact.amountUsd
+      const figure = amount === undefined ? 0 : Math.abs(amount)
+      if (figure > 0 && !seenFigures.has(`${place}|${figure}`)) {
+        seenFigures.add(`${place}|${figure}`)
+        cell.dollars += figure
+      }
+      for (const trackerId of receipt.trackerIds) {
+        let tracker = trackers.get(trackerId)
+        if (!tracker) {
+          tracker = { receipts: 0, dollars: 0, seen: new Set() }
+          trackers.set(trackerId, tracker)
+        }
+        tracker.receipts += 1
+        if (figure > 0 && !tracker.seen.has(figure)) {
+          tracker.seen.add(figure)
+          tracker.dollars += figure
+        }
+      }
+    }
+    return {
+      cells: [...cells.values()],
+      places: [...placeSources].map(([place, sources]) => ({
+        jurisdictionSlug: place as Doc<'receipts'>['jurisdictionSlug'],
+        sources: sources.size,
+      })),
+      sources: allSources.size,
+      trackers: [...trackers].map(([trackerId, tracker]) => ({
+        trackerId,
+        receipts: tracker.receipts,
+        dollars: tracker.dollars,
+      })),
+      capped,
+    }
   },
 })
 

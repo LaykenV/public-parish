@@ -25,6 +25,6 @@ skills-lock.json
 
 
 # Local visual QA and Playwright output
-_wave4-shots/
+_wave4*-shots/
 test-results/
 playwright-report/

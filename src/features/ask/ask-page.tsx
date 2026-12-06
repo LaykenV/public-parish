@@ -50,18 +50,18 @@ export function AskPage() {
   return (
     <>
       <PageTitle>Ask Louisiana public records</PageTitle>
-      <p className="mt-3 font-serif text-[18px] leading-[1.55] text-ink-soft">
-        Answers come only from checked receipts. Each one links the receipt and
-        the official PDF.
-      </p>
+      <p className="lede mt-3">Answers come only from checked receipts.</p>
       <form
-        className="mt-6"
+        className="mt-8"
         onSubmit={(event) => {
           event.preventDefault()
           void run(question)
         }}
       >
-        <label className="block font-bold" htmlFor={`${id}-question`}>
+        <label
+          className="block text-[15px] font-[600]"
+          htmlFor={`${id}-question`}
+        >
           Your question
         </label>
         <div className="mt-2 flex flex-col gap-2 sm:flex-row">
@@ -81,15 +81,15 @@ export function AskPage() {
           </button>
         </div>
         {error ? (
-          <p className="mt-2 font-semibold text-alert" role="alert">
+          <p className="mt-2 text-[15px] font-[550] text-alert" role="alert">
             {error}
           </p>
         ) : null}
       </form>
-      <div className="mt-4 flex flex-wrap gap-2">
+      <div className="mt-5 flex flex-wrap gap-2">
         {STARTERS.map((starter) => (
           <button
-            className="min-h-11 border-[1.5px] border-ink px-3 py-2 text-left text-[15px] font-semibold"
+            className="pill h-auto max-w-full shrink rounded-[18px] py-2 text-left whitespace-normal"
             disabled={pending !== null}
             key={starter}
             onClick={() => {
@@ -102,10 +102,12 @@ export function AskPage() {
           </button>
         ))}
       </div>
-      <div aria-live="polite" className="mt-8">
+      <div aria-live="polite" className="mt-10 grid gap-6">
         {pending ? (
-          <div className="section-head">
-            <p className="text-[19px] font-extrabold">{pending}</p>
+          <div className="card p-5 sm:p-6">
+            <p className="text-[19px] leading-snug font-[650] tracking-[-0.015em]">
+              {pending}
+            </p>
             <p className="reading mt-2 text-ink-soft">Checking the receipts.</p>
           </div>
         ) : null}
@@ -120,29 +122,29 @@ export function AskPage() {
 function AskTurn({ turn }: { turn: Turn }) {
   const { result } = turn
   return (
-    <section className="section-head mt-8 first:mt-0">
-      <h2 className="text-[19px] leading-snug font-extrabold">
+    <section className="card p-5 sm:p-6">
+      <h2 className="text-[19px] leading-snug font-[650] tracking-[-0.015em]">
         {turn.question}
       </h2>
       <p className="reading mt-2 whitespace-pre-line">{result.answer}</p>
       {result.outcome === 'answered' && result.citations.length > 0 ? (
         <>
-          <h3 className="label mt-6">Receipts used</h3>
-          <ul className="mt-2">
+          <h3 className="eyebrow mt-6">Receipts used</h3>
+          <ul className="mt-2 grid gap-3">
             {result.citations.map((citation) => (
-              <li className="border-t border-rule py-4" key={citation.slug}>
+              <li className="rounded-[12px] bg-surface p-4" key={citation.slug}>
                 <Link
-                  className="text-[17px] font-extrabold"
+                  className="text-[17px] leading-snug font-[650]"
                   params={{ slug: citation.slug }}
                   to="/receipt/$slug"
                 >
                   {citation.headline}
                 </Link>
-                <blockquote className="mt-2 border-l-[3px] border-ink pl-4 font-serif text-[17px] leading-[1.55] italic [overflow-wrap:anywhere]">
+                <blockquote className="mt-2 text-[16px] leading-[1.6] text-ink-soft [overflow-wrap:anywhere]">
                   “{citation.quote}”
                 </blockquote>
                 <ExternalLink
-                  className="mt-2 inline-flex min-h-11 items-center font-bold"
+                  className="mt-1 inline-flex min-h-11 items-center text-[15px] font-[600]"
                   href={citation.pdfUrl}
                 >
                   Open Official PDF

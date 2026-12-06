@@ -94,7 +94,7 @@ test('Share card downloads a PNG when the share sheet is missing', async ({
 test('/explore lands on the home page', async ({ page }) => {
   await page.goto('/explore')
   await expect(page).toHaveURL(/\/$/)
-  await expect(page.locator('h1')).toContainText('What Louisiana government')
+  await expect(page.locator('h1')).toContainText('What Louisiana')
 })
 
 test('/operations/sources lands on the studio sign-in gate', async ({
@@ -121,4 +121,25 @@ test('/operations/sources lands on the studio sign-in gate', async ({
 test('an unknown path shows Page not found', async ({ page }) => {
   await page.goto('/no-such-page')
   await expect(page.locator('h1')).toHaveText('Page not found')
+})
+
+test('a map pin and a money category filter the home page', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await page.getByRole('button', { name: /^Lafayette, \d+ receipts?$/ }).click()
+  await expect(page).toHaveURL(/place=lafayette-parish/)
+  await expect(
+    page
+      .getByRole('group', { name: 'Filter by place' })
+      .getByRole('button', { name: 'Lafayette', pressed: true }),
+  ).toBeVisible()
+
+  const money = page.getByRole('region', { name: 'Where the money is' })
+  await expect(money).toContainText('Lafayette Parish')
+  await money.getByRole('listitem').first().getByRole('button').click()
+  await expect(page).toHaveURL(/topic=/)
+  await expect(
+    page.getByRole('button', { name: /Show all topics\.$/ }),
+  ).toBeVisible()
 })

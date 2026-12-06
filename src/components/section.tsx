@@ -1,30 +1,33 @@
-// A section that opens on a heavy ink rule and an uppercase label.
+// A titled block of a page. `lede` is one quiet line under the title.
 export function Section({
   title,
+  lede,
   aside,
-  className = 'mt-10',
+  className = 'mt-12',
   children,
 }: {
   title: string
+  lede?: string
   aside?: React.ReactNode
   className?: string
   children: React.ReactNode
 }) {
   return (
     <section className={className}>
-      <div className="section-head flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
-        <h2 className="label">{title}</h2>
+      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+        <div>
+          <h2 className="title-section">{title}</h2>
+          {lede ? (
+            <p className="mt-1 text-[16px] text-ink-soft">{lede}</p>
+          ) : null}
+        </div>
         {aside}
       </div>
-      <div className="mt-3">{children}</div>
+      <div className="mt-5">{children}</div>
     </section>
   )
 }
 
 export function PageTitle({ children }: { children: React.ReactNode }) {
-  return (
-    <h1 className="text-[34px] leading-[1.08] font-black tracking-[-0.02em] lg:text-[44px]">
-      {children}
-    </h1>
-  )
+  return <h1 className="title-page">{children}</h1>
 }

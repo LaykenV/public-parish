@@ -17,7 +17,7 @@ export default function AppConvexProvider({
   if (!convexClient) {
     return (
       <main className="p-6">
-        <h1 className="text-2xl font-black">Convex is not configured.</h1>
+        <h1 className="text-2xl font-semibold">Convex is not configured.</h1>
         <p className="mt-3">
           Run <code>npx convex dev</code> to create <code>.env.local</code>,
           then restart the web server.

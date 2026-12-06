@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'vitest'
 
-import { formatAmount, formatAmountShort, formatRelative } from './format'
+import {
+  formatAmount,
+  formatAmountCompact,
+  formatAmountShort,
+  formatRelative,
+} from './format'
 
 describe('formatAmount', () => {
   test.each([
@@ -42,5 +47,19 @@ describe('formatRelative', () => {
     [now - 3 * 24 * 3_600_000, '3 days ago'],
   ])('%d shows as %s', (timestamp, shown) => {
     expect(formatRelative(timestamp, now)).toBe(shown)
+  })
+})
+
+describe('formatAmountCompact', () => {
+  test.each([
+    [388_734_793, '$388.7M'],
+    [265_000_000, '$265M'],
+    [1_260_000_000, '$1.2B'],
+    [320_000, '$320K'],
+    [999_999, '$999.9K'],
+    [950, '$950'],
+    [0, '$0'],
+  ])('%d shows as %s', (amount, shown) => {
+    expect(formatAmountCompact(amount)).toBe(shown)
   })
 })

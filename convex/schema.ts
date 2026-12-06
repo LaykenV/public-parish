@@ -148,6 +148,19 @@ export default defineSchema({
       'jurisdictionSlug',
       'citizenHeatScore',
     ])
+    // The home feed filtered to one category, with or without a place. The
+    // second name drops the "and"s to fit the 64-character limit.
+    .index('by_reviewState_and_category_and_citizenHeatScore', [
+      'reviewState',
+      'category',
+      'citizenHeatScore',
+    ])
+    .index('by_reviewState_jurisdictionSlug_category_citizenHeatScore', [
+      'reviewState',
+      'jurisdictionSlug',
+      'category',
+      'citizenHeatScore',
+    ])
     .index('by_reviewState_and_jurisdictionSlug_and_publishedAt', [
       'reviewState',
       'jurisdictionSlug',

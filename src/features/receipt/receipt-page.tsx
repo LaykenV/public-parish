@@ -3,15 +3,18 @@ import { useQuery } from 'convex/react'
 
 import { api } from '../../../convex/_generated/api'
 import { HeatTag } from '../../components/receipt-entry'
-import { Section } from '../../components/section'
+import { PageTitle, Section } from '../../components/section'
+import { TrackerArt } from '../../components/tracker-art'
 import { formatAmountShort, formatTimestamp } from '../../lib/format'
 import {
-  PLACE_LABELS,
+  DECISION_STEPS,
+  PLACE_SHORT,
   STATUS_LABELS,
+  decisionStep,
   describeDeadline,
-  heatTag,
   localToday,
 } from '../../lib/labels'
+import type { Deadline } from '../../lib/labels'
 import type { PublicReceipt } from '../../lib/types'
 import { Proof } from './proof'
 import { ShareActions } from './share-actions'
@@ -29,10 +32,8 @@ export function ReceiptPage({
   if (receipt === null) {
     return (
       <>
-        <h1 className="text-[30px] leading-[1.1] font-black tracking-[-0.02em]">
-          This receipt is not here.
-        </h1>
-        <p className="reading mt-4">
+        <PageTitle>This receipt is not here.</PageTitle>
+        <p className="lede mt-4">
           It may have been removed after a correction.{' '}
           <Link to="/">Go to the home page</Link>.
         </p>
@@ -44,83 +45,157 @@ export function ReceiptPage({
 
 function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
   const deadline = describeDeadline(receipt.nextDeadline, localToday())
-  const amount = receipt.moneyImpact.amountUsd
+  const step = decisionStep(receipt.status)
   return (
     <article>
-      <p className="label text-ink-soft">
-        {PLACE_LABELS[receipt.jurisdictionSlug]}
-        {receipt.sourceName ? ` · ${receipt.sourceName}` : ''}
-      </p>
-      <p className="label mt-1 text-ink-soft">
-        Checked and posted {formatTimestamp(receipt.publishedAt)}
-        {heatTag(receipt.citizenHeatScore) ? ' · ' : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="chip h-auto py-1 whitespace-normal">
+          {PLACE_SHORT[receipt.jurisdictionSlug]}
+          {receipt.sourceName ? ` · ${receipt.sourceName}` : ''}
+        </span>
         <HeatTag score={receipt.citizenHeatScore} />
+      </div>
+      <div className="mt-4">
+        <PageTitle>{receipt.headline}</PageTitle>
+      </div>
+      <p className="mt-3 text-[15px] text-ink-soft">
+        Checked and posted {formatTimestamp(receipt.publishedAt)}
       </p>
-      <h1 className="mt-3 text-[30px] leading-[1.1] font-black tracking-[-0.02em] lg:text-[44px]">
-        {receipt.headline}
-      </h1>
-      <section aria-labelledby="money-label" className="slip mt-6">
-        <h2 className="label" id="money-label">
-          The money
-        </h2>
-        {amount === undefined ? (
-          <p className="mt-3 text-[22px] leading-[1.3] font-bold">
-            {receipt.moneyImpact.summary}
-          </p>
-        ) : (
-          <>
-            <p className="figure mt-2 text-[clamp(2.5rem,12vw,4.5rem)] leading-[1.05]">
-              <span className="hl">{formatAmountShort(amount)}</span>
-            </p>
-            <p className="reading mt-3">{receipt.moneyImpact.summary}</p>
-          </>
-        )}
-        <dl className="mt-5 space-y-2">
-          <div className="leader">
-            <dt>Status</dt>
-            <dd>{STATUS_LABELS[receipt.status]}</dd>
-          </div>
-          <div className="leader">
-            <dt>Where</dt>
-            <dd>{PLACE_LABELS[receipt.jurisdictionSlug]}</dd>
-          </div>
-          {receipt.sourceName ? (
-            <div className="leader">
-              <dt>Record from</dt>
-              <dd>{receipt.sourceName}</dd>
-            </div>
-          ) : null}
-        </dl>
-      </section>
-      <Section title="In plain English">
-        <ul className="reading ink-list">
+      <Money receipt={receipt} showStatus={step === null} />
+      {step === null ? (
+        deadline ? (
+          <Section className="mt-12" title="What happens next">
+            <DeadlineLine deadline={deadline} />
+          </Section>
+        ) : null
+      ) : (
+        <DecisionStatus deadline={deadline} receipt={receipt} step={step} />
+      )}
+      <Section className="mt-12" title="In plain English">
+        <ul className="reading dot-list">
           {receipt.tldrBullets.map((bullet) => (
             <li key={bullet}>{bullet}</li>
           ))}
         </ul>
       </Section>
       {receipt.whoIsAffected ? (
-        <Section title="Who this affects">
+        <Section className="mt-12" title="Who this affects">
           <p className="reading">{receipt.whoIsAffected}</p>
-        </Section>
-      ) : null}
-      {deadline ? (
-        <Section title="What happens next">
-          <p
-            className={
-              deadline.kind === 'upcoming'
-                ? 'reading font-semibold text-alert'
-                : 'reading text-ink-soft'
-            }
-          >
-            {deadline.text}
-          </p>
         </Section>
       ) : null}
       <PartOf trackerIds={receipt.trackerIds} />
       <Proof citations={receipt.citations} />
       <ShareActions receipt={receipt} />
     </article>
+  )
+}
+
+// The chips row above already names the place and source, and the stepper
+// shows the status. The status chip shows only when there is no stepper.
+function Money({
+  receipt,
+  showStatus,
+}: {
+  receipt: PublicReceipt
+  showStatus: boolean
+}) {
+  const amount = receipt.moneyImpact.amountUsd
+  return (
+    <section aria-labelledby="money-label" className="panel-violet mt-8 p-6">
+      <h2 className="eyebrow" id="money-label">
+        The money
+      </h2>
+      {amount === undefined ? (
+        <p className="mt-2 text-[20px] leading-[1.35] font-semibold tracking-[-0.01em]">
+          {receipt.moneyImpact.summary}
+        </p>
+      ) : (
+        <>
+          <p className="figure mt-1 text-[clamp(2.5rem,10vw,4rem)] leading-[1.05] text-violet-deep">
+            {formatAmountShort(amount)}
+          </p>
+          <p className="reading mt-3">{receipt.moneyImpact.summary}</p>
+        </>
+      )}
+      {showStatus ? (
+        <p className="mt-5">
+          <span className="chip bg-canvas">
+            {STATUS_LABELS[receipt.status]}
+          </span>
+        </p>
+      ) : null}
+    </section>
+  )
+}
+
+function DecisionStatus({
+  receipt,
+  step,
+  deadline,
+}: {
+  receipt: PublicReceipt
+  step: 0 | 1 | 2
+  deadline: Deadline
+}) {
+  return (
+    <div className="mt-10">
+      <ol aria-label="Decision status" className="flex items-start">
+        {DECISION_STEPS.map((name, index) => {
+          const reached = index <= step
+          const current = index === step
+          const label =
+            index === 2 && step === 2 ? STATUS_LABELS[receipt.status] : name
+          return (
+            <li
+              aria-current={current ? 'step' : undefined}
+              className="relative flex flex-1 flex-col items-center text-center"
+              key={name}
+            >
+              {index > 0 ? (
+                <span
+                  aria-hidden="true"
+                  className={`absolute top-[7px] right-1/2 h-0.5 w-full ${reached ? 'bg-violet' : 'bg-line'}`}
+                />
+              ) : null}
+              <span
+                aria-hidden="true"
+                className={`relative size-4 rounded-full border-2 ${reached ? 'border-violet bg-violet' : 'border-line-strong bg-canvas'}`}
+              />
+              <span
+                className={`mt-2 text-[14px] leading-tight ${current ? 'font-[650] text-ink' : reached ? 'text-ink' : 'text-ink-soft'}`}
+              >
+                {label}
+              </span>
+            </li>
+          )
+        })}
+      </ol>
+      {deadline ? (
+        <div
+          className={
+            deadline.kind === 'upcoming'
+              ? 'mt-5 rounded-(--radius-control) bg-amber-tint px-4 py-3'
+              : 'mt-5 text-center'
+          }
+        >
+          <DeadlineLine deadline={deadline} />
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function DeadlineLine({ deadline }: { deadline: NonNullable<Deadline> }) {
+  return (
+    <p
+      className={
+        deadline.kind === 'upcoming'
+          ? 'text-[16px] font-[550] text-amber'
+          : 'text-[16px] text-ink-soft'
+      }
+    >
+      {deadline.text}
+    </p>
   )
 }
 
@@ -134,18 +209,24 @@ function PartOf({ trackerIds }: { trackerIds: PublicReceipt['trackerIds'] }) {
   )
   if (linked.length === 0) return null
   return (
-    <Section title="Part of">
-      <ul className="space-y-3">
+    <Section className="mt-12" title="Part of">
+      <ul className="grid gap-3">
         {linked.map((tracker) => (
           <li key={tracker._id}>
             <Link
-              className="inline-flex min-h-11 items-center text-[18px] font-extrabold"
+              className="card card-link flex items-center gap-4 p-3 pr-5"
               params={{ slug: tracker.slug }}
               to="/tracker/$slug"
             >
-              {tracker.title}
+              <TrackerArt
+                category={tracker.category}
+                className="w-24 flex-none rounded-[10px]"
+                slug={tracker.slug}
+              />
+              <span className="text-[17px] leading-snug font-[650] tracking-[-0.01em]">
+                {tracker.title}
+              </span>
             </Link>
-            <p className="text-[15px] text-ink-soft">{tracker.statusLabel}</p>
           </li>
         ))}
       </ul>
@@ -156,10 +237,10 @@ function PartOf({ trackerIds }: { trackerIds: PublicReceipt['trackerIds'] }) {
 function ReceiptPlaceholder() {
   return (
     <div aria-busy="true" aria-label="Loading receipt">
-      <div className="bg-rule h-3 w-56" />
-      <div className="bg-rule mt-5 h-8 w-full" />
-      <div className="bg-rule mt-2 h-8 w-2/3" />
-      <div className="bg-rule mt-8 h-48 w-full" />
+      <div className="skeleton h-7 w-48 rounded-full" />
+      <div className="skeleton mt-5 h-10 w-full" />
+      <div className="skeleton mt-2 h-10 w-2/3" />
+      <div className="skeleton mt-8 h-52 w-full rounded-(--radius-card)" />
     </div>
   )
 }

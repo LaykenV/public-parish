@@ -1,14 +1,15 @@
 import { formatAmountShort, formatTimestamp } from '../../lib/format'
-import { PLACE_LABELS, STATUS_LABELS } from '../../lib/labels'
+import { CATEGORY_LABELS, PLACE_SHORT, STATUS_LABELS } from '../../lib/labels'
 import type { PublicReceipt, Tracker } from '../../lib/types'
 import { clampLines, fitText, wrapText } from './wrap-text'
 
 export type CardFormat = '4:5' | '9:16'
 
 export type ShareCardData = {
-  stamp: string
+  // Place and source, or "Tracker". One quiet line over the headline.
+  kicker: string
   headline: string
-  // A dollar figure gets the highlighter. Anything else is set as text.
+  // A dollar figure is the hero. Without one, moneyText is set in its place.
   figure: string | null
   moneyText: string
   status: string
@@ -17,26 +18,28 @@ export type ShareCardData = {
 }
 
 const WIDTH = 1080
-const PAD = 80
+const PAD = 84
 const INNER = WIDTH - PAD * 2
-const SANS = '"Libre Franklin", system-ui, sans-serif'
-const SERIF = '"Source Serif 4", Georgia, serif'
-const INK = '#17131F'
-const INK_SOFT = '#55505F'
-const PAPER = '#FDFDFB'
-const HIGHLIGHTER = '#FFE45C'
+const SANS = 'Inter, system-ui, -apple-system, "Segoe UI", sans-serif'
+const WHITE = '#FFFFFF'
+const INK = '#1F1B2E'
+const INK_SOFT = '#5F5B6C'
+const LINE = '#E5E7EB'
+const VIOLET = '#5B3A9E'
+const VIOLET_TINT = '#F3EFFB'
 const VERIFIED = '#1E6B4A'
+const VERIFIED_TINT = '#E8F5EE'
 
 // 9:16 keeps everything between y=250 and y=1570, clear of platform UI.
 const LAYOUT = {
-  '4:5': { height: 1350, top: 0, bandTop: 1214 },
-  '9:16': { height: 1920, top: 250, bandTop: 1460 },
+  '4:5': { height: 1350, top: 0, bottom: 1350 },
+  '9:16': { height: 1920, top: 250, bottom: 1570 },
 } as const
 
 export function cardFromReceipt(receipt: PublicReceipt): ShareCardData {
   const amount = receipt.moneyImpact.amountUsd
   return {
-    stamp: [receipt.sourceName, PLACE_LABELS[receipt.jurisdictionSlug]]
+    kicker: [PLACE_SHORT[receipt.jurisdictionSlug], receipt.sourceName]
       .filter(Boolean)
       .join(' · '),
     headline: receipt.headline,
@@ -50,22 +53,27 @@ export function cardFromReceipt(receipt: PublicReceipt): ShareCardData {
 export function cardFromTracker(tracker: Tracker): ShareCardData {
   const total = tracker.totalDollarsLabel
   return {
-    stamp: 'Public Parish tracker',
+    kicker: `${PLACE_SHORT[tracker.jurisdictionSlug]} · ${CATEGORY_LABELS[tracker.category]}`,
     headline: tracker.title,
     figure: total.startsWith('$') ? total : null,
-    moneyText: total,
+    moneyText: tracker.summaryPlainEnglish,
     status: tracker.statusLabel,
     verified: false,
   }
 }
 
+// Inter is a variable font on the page. Wait for it, so the first card is
+// not drawn in the fallback face. A missing font falls back to system sans.
 async function loadFonts() {
-  await Promise.all([
-    document.fonts.load(`900 80px ${SANS}`),
-    document.fonts.load(`800 40px ${SANS}`),
-    document.fonts.load(`700 28px ${SANS}`),
-    document.fonts.load(`400 40px ${SERIF}`),
-  ])
+  try {
+    await Promise.all([
+      document.fonts.load('700 48px Inter'),
+      document.fonts.load('500 48px Inter'),
+    ])
+    await document.fonts.ready
+  } catch {
+    // Draw with the fallback.
+  }
 }
 
 async function loadMark(): Promise<HTMLImageElement | null> {
@@ -79,13 +87,26 @@ async function loadMark(): Promise<HTMLImageElement | null> {
   }
 }
 
+function roundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number,
+) {
+  ctx.beginPath()
+  ctx.roundRect(x, y, width, height, radius)
+  ctx.fill()
+}
+
 export async function drawShareCard(
   canvas: HTMLCanvasElement,
   data: ShareCardData,
   format: CardFormat,
 ): Promise<void> {
   const [, mark] = await Promise.all([loadFonts(), loadMark()])
-  const { height, top, bandTop } = LAYOUT[format]
+  const { height, top, bottom } = LAYOUT[format]
   canvas.width = WIDTH
   canvas.height = height
   const ctx = canvas.getContext('2d')
@@ -96,151 +117,156 @@ export async function drawShareCard(
     return (text: string) => ctx.measureText(text).width
   }
 
-  ctx.fillStyle = PAPER
+  ctx.fillStyle = WHITE
   ctx.fillRect(0, 0, WIDTH, height)
   ctx.textBaseline = 'alphabetic'
   ctx.textAlign = 'left'
 
-  // Brand row and the heavy rule.
-  let y = top + 80
-  if (mark) ctx.drawImage(mark, PAD, y, 64, 64)
+  // Brand row.
+  let y = top + 76
+  const markSize = 76
+  if (mark) {
+    ctx.save()
+    ctx.beginPath()
+    ctx.roundRect(PAD, y, markSize, markSize, 18)
+    ctx.clip()
+    ctx.drawImage(mark, PAD, y, markSize, markSize)
+    ctx.restore()
+  }
   ctx.fillStyle = INK
-  font(`900 44px ${SANS}`, '-0.5px')
-  ctx.fillText('PUBLIC PARISH', PAD + (mark ? 84 : 0), y + 48)
-  y += 64 + 32
-  ctx.fillRect(PAD, y, INNER, 6)
-  y += 6 + 58
+  font(`700 42px ${SANS}`, '-0.8px')
+  ctx.fillText('Public Parish', PAD + (mark ? markSize + 22 : 0), y + 52)
+  y += markSize + 72
 
-  // Source stamp line.
+  // Place and source.
   ctx.fillStyle = INK_SOFT
-  const measureStamp = font(`700 28px ${SANS}`, '3px')
-  const stampLines = clampLines(
-    wrapText(data.stamp.toUpperCase(), INNER, measureStamp),
+  const measureKicker = font(`500 32px ${SANS}`, '-0.2px')
+  const kickerLines = clampLines(
+    wrapText(data.kicker, INNER, measureKicker),
     2,
     INNER,
-    measureStamp,
+    measureKicker,
   )
-  stampLines.forEach((line, index) => {
-    ctx.fillText(line, PAD, y + index * 38)
+  kickerLines.forEach((line, index) => {
+    ctx.fillText(line, PAD, y + index * 42)
   })
-  const headlineTop = y + (stampLines.length - 1) * 38 + 44
+  const headlineTop = y + (kickerLines.length - 1) * 42 + 40
 
-  // Bottom up: stamp, status, money. The headline gets what is left.
-  const stampTop = bandTop - 64 - 92
-  const statusBaseline = data.verified ? stampTop - 52 : bandTop - 64
-  const moneyBottom = statusBaseline - 32 - 44
+  // Bottom up: the address, the verified row, the money. The headline gets
+  // what is left.
+  const footerRule = bottom - 128
+  ctx.fillStyle = LINE
+  ctx.fillRect(PAD, footerRule, INNER, 2)
+  ctx.fillStyle = VIOLET
+  font(`600 34px ${SANS}`, '-0.3px')
+  ctx.fillText('publicparish.com', PAD, footerRule + 76)
 
-  let moneyTop: number
+  const rowHeight = 68
+  const rowTop = footerRule - 48 - rowHeight
+  let statusLeft = PAD
+  if (data.verified)
+    statusLeft = drawVerified(ctx, rowTop, rowHeight, font) + 24
+  ctx.fillStyle = INK_SOFT
+  const measureStatus = font(`500 30px ${SANS}`, '-0.2px')
+  const statusWidth = WIDTH - PAD - statusLeft
+  const [statusLine] = clampLines(
+    wrapText(data.status, statusWidth, measureStatus),
+    1,
+    statusWidth,
+    measureStatus,
+  )
+  ctx.fillText(statusLine, statusLeft, rowTop + rowHeight / 2 + 11)
+
+  const blockBottom = rowTop - 44
+  const blockPad = 52
+  let blockTop: number
+  ctx.fillStyle = VIOLET_TINT
   if (data.figure) {
     const figure = data.figure
-    let size = 150
-    while (size > 64 && font(`900 ${size}px ${SANS}`)(figure) > INNER - 24) {
+    let size = 220
+    while (
+      size > 72 &&
+      font(`700 ${size}px ${SANS}`, '-4px')(figure) > INNER - blockPad * 2
+    ) {
       size -= 6
     }
-    const width = font(`900 ${size}px ${SANS}`, '-1px')(figure)
-    const baseline = moneyBottom - size * 0.1
-    moneyTop = baseline - size * 0.82
-    ctx.fillStyle = HIGHLIGHTER
-    ctx.fillRect(PAD, baseline - size * 0.8, width + 24, size * 0.9)
-    ctx.fillStyle = INK
-    ctx.fillText(figure, PAD + 12, baseline)
+    const capHeight = size * 0.73
+    blockTop = blockBottom - capHeight - blockPad * 2
+    roundRect(ctx, PAD, blockTop, INNER, blockBottom - blockTop, 40)
+    ctx.fillStyle = VIOLET
+    font(`700 ${size}px ${SANS}`, `${-size * 0.03}px`)
+    ctx.fillText(figure, PAD + blockPad, blockTop + blockPad + capHeight)
   } else {
-    const measure = font(`400 40px ${SERIF}`)
+    const size = 40
+    const lineHeight = 54
+    const measure = font(`600 ${size}px ${SANS}`, '-0.6px')
     const lines = clampLines(
-      wrapText(data.moneyText, INNER - 32, measure),
+      wrapText(data.moneyText, INNER - blockPad * 2, measure),
       4,
-      INNER - 32,
+      INNER - blockPad * 2,
       measure,
     )
-    const blockHeight = lines.length * 52
-    moneyTop = moneyBottom - blockHeight
-    ctx.fillStyle = HIGHLIGHTER
-    ctx.fillRect(PAD, moneyTop, 8, blockHeight)
+    const textHeight = size * 0.73 + (lines.length - 1) * lineHeight
+    blockTop = blockBottom - textHeight - blockPad * 2 - 8
+    roundRect(ctx, PAD, blockTop, INNER, blockBottom - blockTop, 40)
     ctx.fillStyle = INK
     lines.forEach((line, index) => {
-      ctx.fillText(line, PAD + 32, moneyTop + 38 + index * 52)
+      ctx.fillText(
+        line,
+        PAD + blockPad,
+        blockTop + blockPad + size * 0.73 + index * lineHeight,
+      )
     })
   }
 
   const fit = fitText({
     text: data.headline,
     maxWidth: INNER,
-    maxHeight: moneyTop - 56 - headlineTop,
-    sizes: [96, 88, 80, 74, 68, 62, 56, 50, 44],
-    lineHeight: 1.06,
-    measureAt: (size) => font(`900 ${size}px ${SANS}`, '-1px'),
+    maxHeight: blockTop - 56 - headlineTop,
+    sizes: [92, 86, 80, 74, 68, 62, 56, 50, 46, 42],
+    lineHeight: 1.12,
+    measureAt: (size) => font(`700 ${size}px ${SANS}`, `${-size * 0.025}px`),
   })
-  font(`900 ${fit.size}px ${SANS}`, '-1px')
+  font(`700 ${fit.size}px ${SANS}`, `${-fit.size * 0.025}px`)
   ctx.fillStyle = INK
   fit.lines.forEach((line, index) => {
     ctx.fillText(
       line,
       PAD,
-      headlineTop + fit.size * 0.9 + index * fit.size * 1.06,
+      headlineTop + fit.size * 0.88 + index * fit.size * 1.12,
     )
   })
-
-  ctx.fillStyle = INK_SOFT
-  const measureStatus = font(`700 32px ${SANS}`)
-  const [statusLine] = clampLines(
-    wrapText(data.status, INNER, measureStatus),
-    1,
-    INNER,
-    measureStatus,
-  )
-  ctx.fillText(statusLine, PAD, statusBaseline)
-
-  if (data.verified) drawStamp(ctx, stampTop, font)
-
-  // The ink band with the address.
-  ctx.fillStyle = INK
-  ctx.fillRect(0, bandTop, WIDTH, height - bandTop)
-  ctx.fillStyle = PAPER
-  ctx.textAlign = 'center'
-  font(`800 44px ${SANS}`, '1px')
-  ctx.fillText('publicparish.com', WIDTH / 2, bandTop + 82)
-  ctx.textAlign = 'left'
 }
 
-function drawStamp(
+// A green "Verified" pill with a check. Returns its right edge.
+function drawVerified(
   ctx: CanvasRenderingContext2D,
   top: number,
+  height: number,
   font: (spec: string, spacing?: string) => (text: string) => number,
-) {
-  const word = 'VERIFIED'
-  const wordWidth = font(`800 44px ${SANS}`, '6px')(word)
-  const boxWidth = wordWidth + 56
-  const boxHeight = 88
-  ctx.save()
-  ctx.translate(PAD + boxWidth / 2, top + boxHeight / 2)
-  ctx.rotate((-2 * Math.PI) / 180)
-  ctx.strokeStyle = VERIFIED
-  ctx.lineWidth = 4
-  ctx.strokeRect(-boxWidth / 2, -boxHeight / 2, boxWidth, boxHeight)
-  ctx.strokeRect(
-    -boxWidth / 2 + 9,
-    -boxHeight / 2 + 9,
-    boxWidth - 18,
-    boxHeight - 18,
-  )
-  ctx.fillStyle = VERIFIED
-  ctx.textAlign = 'center'
-  ctx.fillText(word, 3, 16)
-  ctx.restore()
+): number {
+  const word = 'Verified'
+  const wordWidth = font(`600 32px ${SANS}`, '-0.3px')(word)
+  const check = 30
+  const width = 28 + check + 14 + wordWidth + 32
+  ctx.fillStyle = VERIFIED_TINT
+  roundRect(ctx, PAD, top, width, height, height / 2)
 
-  const left = PAD + boxWidth + 36
-  const measure = font(`700 30px ${SANS}`)
-  const lines = wrapText(
-    'Checked against the official PDF',
-    WIDTH - PAD - left,
-    measure,
-  ).slice(0, 2)
-  const first = top + boxHeight / 2 + 10 - (lines.length - 1) * 19
+  const cx = PAD + 28
+  const cy = top + height / 2
+  ctx.strokeStyle = VERIFIED
+  ctx.lineWidth = 5
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  ctx.beginPath()
+  ctx.moveTo(cx + check * 0.12, cy + check * 0.02)
+  ctx.lineTo(cx + check * 0.4, cy + check * 0.3)
+  ctx.lineTo(cx + check * 0.9, cy - check * 0.28)
+  ctx.stroke()
+
   ctx.fillStyle = VERIFIED
-  ctx.textAlign = 'left'
-  lines.forEach((line, index) => {
-    ctx.fillText(line, left, first + index * 38)
-  })
+  ctx.fillText(word, cx + check + 14, cy + 11.5)
+  return PAD + width
 }
 
 export function canvasToPng(canvas: HTMLCanvasElement): Promise<Blob> {

@@ -5,6 +5,7 @@ import { api } from '../../../convex/_generated/api'
 import type { JurisdictionSlug } from '../../../convex/validators'
 import { AlertSignup } from '../../components/alert-signup'
 import { PageTitle, Section } from '../../components/section'
+import { TrackerArt } from '../../components/tracker-art'
 import { PLACES, PLACE_LABELS } from '../../lib/labels'
 import type { FollowTarget } from '../../lib/types'
 
@@ -44,11 +45,11 @@ export function FollowingPage({
   return (
     <>
       <PageTitle>Get alerts</PageTitle>
-      <p className="mt-3 font-serif text-[18px] leading-[1.55] text-ink-soft">
-        No account. Pick what to watch, enter your email, and confirm a code.
+      <p className="lede mt-3">
+        No account. Pick what to watch, then confirm your email.
       </p>
       <Section title="Places">
-        <fieldset className="space-y-2">
+        <fieldset className="grid gap-2">
           <legend className="sr-only">Places</legend>
           {PLACES.map((slug) => (
             <label className="choice" key={slug}>
@@ -59,7 +60,7 @@ export function FollowingPage({
                 }
                 type="checkbox"
               />
-              <span className="text-[17px] font-bold">
+              <span className="text-[17px] font-[550]">
                 {slug === 'louisiana' ? 'Statewide money' : PLACE_LABELS[slug]}
               </span>
             </label>
@@ -67,10 +68,10 @@ export function FollowingPage({
         </fieldset>
       </Section>
       <Section title="Trackers">
-        <fieldset className="space-y-2">
+        <fieldset className="grid gap-2">
           <legend className="sr-only">Trackers</legend>
           {trackers === undefined ? (
-            <div className="bg-rule h-[52px]" />
+            <div aria-busy="true" className="skeleton h-[72px]" />
           ) : (
             trackers.map((item) => (
               <label className="choice" key={item._id}>
@@ -83,13 +84,13 @@ export function FollowingPage({
                   }
                   type="checkbox"
                 />
-                <span>
-                  <span className="block text-[17px] leading-snug font-bold">
-                    {item.title}
-                  </span>
-                  <span className="block text-[15px] text-ink-soft">
-                    {item.statusLabel}
-                  </span>
+                <TrackerArt
+                  category={item.category}
+                  className="w-16 flex-none rounded-[8px]"
+                  slug={item.slug}
+                />
+                <span className="text-[17px] leading-snug font-[550]">
+                  {item.title}
                 </span>
               </label>
             ))
@@ -97,7 +98,7 @@ export function FollowingPage({
         </fieldset>
       </Section>
       <Section title="How often">
-        <fieldset className="space-y-2">
+        <fieldset className="grid gap-2">
           <legend className="sr-only">How often</legend>
           {(
             [
@@ -112,7 +113,7 @@ export function FollowingPage({
                 onChange={() => setCadence(value)}
                 type="radio"
               />
-              <span className="text-[17px] font-bold">{label}</span>
+              <span className="text-[17px] font-[550]">{label}</span>
             </label>
           ))}
         </fieldset>
