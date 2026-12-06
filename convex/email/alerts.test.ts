@@ -155,10 +155,10 @@ describe('instant alerts', () => {
     await addSubscriber(env, 'weekly@example.com', 'weekly')
 
     expect(
-      await env.t.action(internal.email.alerts.sendInstantAlerts, {}),
+      await env.t.action(internal.email.alertRuns.sendInstantAlerts, {}),
     ).toEqual({ sent: 1, skipped: 0 })
     expect(
-      await env.t.action(internal.email.alerts.sendInstantAlerts, {}),
+      await env.t.action(internal.email.alertRuns.sendInstantAlerts, {}),
     ).toEqual({ sent: 0, skipped: 0 })
     await flush(env.t)
 
@@ -178,7 +178,7 @@ describe('instant alerts', () => {
     await addReceipt(env, 'routine', 40)
     await addSubscriber(env, 'follower@example.com', 'instant')
     expect(
-      await env.t.action(internal.email.alerts.sendInstantAlerts, {}),
+      await env.t.action(internal.email.alertRuns.sendInstantAlerts, {}),
     ).toEqual({ sent: 0, skipped: 0 })
     await flush(env.t)
     expect(sent).toHaveLength(0)
@@ -189,8 +189,8 @@ describe('instant alerts', () => {
     const env = await setup()
     await addReceipt(env, 'hot-tax', 90)
     await addSubscriber(env, 'gone@example.com', 'instant', 'unsubscribed')
-    await env.t.action(internal.email.alerts.sendInstantAlerts, {})
-    await env.t.action(internal.email.alerts.sendWeeklyRoundups, {})
+    await env.t.action(internal.email.alertRuns.sendInstantAlerts, {})
+    await env.t.action(internal.email.alertRuns.sendWeeklyRoundups, {})
     await flush(env.t)
     expect(sent).toHaveLength(0)
   })
@@ -206,10 +206,10 @@ describe('weekly roundup', () => {
     await addSubscriber(env, 'weekly@example.com', 'weekly')
 
     expect(
-      await env.t.action(internal.email.alerts.sendWeeklyRoundups, {}),
+      await env.t.action(internal.email.alertRuns.sendWeeklyRoundups, {}),
     ).toEqual({ sent: 1, skipped: 0 })
     expect(
-      await env.t.action(internal.email.alerts.sendWeeklyRoundups, {}),
+      await env.t.action(internal.email.alertRuns.sendWeeklyRoundups, {}),
     ).toEqual({ sent: 0, skipped: 0 })
     await flush(env.t)
 
@@ -228,7 +228,7 @@ describe('weekly roundup', () => {
     const env = await setup()
     await addSubscriber(env, 'weekly@example.com', 'weekly')
     expect(
-      await env.t.action(internal.email.alerts.sendWeeklyRoundups, {}),
+      await env.t.action(internal.email.alertRuns.sendWeeklyRoundups, {}),
     ).toEqual({ sent: 0, skipped: 0 })
     await flush(env.t)
     expect(sent).toHaveLength(0)

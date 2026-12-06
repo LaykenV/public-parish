@@ -4,16 +4,9 @@ import { v } from 'convex/values'
 import { internal } from '../_generated/api'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
-import {
-  env,
-  internalAction,
-  internalMutation,
-  internalQuery,
-} from '../_generated/server'
+import { internalMutation, internalQuery } from '../_generated/server'
 import { JURISDICTION_SLUGS } from '../validators'
-import { instantEmail, weeklyEmail } from './alertEmails'
 import { agentmail, checkedRecipient, updatesInboxId } from './agentmail'
-import { createOpaqueToken, decryptAddress, hashAccessToken } from './secrets'
 import { MANAGEMENT_TOKEN_TTL_MS } from './subscriptions'
 
 // Instant alerts for high-heat receipts and a Monday roundup. Both are
@@ -26,7 +19,6 @@ export const INSTANT_WINDOW_MS = 2 * 60 * 60 * 1000
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 const WEEKLY_MAX_RECEIPTS = 10
 const PLAN_BATCH = 50
-const MAX_BATCHES = 10
 const FOLLOWS_PER_TARGET = 500
 
 const alertReceipt = v.object({
@@ -45,7 +37,7 @@ const job = v.object({
   encryptedAddress: v.string(),
   receipts: v.array(alertReceipt),
 })
-type Job = Infer<typeof job>
+export type Job = Infer<typeof job>
 
 function toAlertReceipt(receipt: Doc<'receipts'>): AlertReceiptRow {
   return {
@@ -286,118 +278,5 @@ export const deliver = internalMutation({
       status: 'queued',
     })
     return true
-  },
-})
-
-const sendResult = v.object({ sent: v.number(), skipped: v.number() })
-
-async function sendJobs(
-  jobs: Job[],
-  kind: 'instant_alert' | 'weekly_roundup',
-  send: (args: ReturnType<typeof deliverArgs>) => Promise<boolean>,
-) {
-  let sent = 0
-  let skipped = 0
-  for (const item of jobs) {
-    try {
-      const recipient = await decryptAddress(item.encryptedAddress)
-      const token = createOpaqueToken()
-      const email =
-        kind === 'instant_alert'
-          ? instantEmail(env.CONVEX_SITE_URL, item.receipts[0], token)
-          : weeklyEmail(env.CONVEX_SITE_URL, item.receipts, token)
-      const ok = await send(
-        deliverArgs({
-          item,
-          kind,
-          recipient,
-          managementTokenHash: await hashAccessToken(token),
-          ...email,
-        }),
-      )
-      if (ok) sent += 1
-      else skipped += 1
-    } catch (error) {
-      // Never log the address. The subscriber ID is enough to look into it.
-      console.error(
-        `Alert to ${item.subscriberId} failed: ${error instanceof Error ? error.message : String(error)}`,
-      )
-      skipped += 1
-    }
-  }
-  return { sent, skipped }
-}
-
-function deliverArgs(input: {
-  item: Job
-  kind: 'instant_alert' | 'weekly_roundup'
-  recipient: string
-  managementTokenHash: string
-  subject: string
-  text: string
-  html: string
-}) {
-  const { item, ...rest } = input
-  return {
-    ...rest,
-    idempotencyKey: item.idempotencyKey,
-    subscriberId: item.subscriberId,
-    receiptIds: item.receipts.map((receipt) => receipt.receiptId),
-  }
-}
-
-export const sendInstantAlerts = internalAction({
-  args: {},
-  returns: sendResult,
-  handler: async (ctx): Promise<Infer<typeof sendResult>> => {
-    const total = { sent: 0, skipped: 0 }
-    for (let batch = 0; batch < MAX_BATCHES; batch += 1) {
-      const jobs: Job[] = await ctx.runQuery(
-        internal.email.alerts.instantPlan,
-        {
-          now: Date.now(),
-        },
-      )
-      if (jobs.length === 0) break
-      const result = await sendJobs(jobs, 'instant_alert', (args) =>
-        ctx.runMutation(internal.email.alerts.deliver, args),
-      )
-      total.sent += result.sent
-      total.skipped += result.skipped
-      // A batch that sent nothing would come back the same next time.
-      if (result.sent === 0) break
-    }
-    return total
-  },
-})
-
-// The Monday of this week (UTC date), so a rerun on the same day reuses it.
-export function weekKeyFor(now: number): string {
-  const date = new Date(now)
-  const daysSinceMonday = (date.getUTCDay() + 6) % 7
-  date.setUTCDate(date.getUTCDate() - daysSinceMonday)
-  return date.toISOString().slice(0, 10)
-}
-
-export const sendWeeklyRoundups = internalAction({
-  args: {},
-  returns: sendResult,
-  handler: async (ctx): Promise<Infer<typeof sendResult>> => {
-    const now = Date.now()
-    const total = { sent: 0, skipped: 0 }
-    for (let batch = 0; batch < MAX_BATCHES; batch += 1) {
-      const jobs: Job[] = await ctx.runQuery(internal.email.alerts.weeklyPlan, {
-        now,
-        weekKey: weekKeyFor(now),
-      })
-      if (jobs.length === 0) break
-      const result = await sendJobs(jobs, 'weekly_roundup', (args) =>
-        ctx.runMutation(internal.email.alerts.deliver, args),
-      )
-      total.sent += result.sent
-      total.skipped += result.skipped
-      if (result.sent === 0) break
-    }
-    return total
   },
 })

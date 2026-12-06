@@ -28,7 +28,7 @@ crons.interval(
 crons.interval(
   'send instant alerts for high-heat receipts',
   { minutes: 15 },
-  internal.email.alerts.sendInstantAlerts,
+  internal.email.alertRuns.sendInstantAlerts,
   {},
 )
 
@@ -36,7 +36,7 @@ crons.interval(
 crons.cron(
   'send weekly roundups',
   '0 14 * * 1',
-  internal.email.alerts.sendWeeklyRoundups,
+  internal.email.alertRuns.sendWeeklyRoundups,
   {},
 )
 
