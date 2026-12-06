@@ -104,14 +104,41 @@ export function documentLinks(
   return found
 }
 
+const MAX_REDIRECTS = 4
+
+async function fetchAllowed(
+  url: string,
+  init: RequestInit,
+  allowedHosts: string[],
+): Promise<Response> {
+  let current = url
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    requireAllowed(current, allowedHosts)
+    const response = await fetch(current, {
+      ...init,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(30_000),
+    })
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location')
+      if (!location) {
+        throw new Error(`${current} redirected without a Location header.`)
+      }
+      current = new URL(location, current).toString()
+      continue
+    }
+    requireAllowed(response.url || current, allowedHosts)
+    return response
+  }
+  throw new Error(`${url} exceeded ${MAX_REDIRECTS} redirects.`)
+}
+
 async function getText(url: string, allowedHosts: string[]): Promise<string> {
-  requireAllowed(url, allowedHosts)
-  const response = await fetch(url, {
-    headers: { 'User-Agent': USER_AGENT },
-    signal: AbortSignal.timeout(30_000),
-  })
-  // A redirect must land on an allowed host too.
-  requireAllowed(response.url || url, allowedHosts)
+  const response = await fetchAllowed(
+    url,
+    { headers: { 'User-Agent': USER_AGENT } },
+    allowedHosts,
+  )
   const body = await response.text()
   if (!response.ok) {
     throw new Error(`${url} returned HTTP ${response.status}.`)
@@ -127,13 +154,15 @@ async function postJson(
   body: unknown,
   allowedHosts: string[],
 ): Promise<unknown> {
-  requireAllowed(url, allowedHosts)
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'User-Agent': USER_AGENT },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(30_000),
-  })
+  const response = await fetchAllowed(
+    url,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': USER_AGENT },
+      body: JSON.stringify(body),
+    },
+    allowedHosts,
+  )
   if (!response.ok) throw new Error(`${url} returned HTTP ${response.status}.`)
   return await response.json()
 }

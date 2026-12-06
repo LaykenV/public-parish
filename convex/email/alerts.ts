@@ -251,7 +251,15 @@ export const deliver = internalMutation({
       })
       return false
     }
-    // The newest email carries the working manage link.
+    const outboundId = await agentmail.sendMessage(ctx, updatesInboxId(), {
+      to,
+      subject: args.subject,
+      text: args.text,
+      html: args.html,
+      labels: ['public-parish', args.kind],
+    })
+    // Rotate the manage token only after AgentMail accepts the message so a
+    // failed enqueue cannot invalidate an earlier working opt-out link.
     await ctx.db.patch('emailSubscribers', subscriber._id, {
       managementTokenHash: args.managementTokenHash,
       managementTokenExpiresAt: now + MANAGEMENT_TOKEN_TTL_MS,
@@ -265,13 +273,6 @@ export const deliver = internalMutation({
         managementTokenHash: args.managementTokenHash,
       },
     )
-    const outboundId = await agentmail.sendMessage(ctx, updatesInboxId(), {
-      to,
-      subject: args.subject,
-      text: args.text,
-      html: args.html,
-      labels: ['public-parish', args.kind],
-    })
     await ctx.db.insert('emailDeliveries', {
       ...row,
       outboundId,

@@ -8,9 +8,9 @@ import { SOURCES } from './registry'
 const HOUR_MS = 60 * 60 * 1000
 // A run still marked running after this long died without finishing.
 const STALE_RUN_MS = 30 * 60 * 1000
-// Stop before a run when less than this is left, so one document does not
-// fail halfway through for lack of money.
-const MIN_HEADROOM_MICROS = 500_000
+// Stop before a run when less than this is left, so even a large 80k-char
+// document does not pass preflight and fail mid-reservation for lack of budget.
+const MIN_HEADROOM_MICROS = 1_000_000
 
 // Copies the registry into the sources table. Safe to run again: it updates
 // rows by slug and never touches status set by runs or the owner.
