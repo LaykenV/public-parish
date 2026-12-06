@@ -27,6 +27,7 @@ const app = defineApp({
     FIRECRAWL_API_KEY: v.optional(v.string()),
     SOURCE_MONITORING_ENABLED: v.optional(v.string()),
     STUDIO_API_KEY: v.optional(v.string()),
+    PUBLIC_SITE_URL: v.optional(v.string()),
   },
 })
 

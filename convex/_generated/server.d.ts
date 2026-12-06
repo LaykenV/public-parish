@@ -47,6 +47,7 @@ type Env = {
   readonly MODEL_PRIMARY_ID: string | undefined;
   readonly MODEL_REVIEW_ID: string | undefined;
   readonly OPENAI_API_KEY: string | undefined;
+  readonly PUBLIC_SITE_URL: string | undefined;
   readonly SOURCE_MONITORING_ENABLED: string | undefined;
   readonly STUDIO_API_KEY: string | undefined;
 };

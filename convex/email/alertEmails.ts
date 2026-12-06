@@ -1,3 +1,4 @@
+import { env } from '../_generated/server'
 import { renderEmail } from './templates'
 
 // Copy for the two alert emails. Plain words, dollars first.
@@ -16,8 +17,11 @@ export function siteBase(siteUrl: string): string {
   return siteUrl.trim().replace(/\/$/, '')
 }
 
+// Receipt links go to the public site when PUBLIC_SITE_URL is set (prod:
+// https://www.publicparish.com), else to the deployment's own site URL.
 export function receiptUrl(siteUrl: string, slug: string): string {
-  return `${siteBase(siteUrl)}/receipt/${encodeURIComponent(slug)}`
+  const base = siteBase(env.PUBLIC_SITE_URL ?? '') || siteBase(siteUrl)
+  return `${base}/receipt/${encodeURIComponent(slug)}`
 }
 
 export function manageUrl(siteUrl: string, token: string): string {

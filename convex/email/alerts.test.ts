@@ -6,6 +6,7 @@ import { internal } from '../_generated/api'
 import type { Id } from '../_generated/dataModel'
 import schema from '../schema'
 import { modules } from '../test.setup'
+import { receiptUrl } from './alertEmails'
 import { encryptAddress } from './secrets'
 
 const HMAC_KEY = btoa(String.fromCharCode(...new Uint8Array(32)))
@@ -232,5 +233,14 @@ describe('weekly roundup', () => {
     ).toEqual({ sent: 0, skipped: 0 })
     await flush(env.t)
     expect(sent).toHaveLength(0)
+  })
+})
+
+describe('receipt links', () => {
+  test('point at PUBLIC_SITE_URL when it is set, else at the deployment', () => {
+    vi.stubEnv('PUBLIC_SITE_URL', '')
+    expect(receiptUrl(SITE, 'a b')).toBe(`${SITE}/receipt/a%20b`)
+    vi.stubEnv('PUBLIC_SITE_URL', 'https://www.publicparish.com/')
+    expect(receiptUrl(SITE, 'a')).toBe('https://www.publicparish.com/receipt/a')
   })
 })
