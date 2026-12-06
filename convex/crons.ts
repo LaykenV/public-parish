@@ -25,4 +25,27 @@ crons.interval(
   {},
 )
 
+crons.interval(
+  'send instant alerts for high-heat receipts',
+  { minutes: 15 },
+  internal.email.alertRuns.sendInstantAlerts,
+  {},
+)
+
+// Mondays at 14:00 UTC: 8 a.m. Central in winter, 9 a.m. in summer.
+crons.cron(
+  'send weekly roundups',
+  '0 14 * * 1',
+  internal.email.alertRuns.sendWeeklyRoundups,
+  {},
+)
+
+// Does nothing unless SOURCE_MONITORING_ENABLED is "true".
+crons.interval(
+  'run sources that are due',
+  { hours: 1 },
+  internal.sources.run.runDue,
+  {},
+)
+
 export default crons

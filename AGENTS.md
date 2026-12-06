@@ -16,8 +16,14 @@ the coverage compiler) are gone. Don't bring them back.
 
 This guide describes the v2 target. The v2 schema, the receipt pipeline,
 and the model roles (`MODEL_PRIMARY_ID`, `MODEL_REVIEW_ID`) are in `main`.
-The v2 pages (`/receipt`, `/tracker`, `/ask`, `/studio`) and the source
-adapters are not built yet. Production still runs v1 until the cutover.
+The backend for Wave 3 is built: 8 sources in `convex/sources/registry.ts`
+(run one with `npx convex run sources/run:runSource '{"slug":"lpsc"}'`),
+six seeded trackers with rule-based linking (`convex/trackerLinks.ts`),
+instant and weekly email alerts (`convex/email/alerts.ts`), Ask
+(`convex/ask.ts`), and the studio radar API (`GET /api/studio/radar`). The
+source cron runs only when `SOURCE_MONITORING_ENABLED` is `true`. The v2
+pages (`/receipt`, `/tracker`, `/ask`, `/studio`) are not built yet.
+Production still runs v1 until the cutover.
 
 ## Evidence rules
 

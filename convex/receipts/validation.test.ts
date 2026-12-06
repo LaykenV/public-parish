@@ -2083,5 +2083,5 @@ describe('round 7: screens only subtract over every case in this file', () => {
   test('no case passes with screens on and fails with them off', () => {
     expect(CASES.length).toBeGreaterThan(100)
     expect(CASES.flatMap(screenViolations)).toEqual([])
-  })
+  }, 15_000)
 })

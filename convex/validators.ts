@@ -154,7 +154,11 @@ export type ModelRole = Infer<typeof modelRole>
 export const aiRoute = literals('ai_gateway', 'direct_openai')
 export type AiRoute = Infer<typeof aiRoute>
 
-export const aiPurpose = literals('receipt_extraction', 'receipt_review')
+export const aiPurpose = literals(
+  'receipt_extraction',
+  'receipt_review',
+  'ask_answer',
+)
 export type AiPurpose = Infer<typeof aiPurpose>
 
 export const aiCallOutcome = literals(

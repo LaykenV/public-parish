@@ -1,0 +1,215 @@
+import agentmailTest from '@agentmail/convex/test'
+import { convexTest } from 'convex-test'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+
+import { internal } from '../_generated/api'
+import type { Id } from '../_generated/dataModel'
+import schema from '../schema'
+import { modules } from '../test.setup'
+import { receiptUrl } from './alertEmails'
+import { encryptAddress } from './secrets'
+
+const HMAC_KEY = btoa(String.fromCharCode(...new Uint8Array(32)))
+const AES_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(1)))
+const SITE = 'https://test-deployment.convex.site'
+
+type SentMail = { to: unknown; subject: string; text: string }
+
+function stubAgentMail() {
+  const sent: SentMail[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      sent.push(JSON.parse(String(init?.body)) as SentMail)
+      return Response.json({ message_id: 'msg-1', thread_id: 'thread-1' })
+    }),
+  )
+  return sent
+}
+
+type Setup = Awaited<ReturnType<typeof setup>>
+
+async function setup() {
+  const t = convexTest(schema, modules)
+  agentmailTest.register(t)
+  const ids = await t.run(async (ctx) => {
+    const sourceId = await ctx.db.insert('sources', {
+      slug: 'rapides-parish',
+      name: 'Rapides',
+      jurisdictionSlug: 'rapides-parish',
+      category: 'parish',
+      rootUrl: 'https://rppj.com',
+      allowedHosts: ['rppj.com'],
+      adapterType: 'html',
+      cadenceHours: 24,
+      status: 'active',
+    })
+    const documentId = await ctx.db.insert('sourceDocuments', {
+      sourceId,
+      url: 'https://rppj.com/agenda.pdf',
+      title: 'Agenda',
+      contentHash: 'h',
+      extractedText: 'text',
+      extractedTextTruncated: false,
+      fetchedAt: 0,
+      status: 'extracted',
+    })
+    return { sourceId, documentId }
+  })
+  return { t, ...ids }
+}
+
+async function addReceipt(
+  { t, sourceId, documentId }: Setup,
+  slug: string,
+  heat: number,
+  publishedAt = Date.now(),
+) {
+  return await t.run(
+    async (ctx) =>
+      await ctx.db.insert('receipts', {
+        slug,
+        sourceId,
+        documentId,
+        jurisdictionSlug: 'rapides-parish',
+        category: 'taxes_fees',
+        headline: `Headline ${slug}`,
+        tldrBullets: ['The jury votes on a new tax.'],
+        moneyImpact: { summary: `Money line ${slug}` },
+        status: 'upcoming_vote',
+        nextDeadline: {},
+        citizenHeatScore: heat,
+        heatSignals: ['tax_or_millage_increase'],
+        heatReason: 'Tax.',
+        heatModelScore: heat,
+        citations: [
+          {
+            quote: 'q',
+            pageOrSection: 'Not stated',
+            url: 'https://rppj.com/agenda.pdf',
+          },
+        ],
+        trackerIds: [],
+        videoBrief: { hook: 'h', beats: [] },
+        filmedStatus: 'unfilmed',
+        reviewState: 'verified',
+        extractionModel: 'google/gemini-4-neon',
+        promptVersions: { extraction: 'x', review: 'y' },
+        publishedAt,
+        searchText: slug,
+      }),
+  )
+}
+
+async function addSubscriber(
+  { t }: Setup,
+  address: string,
+  cadence: 'instant' | 'weekly',
+  state: 'verified' | 'unsubscribed' = 'verified',
+): Promise<Id<'emailSubscribers'>> {
+  const encryptedAddress = await encryptAddress(address)
+  return await t.run(async (ctx) => {
+    const subscriberId = await ctx.db.insert('emailSubscribers', {
+      addressHash: address,
+      encryptedAddress,
+      encryptionVersion: 1,
+      state,
+      createdAt: 0,
+      updatedAt: 0,
+    })
+    await ctx.db.insert('follows', {
+      subscriberId,
+      targetType: 'jurisdiction',
+      targetKey: 'rapides-parish',
+      cadence,
+      createdAt: 0,
+      updatedAt: 0,
+    })
+    return subscriberId
+  })
+}
+
+async function flush(t: Setup['t']) {
+  await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.stubEnv('EMAIL_ADDRESS_HMAC_KEY', HMAC_KEY)
+  vi.stubEnv('EMAIL_ENCRYPTION_KEY', AES_KEY)
+  vi.stubEnv('AGENTMAIL_API_KEY', 'test-agentmail-key')
+  vi.stubEnv('AGENTMAIL_UPDATES_INBOX_ID', 'updates@example.com')
+  vi.stubEnv('CONVEX_SITE_URL', SITE)
+})
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
+})
+
+describe('instant alerts', () => {
+  test('a hot receipt reaches its follower once, and a rerun sends nothing', async () => {
+    const sent = stubAgentMail()
+    const env = await setup()
+    await addReceipt(env, 'hot-tax', 85)
+    await addReceipt(env, 'routine', 40)
+    await addSubscriber(env, 'follower@example.com', 'instant')
+    await addSubscriber(env, 'weekly@example.com', 'weekly')
+    await addSubscriber(env, 'gone@example.com', 'instant', 'unsubscribed')
+
+    expect(
+      await env.t.action(internal.email.alertRuns.sendInstantAlerts, {}),
+    ).toEqual({ sent: 1, skipped: 0 })
+    expect(
+      await env.t.action(internal.email.alertRuns.sendInstantAlerts, {}),
+    ).toEqual({ sent: 0, skipped: 0 })
+    await flush(env.t)
+
+    expect(sent).toHaveLength(1)
+    expect(sent[0].to).toBe('follower@example.com')
+    expect(sent[0].subject).toBe('New receipt: Headline hot-tax')
+    expect(sent[0].text).toContain(`${SITE}/receipt/hot-tax`)
+    expect(sent[0].text).toContain(
+      'Official record: https://rppj.com/agenda.pdf',
+    )
+    expect(sent[0].text).toMatch(new RegExp(`${SITE}/email/manage/[\\w-]{20,}`))
+    expect(sent[0].text).not.toContain('Headline routine')
+  })
+})
+
+describe('weekly roundup', () => {
+  test('lists the week, hottest first, and sends once per week', async () => {
+    const sent = stubAgentMail()
+    const env = await setup()
+    await addReceipt(env, 'warm', 60)
+    await addReceipt(env, 'hot', 90)
+    await addReceipt(env, 'old', 99, Date.now() - 8 * 24 * 60 * 60 * 1000)
+    await addSubscriber(env, 'weekly@example.com', 'weekly')
+
+    expect(
+      await env.t.action(internal.email.alertRuns.sendWeeklyRoundups, {}),
+    ).toEqual({ sent: 1, skipped: 0 })
+    expect(
+      await env.t.action(internal.email.alertRuns.sendWeeklyRoundups, {}),
+    ).toEqual({ sent: 0, skipped: 0 })
+    await flush(env.t)
+
+    expect(sent).toHaveLength(1)
+    expect(sent[0].subject).toBe('Your Public Parish week: 2 new receipts')
+    const text = sent[0].text
+    expect(text.indexOf('Headline hot')).toBeLessThan(
+      text.indexOf('Headline warm'),
+    )
+    expect(text).not.toContain('Headline old')
+    expect(text).toContain(`${SITE}/receipt/hot`)
+  })
+})
+
+describe('receipt links', () => {
+  test('point at PUBLIC_SITE_URL when it is set, else at the deployment', () => {
+    vi.stubEnv('PUBLIC_SITE_URL', '')
+    expect(receiptUrl(SITE, 'a b')).toBe(`${SITE}/receipt/a%20b`)
+    vi.stubEnv('PUBLIC_SITE_URL', 'https://www.publicparish.com/')
+    expect(receiptUrl(SITE, 'a')).toBe('https://www.publicparish.com/receipt/a')
+  })
+})

@@ -1,5 +1,6 @@
 import { v } from 'convex/values'
 
+import { internal } from '../_generated/api'
 import type { Id } from '../_generated/dataModel'
 import type { MutationCtx } from '../_generated/server'
 import { internalMutation, internalQuery } from '../_generated/server'
@@ -148,6 +149,11 @@ export const completeDocument = internalMutation({
           : {}),
       })
       saved.push({ receiptId, slug })
+      if (receipt.reviewState === 'verified') {
+        await ctx.scheduler.runAfter(0, internal.trackerLinks.linkReceipt, {
+          receiptId,
+        })
+      }
     }
     await ctx.db.patch('sourceDocuments', document._id, {
       status: args.status,
@@ -252,6 +258,11 @@ export const applyRetriedReview = internalMutation({
       reviewClaimedAt: undefined,
       ...(args.reviewState === 'verified' ? { publishedAt: now } : {}),
     })
+    if (args.reviewState === 'verified') {
+      await ctx.scheduler.runAfter(0, internal.trackerLinks.linkReceipt, {
+        receiptId: receipt._id,
+      })
+    }
     return true
   },
 })

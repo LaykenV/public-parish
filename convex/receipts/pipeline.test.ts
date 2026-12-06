@@ -12,6 +12,7 @@ import { modules } from '../test.setup'
 import type { ReceiptDraft } from '../validators'
 import {
   EXTRACTION_JSON_SCHEMA,
+  EXTRACTION_PROMPT_VERSION,
   EXTRACTION_SYSTEM_PROMPT,
 } from './extractionPrompt'
 import { CLAIM_TIMEOUT_MS } from './store'
@@ -262,11 +263,15 @@ describe('receipt pipeline', () => {
     expect(summary.receipts[0].reviewNotes).toContain(
       'moneyImpact.amountUsd 9400000 does not match',
     )
-    // The reviewer is skipped, so it costs nothing.
-    expect(calls).toHaveLength(1)
+    // One extraction and one repair that still fails. The reviewer is
+    // skipped, so it costs nothing.
+    expect(calls.map((call) => call.body.model)).toEqual([
+      'google/gemini-4-neon',
+      'google/gemini-4-neon',
+    ])
     const { receipts, usage } = await rows()
     expect(receipts[0].publishedAt).toBeUndefined()
-    expect(usage).toHaveLength(1)
+    expect(usage).toHaveLength(2)
     expect(
       await t.query(api.receipts.public.bySlug, { slug: receipts[0].slug }),
     ).toBeNull()
@@ -287,11 +292,71 @@ describe('receipt pipeline', () => {
     expect(summary.receipts[0].reviewNotes).toContain(
       'Dollar figure "$9.4 million" in the headline does not match any dollar figure in the record.',
     )
-    expect(calls).toHaveLength(1)
+    // The repair call returns the same wrong draft, so it is flagged.
+    expect(calls).toHaveLength(2)
     const { receipts } = await rows()
     expect(
       await t.query(api.receipts.public.bySlug, { slug: receipts[0].slug }),
     ).toBeNull()
+  })
+
+  test('a draft that fails code checks is repaired once and then verified', async () => {
+    const wrong = cleanDraft({
+      headline: 'Parish pays $9.4 million to repave Main Street',
+    })
+    let google = 0
+    const calls = stubModels({
+      google: (call) => {
+        google += 1
+        return extractionReply([google === 1 ? wrong : cleanDraft()])(call)
+      },
+      openai: reviewReply(supportedReview()),
+    })
+    const { run, rows } = await setup()
+    const summary = await run()
+    expect(summary.receipts[0].reviewState).toBe('verified')
+    expect(calls.map((call) => call.body.model)).toEqual([
+      'google/gemini-4-neon',
+      'google/gemini-4-neon',
+      'openai/gpt-6.1-terra',
+    ])
+    // The repair call sends the failed draft and its problem, fenced.
+    const repair = (calls[1].body.messages as Array<{ content: string }>)[2]
+      .content
+    expect(repair).toContain('$9.4 million')
+    expect(repair).toContain('does not match any dollar figure in the record')
+    expect(repair).toMatch(/BEGIN FAILED RECEIPTS [0-9a-f]{16}/)
+    const { receipts, usage } = await rows()
+    expect(receipts[0]).toMatchObject({
+      headline: cleanDraft().headline,
+      extractionModel: 'google/gemini-4-neon',
+      reviewModel: 'openai/gpt-6.1-terra',
+      promptVersions: { extraction: EXTRACTION_PROMPT_VERSION },
+    })
+    expect(usage.map((row) => row.purpose)).toEqual([
+      'receipt_extraction',
+      'receipt_extraction',
+      'receipt_review',
+    ])
+  })
+
+  test('a repair with the wrong number of receipts keeps the first draft', async () => {
+    const wrong = cleanDraft({
+      headline: 'Parish pays $9.4 million to repave Main Street',
+    })
+    let google = 0
+    const calls = stubModels({
+      google: (call) => {
+        google += 1
+        return extractionReply(google === 1 ? [wrong] : [])(call)
+      },
+      openai: reviewReply(supportedReview()),
+    })
+    const { run } = await setup()
+    const summary = await run()
+    expect(summary.receipts[0].reviewState).toBe('flagged')
+    expect(summary.receipts[0].reviewNotes).toContain('"$9.4 million"')
+    expect(calls).toHaveLength(2)
   })
 
   test('a reviewer that skips the wrong headline cannot verify it', async () => {

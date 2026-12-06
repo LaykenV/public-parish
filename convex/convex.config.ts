@@ -24,6 +24,10 @@ const app = defineApp({
     AGENTMAIL_REPORTS_INBOX_ID: v.optional(v.string()),
     EMAIL_ADDRESS_HMAC_KEY: v.optional(v.string()),
     EMAIL_ENCRYPTION_KEY: v.optional(v.string()),
+    FIRECRAWL_API_KEY: v.optional(v.string()),
+    SOURCE_MONITORING_ENABLED: v.optional(v.string()),
+    STUDIO_API_KEY: v.optional(v.string()),
+    PUBLIC_SITE_URL: v.optional(v.string()),
   },
 })
 
