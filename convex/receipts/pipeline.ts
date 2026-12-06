@@ -11,12 +11,13 @@ import type { ReceiptDraft } from '../validators'
 import { reviewState } from '../validators'
 import {
   buildExtractionMessages,
+  buildRepairMessage,
   EXTRACTION_JSON_SCHEMA,
   EXTRACTION_PROMPT_VERSION,
   extractionResult,
   MAX_RECEIPTS_PER_DOCUMENT,
 } from './extractionPrompt'
-import type { ExtractionResult } from './extractionPrompt'
+import type { ExtractionResult, FailedDraft } from './extractionPrompt'
 import {
   buildReviewMessages,
   REVIEW_JSON_SCHEMA,
@@ -134,13 +135,10 @@ export async function processDocumentWith(
     return await complete('failed', 'The document or its source is missing.')
   }
 
+  const effort = options.extractionEffort ?? EXTRACTION_REASONING_EFFORT
   let extraction: { result: ExtractionResult; modelId: string }
   try {
-    const outcome = await extract(
-      ctx,
-      document,
-      options.extractionEffort ?? EXTRACTION_REASONING_EFFORT,
-    )
+    const outcome = await extract(ctx, document, effort)
     if (outcome.kind === 'failed') {
       return await complete('failed', outcome.detail)
     }
@@ -149,16 +147,17 @@ export async function processDocumentWith(
     return await complete('failed', `Extraction stopped: ${errorText(error)}`)
   }
 
-  const drafts = extraction.result.receipts
+  const firstDrafts = extraction.result.receipts
     .slice(0, MAX_RECEIPTS_PER_DOCUMENT)
     .map(normalizeDraft)
-  if (drafts.length === 0) {
+  if (firstDrafts.length === 0) {
     return await complete(
       'no_receipts',
       extraction.result.emptyReason ?? 'The model found nothing to report.',
     )
   }
 
+  const drafts = await repairDrafts(ctx, document, firstDrafts, effort)
   const toSave: SavedDraft[] = []
   for (const draft of drafts) {
     const reviewed = await reviewAndDecide(ctx, document, draft)
@@ -183,14 +182,51 @@ type SavedDraft = {
   receipt: ReturnType<typeof receiptFields>
 }
 
+// One repair round, never a loop. Drafts that fail code checks go back to
+// the extraction model once, in one call for the document. A repaired draft
+// that still fails is flagged by reviewAndDecide as before. Any failure here
+// keeps the first drafts.
+async function repairDrafts(
+  ctx: ActionCtx,
+  document: PipelineDocument,
+  drafts: ReceiptDraft[],
+  effort: ReasoningEffort,
+): Promise<ReceiptDraft[]> {
+  const failed = drafts.flatMap((draft, index) => {
+    const problems = checkDraft(draft, document.text)
+    return problems.length === 0 ? [] : [{ index, draft, problems }]
+  })
+  if (failed.length === 0) return drafts
+  try {
+    const outcome = await extract(
+      ctx,
+      document,
+      effort,
+      failed.map(({ draft, problems }) => ({ draft, problems })),
+    )
+    if (outcome.kind === 'failed') return drafts
+    const fixed = outcome.result.receipts
+    if (fixed.length !== failed.length) return drafts
+    const repaired = [...drafts]
+    failed.forEach(({ index }, at) => {
+      repaired[index] = normalizeDraft(fixed[at])
+    })
+    return repaired
+  } catch {
+    return drafts
+  }
+}
+
 async function extract(
   ctx: ActionCtx,
   document: PipelineDocument,
   reasoningEffort: ReasoningEffort,
+  failed: FailedDraft[] = [],
 ): Promise<
   | { kind: 'ok'; result: ExtractionResult; modelId: string }
   | { kind: 'failed'; detail: string }
 > {
+  const fence = randomCode()
   const outcome = await completeStructured({
     ctx,
     label: {
@@ -200,19 +236,22 @@ async function extract(
       documentId: document.documentId,
     },
     request: {
-      messages: buildExtractionMessages(
-        {
-          sourceName: document.sourceName,
-          jurisdictionSlug: document.jurisdictionSlug,
-          sourceCategory: document.sourceCategory,
-          title: document.title,
-          url: document.url,
-          publishedDate: document.publishedDate,
-          text: document.text,
-          textTruncated: document.textTruncated,
-        },
-        randomCode(),
-      ),
+      messages: [
+        ...buildExtractionMessages(
+          {
+            sourceName: document.sourceName,
+            jurisdictionSlug: document.jurisdictionSlug,
+            sourceCategory: document.sourceCategory,
+            title: document.title,
+            url: document.url,
+            publishedDate: document.publishedDate,
+            text: document.text,
+            textTruncated: document.textTruncated,
+          },
+          fence,
+        ),
+        ...(failed.length === 0 ? [] : [buildRepairMessage(failed, fence)]),
+      ],
       schemaName: 'receipt_extraction',
       jsonSchema: EXTRACTION_JSON_SCHEMA,
       reasoningEffort,
