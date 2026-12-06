@@ -279,6 +279,27 @@ function deliveryEvent(id: string, type: DeliveryType, messageId = 'msg-1') {
 
 const WEBHOOK_CONFIG = { retryAttempts: 1, initialBackoffMs: 1 }
 
+type OutboundId = FunctionReturnType<
+  typeof components.agentmail.lib.enqueueSend
+>
+
+// The stored payload of an outbound row, read through the component's own
+// internal query. null when the row or its payload is gone.
+async function payloadOf(
+  t: ReturnType<typeof setup>,
+  outboundId: OutboundId,
+): Promise<unknown> {
+  const row = (await t.query(
+    (
+      components.agentmail.lib as unknown as {
+        getOutboundForSend: typeof components.agentmail.lib.getOutboundStatus
+      }
+    ).getOutboundForSend,
+    { outboundId },
+  )) as { payload?: unknown } | null
+  return row?.payload ?? null
+}
+
 describe('round 2: management links check server time (R7)', () => {
   test('an expired link shows nothing, even with no expiry job scheduled', async () => {
     const t = setup()
@@ -373,14 +394,12 @@ describe('round 2: mail queue retention (R8)', () => {
         ),
       })
     }
+    // Round 3: the sweep clears the payload and keeps the row's IDs and
+    // status, so "present" means the payload is still there.
     const present = async () => {
       const found = []
       for (const outboundId of ids) {
-        found.push(
-          (await t.query(components.agentmail.lib.getOutboundStatus, {
-            outboundId,
-          })) !== null,
-        )
+        found.push((await payloadOf(t, outboundId)) !== null)
       }
       return found
     }
@@ -428,5 +447,147 @@ describe('round 2: mail queue retention (R8)', () => {
     expect(
       await t.query(components.agentmail.lib.listInboundMessages, {}),
     ).toEqual(afterSweep)
+  })
+})
+
+describe('round 3: mail after the sweep (T5)', () => {
+  const HOUR = 60 * 60 * 1000
+  const BIG = 'x'.repeat(397 * 1024)
+
+  function limitedSetup() {
+    const t = convexTest({ schema, modules, transactionLimits: true })
+    agentmailTest.register(t)
+    rateLimiterTest.register(t)
+    return t
+  }
+
+  async function sweep(t: ReturnType<typeof setup>) {
+    await t.mutation(
+      internal.email.retention.removeFinalizedAgentMailPayloads,
+      {},
+    )
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+  }
+
+  function reply(index: number, text: string) {
+    return {
+      type: 'event' as const,
+      event_id: `evt-reply-${index}`,
+      event_type: 'message.received' as const,
+      message: {
+        inbox_id: 'updates@example.com',
+        thread_id: `thread-${index}`,
+        message_id: `reply-${index}`,
+        from: ADDRESS,
+        to: ['updates@example.com'],
+        text,
+        timestamp: new Date().toISOString(),
+      },
+    }
+  }
+
+  test('a complaint after the sweep still reports failed', async () => {
+    const t = setup()
+    const { challengeId } = await verifiedToken(t)
+    await t.mutation(components.agentmail.lib.handleEvent, {
+      config: WEBHOOK_CONFIG,
+      event: deliveryEvent('evt-delivered', 'message.delivered'),
+    })
+    vi.advanceTimersByTime(3 * HOUR)
+    await sweep(t)
+    await t.mutation(components.agentmail.lib.handleEvent, {
+      config: WEBHOOK_CONFIG,
+      event: deliveryEvent('evt-late', 'message.complained'),
+    })
+    expect(
+      await t.query(api.email.subscriptions.verificationStatus, {
+        challengeId,
+      }),
+    ).toBe('failed')
+  })
+
+  test('a reply body is never stored', async () => {
+    const t = setup()
+    await t.mutation(components.agentmail.lib.handleEvent, {
+      config: WEBHOOK_CONFIG,
+      event: reply(1, 'Please stop sending these.'),
+    })
+    const stored = await t.query(
+      components.agentmail.lib.listInboundMessages,
+      {},
+    )
+    expect(JSON.stringify(stored)).not.toContain('Please stop')
+  })
+
+  test('25 large replies are swept without passing the read limit', async () => {
+    const t = limitedSetup()
+    for (let index = 0; index < 25; index += 1) {
+      await t.mutation(components.agentmail.lib.handleEvent, {
+        config: WEBHOOK_CONFIG,
+        event: reply(index, BIG),
+      })
+    }
+    vi.advanceTimersByTime(3 * HOUR)
+    await sweep(t)
+    expect(
+      await t.query(components.agentmail.lib.listInboundMessages, {}),
+    ).toEqual([])
+  })
+
+  test('45 large outbound payloads are cleared in byte-bounded runs', async () => {
+    const t = limitedSetup()
+    let next = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        next += 1
+        return Response.json({ message_id: `big-${next}`, thread_id: 't' })
+      }),
+    )
+    const ids: OutboundId[] = []
+    for (let index = 0; index < 45; index += 1) {
+      ids.push(
+        await t.mutation(components.agentmail.lib.enqueueSend, {
+          config: WEBHOOK_CONFIG,
+          inboxId: 'updates@example.com',
+          kind: 'send',
+          payload: { to: ADDRESS, subject: 'Code', text: BIG },
+        }),
+      )
+    }
+    await sendAll(t)
+    vi.advanceTimersByTime(3 * HOUR)
+    const first = await t.mutation(
+      internal.email.retention.removeFinalizedAgentMailPayloads,
+      {},
+    )
+    // One run stops at the byte budget and schedules the next.
+    expect(first.continued).toBe(true)
+    expect(first.deleted).toBeLessThan(45)
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    for (const outboundId of ids) {
+      expect(await payloadOf(t, outboundId)).toBeNull()
+      expect(
+        await t.query(components.agentmail.lib.getOutboundStatus, {
+          outboundId,
+        }),
+      ).toMatchObject({ status: 'sent' })
+    }
+  })
+
+  test('the bare row and status go after 30 days', async () => {
+    const t = setup()
+    const { challengeId } = await verifiedToken(t)
+    vi.advanceTimersByTime(3 * HOUR)
+    await sweep(t)
+    const status = () =>
+      t.query(api.email.subscriptions.verificationStatus, { challengeId })
+    expect(await status()).toBe('sent')
+    vi.advanceTimersByTime(29 * 24 * HOUR)
+    await sweep(t)
+    expect(await status()).toBe('sent')
+    vi.advanceTimersByTime(2 * 24 * HOUR)
+    await sweep(t)
+    expect(await status()).toBe('unavailable')
   })
 })

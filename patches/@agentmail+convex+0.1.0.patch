@@ -60,21 +60,26 @@ index 2db242a..d174809 100644
  //# sourceMappingURL=lib.d.ts.map
 \ No newline at end of file
 diff --git a/node_modules/@agentmail/convex/dist/component/lib.js b/node_modules/@agentmail/convex/dist/component/lib.js
-index c245802..2b82d29 100644
+index c245802..5ee9697 100644
 --- a/node_modules/@agentmail/convex/dist/component/lib.js
 +++ b/node_modules/@agentmail/convex/dist/component/lib.js
-@@ -5,7 +5,9 @@ import { Workpool } from "@convex-dev/workpool";
+@@ -5,7 +5,14 @@ import { Workpool } from "@convex-dev/workpool";
  import { vRuntimeConfig, vSendKind, vSendPayload, } from "./shared.js";
  import { agentmailFetch, AgentMailApiError, parseTimestamp } from "./utils.js";
  import { extractIndexFields, isTerminalStatus, mapEventToOutboundStatus, sendPath, TERMINAL_STATUSES, } from "./eventLogic.js";
 -const FINALIZED_OUTBOUND_RETENTION_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 +const FINALIZED_OUTBOUND_RETENTION_MS = 1000 * 60 * 60; // 1 hour
-+const EVENT_ID_RETENTION_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
++// Message IDs, delivery status, and event IDs stay this long after the
++// payload is cleared, so a late report or a redelivered webhook still
++// lands.
++const ID_RETENTION_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
++const SWEEP_BYTE_BUDGET = 4 * 1024 * 1024;
++const SWEEP_ROW_LIMIT = 200;
 +const LATE_FAILURES = ["bounced", "complained", "rejected"];
  const SEND_POOL_PARALLELISM = 8;
  const CALLBACK_POOL_PARALLELISM = 8;
  const sendPool = new Workpool(components.sendPool, {
-@@ -202,10 +204,11 @@ export const performSend = internalAction({
+@@ -202,10 +209,11 @@ export const performSend = internalAction({
              return null;
          const path = sendPath(row.inboxId, row.kind, row.parentMessageId);
          try {
@@ -90,7 +95,56 @@ index c245802..2b82d29 100644
              // Defensive: AgentMail's send endpoints always return JSON; guard the
              // pathological case so we surface a clear error rather than NPE on
              // null.message_id.
-@@ -435,14 +438,15 @@ async function applyEventToOutbound(ctx, messageId, event) {
+@@ -379,36 +387,18 @@ export const handleEvent = mutation({
+         if (existing)
+             return;
+         const indexFields = extractIndexFields(event);
+-        await ctx.db.insert("events", {
+-            eventId: event.event_id,
+-            eventType: event.event_type,
+-            ...indexFields,
+-            receivedAt: Date.now(),
+-            raw: event,
+-        });
+-        if (event.event_type === "message.received" && event.message) {
+-            const m = event.message;
+-            await ctx.db.insert("inboundMessages", {
+-                inboxId: m.inbox_id,
+-                threadId: m.thread_id,
+-                messageId: m.message_id,
+-                eventId: event.event_id,
+-                from: m.from,
+-                to: Array.isArray(m.to) ? m.to : [m.to],
+-                cc: m.cc ? (Array.isArray(m.cc) ? m.cc : [m.cc]) : undefined,
+-                subject: m.subject,
+-                preview: m.preview,
+-                text: m.text,
+-                html: m.html,
+-                extractedText: m.extracted_text,
+-                extractedHtml: m.extracted_html,
+-                inReplyTo: m.in_reply_to,
+-                references: m.references,
+-                timestamp: parseTimestamp(m.timestamp),
+-                raw: m,
+-            });
+-        }
+-        if (indexFields.messageId) {
++        // A received message is never stored. Public Parish has no reply threads,
++    // so only the event ID is kept, for dedupe, with no body or address.
++    const received = event.event_type === "message.received";
++    await ctx.db.insert("events", {
++      eventId: event.event_id,
++      eventType: event.event_type,
++      ...(received ? {} : indexFields),
++      receivedAt: Date.now(),
++      ...(received ? { raw: null, rawClearedAt: Date.now() } : { raw: event }),
++    });
++
++    if (indexFields.messageId) {
+             await applyEventToOutbound(ctx, indexFields.messageId, event);
+         }
+         // User callbacks via the callbackPool so a user-handler failure cannot block webhook ingest.
+@@ -435,14 +425,15 @@ async function applyEventToOutbound(ctx, messageId, event) {
          .unique();
      if (!outbound)
          return;
@@ -111,7 +165,7 @@ index c245802..2b82d29 100644
      const finalizedAt = isTerminalStatus(next) ? Date.now() : undefined;
      await ctx.db.patch(outbound._id, {
          status: next,
-@@ -458,22 +462,61 @@ async function applyEventToOutbound(ctx, messageId, event) {
+@@ -458,22 +449,98 @@ async function applyEventToOutbound(ctx, messageId, event) {
  // never delivers a follow-up delivery/bounce webhook.
  const SWEEPABLE_STATUSES = ["sent", ...TERMINAL_STATUSES];
  export const cleanupFinalizedOutbound = mutation({
@@ -137,54 +191,91 @@ index c245802..2b82d29 100644
 +  handler: async (ctx) => {
 +    const now = Date.now();
 +    const cutoff = now - FINALIZED_OUTBOUND_RETENTION_MS;
-+    const dedupeCutoff = now - EVENT_ID_RETENTION_MS;
-+    const LIMIT = 25;
++    const idCutoff = now - ID_RETENTION_MS;
++    // Each step reads one row at a time and stops at the byte budget, so a
++    // run of large rows can never pass Convex's 16 MiB read limit. A row is
++    // at most 1 MiB, so one run reads at most the budget plus 1 MiB.
++    let bytes = 0;
++    let count = 0;
 +    let deleted = 0;
 +    let continued = false;
-+    // Oldest finalized rows first, per status, so a row past retention is
-+    // never stuck behind newer ones.
-+    for (const status of SWEEPABLE_STATUSES) {
-+      const rows = await ctx.db
++    const full = () => {
++      if (bytes < SWEEP_BYTE_BUDGET && count < SWEEP_ROW_LIMIT) return false;
++      continued = true;
++      return true;
++    };
++    const charge = (doc) => {
++      bytes += JSON.stringify(doc).length;
++      count += 1;
++    };
++    // Outbound rows past retention lose their payload (the address and the
++    // message) and any error text. The row keeps its AgentMail message ID,
++    // thread ID, and delivery status, so a late bounce or complaint still
++    // lands on it.
++    while (!full()) {
++      const row = await ctx.db
 +        .query("outboundMessages")
-+        .withIndex("by_status_and_finalizedAt", (q) =>
-+          q.eq("status", status).gte("finalizedAt", 0).lt("finalizedAt", cutoff),
++        .withIndex("by_payloadClearedAt_and_finalizedAt", (q) =>
++          q.eq("payloadClearedAt", undefined).gte("finalizedAt", 0).lt("finalizedAt", cutoff),
 +        )
-+        .take(LIMIT);
-+      for (const row of rows) {
-+        await ctx.db.delete(row._id);
-+        deleted += 1;
-+      }
-+      if (rows.length === LIMIT) continued = true;
++        .first();
++      if (row === null) break;
++      charge(row);
++      await ctx.db.patch(row._id, {
++        payload: null,
++        errorMessage: undefined,
++        payloadClearedAt: now,
++      });
++      deleted += 1;
++    }
++    // The bare rows go after 30 days.
++    while (!full()) {
++      const row = await ctx.db
++        .query("outboundMessages")
++        .withIndex("by_payloadClearedAt_and_finalizedAt", (q) =>
++          q.gte("payloadClearedAt", 0).lt("payloadClearedAt", idCutoff),
++        )
++        .first();
++      if (row === null) break;
++      charge(row);
++      await ctx.db.delete(row._id);
 +    }
 +    // Webhook events keep their event ID so a redelivered webhook is still
 +    // recognized, but their raw payload goes on the same schedule.
-+    const fullEvents = await ctx.db
-+      .query("events")
-+      .withIndex("by_rawClearedAt_and_receivedAt", (q) =>
-+        q.eq("rawClearedAt", undefined).lt("receivedAt", cutoff),
-+      )
-+      .take(LIMIT);
-+    for (const event of fullEvents) {
++    while (!full()) {
++      const event = await ctx.db
++        .query("events")
++        .withIndex("by_rawClearedAt_and_receivedAt", (q) =>
++          q.eq("rawClearedAt", undefined).lt("receivedAt", cutoff),
++        )
++        .first();
++      if (event === null) break;
++      charge(event);
 +      await ctx.db.patch(event._id, { raw: null, rawClearedAt: now });
 +    }
-+    if (fullEvents.length === LIMIT) continued = true;
 +    // The bare event IDs go after 30 days, long past any webhook retry.
-+    const oldIds = await ctx.db
-+      .query("events")
-+      .withIndex("by_rawClearedAt_and_receivedAt", (q) =>
-+        q.gte("rawClearedAt", 0).lt("rawClearedAt", dedupeCutoff),
-+      )
-+      .take(LIMIT);
-+    for (const event of oldIds) await ctx.db.delete(event._id);
-+    if (oldIds.length === LIMIT) continued = true;
-+    // Inbound mail copies go on the same schedule as outbound payloads. The
-+    // event ID above still stops a redelivered webhook from adding it back.
-+    const inbound = await ctx.db
-+      .query("inboundMessages")
-+      .withIndex("by_creation_time", (q) => q.lt("_creationTime", cutoff))
-+      .take(LIMIT);
-+    for (const message of inbound) await ctx.db.delete(message._id);
-+    if (inbound.length === LIMIT) continued = true;
++    while (!full()) {
++      const event = await ctx.db
++        .query("events")
++        .withIndex("by_rawClearedAt_and_receivedAt", (q) =>
++          q.gte("rawClearedAt", 0).lt("rawClearedAt", idCutoff),
++        )
++        .first();
++      if (event === null) break;
++      charge(event);
++      await ctx.db.delete(event._id);
++    }
++    // Inbound mail is no longer stored (see handleEvent). This drains rows
++    // stored before that change.
++    while (!full()) {
++      const message = await ctx.db
++        .query("inboundMessages")
++        .withIndex("by_creation_time", (q) => q.lt("_creationTime", cutoff))
++        .first();
++      if (message === null) break;
++      charge(message);
++      await ctx.db.delete(message._id);
++    }
 +    return { deleted, continued };
 +  },
  });
@@ -192,20 +283,24 @@ index c245802..2b82d29 100644
  //# sourceMappingURL=lib.js.map
 \ No newline at end of file
 diff --git a/node_modules/@agentmail/convex/dist/component/schema.js b/node_modules/@agentmail/convex/dist/component/schema.js
-index 5bf49d1..79b5e5b 100644
+index 5bf49d1..6744f8b 100644
 --- a/node_modules/@agentmail/convex/dist/component/schema.js
 +++ b/node_modules/@agentmail/convex/dist/component/schema.js
-@@ -19,7 +19,8 @@ export default defineSchema({
+@@ -17,9 +17,12 @@ export default defineSchema({
+         threadId: v.optional(v.string()),
+         errorMessage: v.optional(v.string()),
          finalizedAt: v.optional(v.number()),
++    // Set when the sweep clears payload. IDs and status stay for 30 days.
++    payloadClearedAt: v.optional(v.number()),
      })
          .index("by_status", ["status"])
 -        .index("by_agentmailMessageId", ["agentmailMessageId"]),
 +        .index("by_agentmailMessageId", ["agentmailMessageId"])
-+    .index("by_status_and_finalizedAt", ["status", "finalizedAt"]),
++    .index("by_payloadClearedAt_and_finalizedAt", ["payloadClearedAt", "finalizedAt"]),
      // Cached inbox metadata. Populated on createInbox or via getInbox.
      inboxes: defineTable({
          inboxId: v.string(),
-@@ -61,9 +62,12 @@ export default defineSchema({
+@@ -61,9 +64,12 @@ export default defineSchema({
          threadId: v.optional(v.string()),
          messageId: v.optional(v.string()),
          receivedAt: v.number(),
@@ -284,21 +379,26 @@ index b1cc7f1..8117bd7 100644
  component.use(workpool, { name: "callbackPool" });
  
 diff --git a/node_modules/@agentmail/convex/src/component/lib.ts b/node_modules/@agentmail/convex/src/component/lib.ts
-index 121dd58..2c5ceac 100644
+index 121dd58..bb06962 100644
 --- a/node_modules/@agentmail/convex/src/component/lib.ts
 +++ b/node_modules/@agentmail/convex/src/component/lib.ts
-@@ -24,7 +24,9 @@ import {
+@@ -24,7 +24,14 @@ import {
    TERMINAL_STATUSES,
  } from "./eventLogic.js";
  
 -const FINALIZED_OUTBOUND_RETENTION_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 +const FINALIZED_OUTBOUND_RETENTION_MS = 1000 * 60 * 60; // 1 hour
-+const EVENT_ID_RETENTION_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
++// Message IDs, delivery status, and event IDs stay this long after the
++// payload is cleared, so a late report or a redelivered webhook still
++// lands.
++const ID_RETENTION_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
++const SWEEP_BYTE_BUDGET = 4 * 1024 * 1024;
++const SWEEP_ROW_LIMIT = 200;
 +const LATE_FAILURES = ["bounced", "complained", "rejected"] as const;
  const SEND_POOL_PARALLELISM = 8;
  const CALLBACK_POOL_PARALLELISM = 8;
  
-@@ -255,6 +257,7 @@ export const performSend = internalAction({
+@@ -255,6 +262,7 @@ export const performSend = internalAction({
        const response = (await agentmailFetch(path, {
          method: "POST",
          body: row.payload,
@@ -306,7 +406,50 @@ index 121dd58..2c5ceac 100644
        })) as { message_id: string; thread_id: string } | null;
  
        // Defensive: AgentMail's send endpoints always return JSON; guard the
-@@ -536,14 +539,17 @@ async function applyEventToOutbound(
+@@ -444,37 +452,17 @@ export const handleEvent = mutation({
+ 
+     const indexFields = extractIndexFields(event);
+ 
++    // A received message is never stored. Public Parish has no reply threads,
++    // so only the event ID is kept, for dedupe, with no body or address.
++    const received = event.event_type === "message.received";
+     await ctx.db.insert("events", {
+       eventId: event.event_id,
+       eventType: event.event_type,
+-      ...indexFields,
++      ...(received ? {} : indexFields),
+       receivedAt: Date.now(),
+-      raw: event,
++      ...(received ? { raw: null, rawClearedAt: Date.now() } : { raw: event }),
+     });
+ 
+-    if (event.event_type === "message.received" && event.message) {
+-      const m = event.message as InboundMessagePayload;
+-      await ctx.db.insert("inboundMessages", {
+-        inboxId: m.inbox_id,
+-        threadId: m.thread_id,
+-        messageId: m.message_id,
+-        eventId: event.event_id,
+-        from: m.from,
+-        to: Array.isArray(m.to) ? m.to : [m.to],
+-        cc: m.cc ? (Array.isArray(m.cc) ? m.cc : [m.cc]) : undefined,
+-        subject: m.subject,
+-        preview: m.preview,
+-        text: m.text,
+-        html: m.html,
+-        extractedText: m.extracted_text,
+-        extractedHtml: m.extracted_html,
+-        inReplyTo: m.in_reply_to,
+-        references: m.references,
+-        timestamp: parseTimestamp(m.timestamp),
+-        raw: m,
+-      });
+-    }
+-
+     if (indexFields.messageId) {
+       await applyEventToOutbound(ctx, indexFields.messageId, event);
+     }
+@@ -536,14 +524,17 @@ async function applyEventToOutbound(
      .unique();
    if (!outbound) return;
  
@@ -329,7 +472,7 @@ index 121dd58..2c5ceac 100644
    const finalizedAt = isTerminalStatus(next) ? Date.now() : undefined;
    await ctx.db.patch(outbound._id, {
      status: next,
-@@ -562,21 +568,60 @@ async function applyEventToOutbound(
+@@ -562,21 +553,97 @@ async function applyEventToOutbound(
  const SWEEPABLE_STATUSES = ["sent", ...TERMINAL_STATUSES] as const;
  
  export const cleanupFinalizedOutbound = mutation({
@@ -338,83 +481,128 @@ index 121dd58..2c5ceac 100644
 -    const olderThan = args.olderThan ?? FINALIZED_OUTBOUND_RETENTION_MS;
 -    const cutoff = Date.now() - olderThan;
 -    const PER_STATUS_LIMIT = 200;
+-    for (const status of SWEEPABLE_STATUSES) {
+-      const rows = await ctx.db
 +  args: {},
 +  returns: v.object({ deleted: v.number(), continued: v.boolean() }),
 +  handler: async (ctx) => {
 +    const now = Date.now();
 +    const cutoff = now - FINALIZED_OUTBOUND_RETENTION_MS;
-+    const dedupeCutoff = now - EVENT_ID_RETENTION_MS;
-+    const LIMIT = 25;
++    const idCutoff = now - ID_RETENTION_MS;
++    // Each step reads one row at a time and stops at the byte budget, so a
++    // run of large rows can never pass Convex's 16 MiB read limit. A row is
++    // at most 1 MiB, so one run reads at most the budget plus 1 MiB.
++    let bytes = 0;
++    let count = 0;
 +    let deleted = 0;
 +    let continued = false;
-+    // Oldest finalized rows first, per status, so a row past retention is
-+    // never stuck behind newer ones.
-     for (const status of SWEEPABLE_STATUSES) {
-       const rows = await ctx.db
++    const full = () => {
++      if (bytes < SWEEP_BYTE_BUDGET && count < SWEEP_ROW_LIMIT) return false;
++      continued = true;
++      return true;
++    };
++    const charge = (doc: object) => {
++      bytes += JSON.stringify(doc).length;
++      count += 1;
++    };
++    // Outbound rows past retention lose their payload (the address and the
++    // message) and any error text. The row keeps its AgentMail message ID,
++    // thread ID, and delivery status, so a late bounce or complaint still
++    // lands on it.
++    while (!full()) {
++      const row = await ctx.db
          .query("outboundMessages")
 -        .withIndex("by_status", (q) => q.eq("status", status))
 -        .take(PER_STATUS_LIMIT);
-+        .withIndex("by_status_and_finalizedAt", (q) =>
-+          q.eq("status", status).gte("finalizedAt", 0).lt("finalizedAt", cutoff),
-+        )
-+        .take(LIMIT);
-       for (const row of rows) {
+-      for (const row of rows) {
 -        if (row.finalizedAt && row.finalizedAt < cutoff) {
 -          await ctx.db.delete(row._id);
 -        }
-+        await ctx.db.delete(row._id);
-+        deleted += 1;
-       }
-+      if (rows.length === LIMIT) continued = true;
+-      }
++        .withIndex("by_payloadClearedAt_and_finalizedAt", (q) =>
++          q.eq("payloadClearedAt", undefined).gte("finalizedAt", 0).lt("finalizedAt", cutoff),
++        )
++        .first();
++      if (row === null) break;
++      charge(row);
++      await ctx.db.patch(row._id, {
++        payload: null,
++        errorMessage: undefined,
++        payloadClearedAt: now,
++      });
++      deleted += 1;
++    }
++    // The bare rows go after 30 days.
++    while (!full()) {
++      const row = await ctx.db
++        .query("outboundMessages")
++        .withIndex("by_payloadClearedAt_and_finalizedAt", (q) =>
++          q.gte("payloadClearedAt", 0).lt("payloadClearedAt", idCutoff),
++        )
++        .first();
++      if (row === null) break;
++      charge(row);
++      await ctx.db.delete(row._id);
      }
 +    // Webhook events keep their event ID so a redelivered webhook is still
 +    // recognized, but their raw payload goes on the same schedule.
-+    const fullEvents = await ctx.db
-+      .query("events")
-+      .withIndex("by_rawClearedAt_and_receivedAt", (q) =>
-+        q.eq("rawClearedAt", undefined).lt("receivedAt", cutoff),
-+      )
-+      .take(LIMIT);
-+    for (const event of fullEvents) {
++    while (!full()) {
++      const event = await ctx.db
++        .query("events")
++        .withIndex("by_rawClearedAt_and_receivedAt", (q) =>
++          q.eq("rawClearedAt", undefined).lt("receivedAt", cutoff),
++        )
++        .first();
++      if (event === null) break;
++      charge(event);
 +      await ctx.db.patch(event._id, { raw: null, rawClearedAt: now });
 +    }
-+    if (fullEvents.length === LIMIT) continued = true;
 +    // The bare event IDs go after 30 days, long past any webhook retry.
-+    const oldIds = await ctx.db
-+      .query("events")
-+      .withIndex("by_rawClearedAt_and_receivedAt", (q) =>
-+        q.gte("rawClearedAt", 0).lt("rawClearedAt", dedupeCutoff),
-+      )
-+      .take(LIMIT);
-+    for (const event of oldIds) await ctx.db.delete(event._id);
-+    if (oldIds.length === LIMIT) continued = true;
-+    // Inbound mail copies go on the same schedule as outbound payloads. The
-+    // event ID above still stops a redelivered webhook from adding it back.
-+    const inbound = await ctx.db
-+      .query("inboundMessages")
-+      .withIndex("by_creation_time", (q) => q.lt("_creationTime", cutoff))
-+      .take(LIMIT);
-+    for (const message of inbound) await ctx.db.delete(message._id);
-+    if (inbound.length === LIMIT) continued = true;
++    while (!full()) {
++      const event = await ctx.db
++        .query("events")
++        .withIndex("by_rawClearedAt_and_receivedAt", (q) =>
++          q.gte("rawClearedAt", 0).lt("rawClearedAt", idCutoff),
++        )
++        .first();
++      if (event === null) break;
++      charge(event);
++      await ctx.db.delete(event._id);
++    }
++    // Inbound mail is no longer stored (see handleEvent). This drains rows
++    // stored before that change.
++    while (!full()) {
++      const message = await ctx.db
++        .query("inboundMessages")
++        .withIndex("by_creation_time", (q) => q.lt("_creationTime", cutoff))
++        .first();
++      if (message === null) break;
++      charge(message);
++      await ctx.db.delete(message._id);
++    }
 +    return { deleted, continued };
    },
  });
 +
 diff --git a/node_modules/@agentmail/convex/src/component/schema.ts b/node_modules/@agentmail/convex/src/component/schema.ts
-index c9b2b3e..0280c82 100644
+index c9b2b3e..e663e9f 100644
 --- a/node_modules/@agentmail/convex/src/component/schema.ts
 +++ b/node_modules/@agentmail/convex/src/component/schema.ts
-@@ -20,7 +20,8 @@ export default defineSchema({
+@@ -18,9 +18,12 @@ export default defineSchema({
+     threadId: v.optional(v.string()),
+     errorMessage: v.optional(v.string()),
      finalizedAt: v.optional(v.number()),
++    // Set when the sweep clears payload. IDs and status stay for 30 days.
++    payloadClearedAt: v.optional(v.number()),
    })
      .index("by_status", ["status"])
 -    .index("by_agentmailMessageId", ["agentmailMessageId"]),
 +    .index("by_agentmailMessageId", ["agentmailMessageId"])
-+    .index("by_status_and_finalizedAt", ["status", "finalizedAt"]),
++    .index("by_payloadClearedAt_and_finalizedAt", ["payloadClearedAt", "finalizedAt"]),
  
    // Cached inbox metadata. Populated on createInbox or via getInbox.
    inboxes: defineTable({
-@@ -65,8 +66,11 @@ export default defineSchema({
+@@ -65,8 +68,11 @@ export default defineSchema({
      threadId: v.optional(v.string()),
      messageId: v.optional(v.string()),
      receivedAt: v.number(),
