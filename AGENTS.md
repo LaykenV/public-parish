@@ -14,6 +14,10 @@ v2 is a clean-slate rebuild in progress. It has two concepts: receipts and
 trackers. The v1 modules (decisions, issues, stories, meetings, ballot, and
 the coverage compiler) are being removed. Don't extend them.
 
+This guide describes the v2 target. Until the rebuild lands, the code still
+runs v1: the v1 routes are live, there is no `/receipt` or `/studio` yet, and
+the model roles in code are `MODEL_STRONG_ID` and `MODEL_FAST_ID`.
+
 ## Evidence rules
 
 - Every published claim resolves to a stored source document and a precise
@@ -45,7 +49,8 @@ Run `npm run verify` (typecheck, test, build, lint) locally. CI runs it again.
 
 ## Pull requests
 
-- Commit, push, or deploy only when I ask.
+- Commit, push, deploy, or publish only when I ask. Publishing data to
+  production needs a reviewed, committed change.
 - One concern per PR. Real PRs, never drafts. Title is a conventional prefix
   plus the user-facing why. Body is the problem, then the fix.
 - Merging to `main` deploys production. Say so when asking to merge. Watch

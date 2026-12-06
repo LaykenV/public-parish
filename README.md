@@ -18,12 +18,14 @@ Use Node.js 22 and npm 11.
 
 ```sh
 npm ci
-npx convex dev --once   # first run only: links your Convex dev deployment
+npx convex dev --once   # first run only: links the dev deployment and pushes your backend code to it
 npm run dev             # Vite on http://localhost:3000 plus Convex dev sync
 ```
 
 The backend is the shared Convex dev deployment `woozy-wren-227`, not a local
-one. Every worktree syncs to the same database. Never commit the generated
+one. Every worktree syncs to the same database, and both dev commands push
+your local backend code to it. Check which deployment you are linked to before
+you run them. Never commit the generated
 `.env.local`.
 
 ## Verify it
@@ -36,7 +38,7 @@ same command on every PR.
 Every push to `main` deploys production (`befitting-flamingo-587`, served at
 `www.publicparish.com`). The `Deploy production` workflow runs
 `npm run verify`, deploys the backend and frontend, seeds source
-configuration, then smoke-tests the site. After a merge, watch that run and
+configuration, fills the Home ranking, then smoke-tests the site. After a merge, watch that run and
 then run `npm run smoke:production` yourself. Never deploy from a dirty tree.
 
 ## License
