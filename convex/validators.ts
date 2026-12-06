@@ -58,6 +58,18 @@ export const RECEIPT_STATUSES = [
   'ongoing',
 ] as const
 export const receiptStatus = literals(...RECEIPT_STATUSES)
+export type ReceiptStatus = Infer<typeof receiptStatus>
+
+// What each status means. Residents see the status, so the extraction model
+// and the reviewer both read these same words.
+export const RECEIPT_STATUS_DEFINITIONS: Record<ReceiptStatus, string> = {
+  proposed: 'not decided yet',
+  upcoming_vote: 'a vote is scheduled',
+  approved: 'decided or signed',
+  audit_finding: "an auditor's finding",
+  ongoing:
+    'under way and not finished, such as construction, a running contract, or an open court case',
+}
 
 export const filmedStatus = literals('unfilmed', 'queued', 'filmed', 'skipped')
 
@@ -85,6 +97,23 @@ export const HEAT_SIGNALS = Object.keys(HEAT_SIGNAL_BANDS) as [
   ...HeatSignal[],
 ]
 export const heatSignal = literals(...HEAT_SIGNALS)
+
+// What each signal means. The extraction model picks signals from these and
+// the reviewer checks each one against the same words.
+export const HEAT_SIGNAL_DEFINITIONS: Record<HeatSignal, string> = {
+  utility_rate_hike: 'a utility rate or bill increase',
+  tax_break_over_1m: 'ITEP or another tax break worth over $1 million',
+  auditor_finding: 'a state auditor finding of fraud, waste, or mismanagement',
+  tax_or_millage_increase: 'a new or higher tax or millage',
+  mega_industrial_deal: 'a huge industrial or data-center deal',
+  contract_over_100k: 'a contract worth over $100,000',
+  budget: 'a government budget or a change to one',
+  controversial_rezoning: 'a rezoning the record shows people dispute',
+  infrastructure_project: 'drainage, roads, bridges, or coastal work',
+  pay_raise: 'a pay raise for officials or public workers',
+  routine:
+    'routine business, such as plat approvals, proclamations, minor permits, or appointments',
+}
 
 export const followTargetType = literals('jurisdiction', 'tracker')
 export const followCadence = literals('instant', 'weekly')
@@ -118,6 +147,8 @@ export type AiPurpose = Infer<typeof aiPurpose>
 export const aiCallOutcome = literals(
   'reserved',
   'success',
+  // The provider says a model this role may not run served the call.
+  'unexpected_model',
   'refusal',
   'response_truncated',
   'content_filtered',
@@ -160,7 +191,8 @@ export const receiptDraft = v.object({
     amountUsd: v.union(v.number(), v.null()),
     summary: v.string(),
   }),
-  whoIsAffected: v.string(),
+  // null when the record names no affected group.
+  whoIsAffected: v.union(v.string(), v.null()),
   status: receiptStatus,
   nextDeadline: v.object({
     date: v.union(v.string(), v.null()),
@@ -173,7 +205,8 @@ export const receiptDraft = v.object({
   videoBrief: v.object({
     hook: v.string(),
     beats: v.array(videoBeat),
-    angle: v.string(),
+    // null when the record states no consequence to build an angle on.
+    angle: v.union(v.string(), v.null()),
   }),
 })
 export type ReceiptDraft = Infer<typeof receiptDraft>
@@ -199,5 +232,5 @@ export const storedNextDeadline = v.object({
 export const storedVideoBrief = v.object({
   hook: v.string(),
   beats: v.array(videoBeat),
-  angle: v.string(),
+  angle: v.optional(v.string()),
 })

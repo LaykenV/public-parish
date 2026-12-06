@@ -2,6 +2,7 @@ import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { api, internal } from '../_generated/api'
+import type { Id } from '../_generated/dataModel'
 import {
   overrideGatewayTokenMinterForTests,
   resetGatewayTokenMinterForTests,
@@ -10,6 +11,8 @@ import schema from '../schema'
 import { modules } from '../test.setup'
 import type { ReceiptDraft } from '../validators'
 import { EXTRACTION_SYSTEM_PROMPT } from './extractionPrompt'
+import { CLAIM_TIMEOUT_MS } from './store'
+import { draftStatements } from './statements'
 import type { ReviewResult } from './reviewPrompt'
 import {
   cleanDraft,
@@ -175,7 +178,7 @@ describe('receipt pipeline', () => {
       [GATEWAY_URL, 'google/gemini-4-neon', undefined],
       [GATEWAY_URL, 'openai/gpt-6.1-terra', false],
     ])
-    expect(calls[0].body.reasoning_effort).toBe('medium')
+    expect(calls[0].body.reasoning_effort).toBe('low')
     expect(calls[1].body.reasoning_effort).toBe('high')
 
     // The reviewer sees the record and the reader-facing draft, nothing else.
@@ -266,46 +269,73 @@ describe('receipt pipeline', () => {
     ).toBeNull()
   })
 
-  test('a false figure in the headline is flagged when the reviewer catches it', async () => {
-    const review = supportedReview()
-    review.checks.push({
-      field: 'headline',
-      claimType: 'dollar_amount',
-      claim: '$9.4 million paving contract',
-      status: 'contradicted',
-      supportingQuote: null,
-      note: 'The record says $1,250,000.',
+  test('a wrong headline figure is flagged by code even when the reviewer approves it', async () => {
+    const wrong = cleanDraft({
+      headline: 'Parish pays $9.4 million to repave Main Street',
     })
-    review.verdict = 'flagged'
-    review.discrepancyNote = 'The headline amount is not in the record.'
-    stubModels({
-      google: extractionReply([
-        cleanDraft({
-          headline: 'Parish pays $9.4 million to repave Main Street',
-        }),
-      ]),
-      openai: reviewReply(review),
+    const calls = stubModels({
+      google: extractionReply([wrong]),
+      // A reviewer that approves everything, the wrong figure included.
+      openai: reviewReply(supportedReview(wrong)),
     })
-    const { run } = await setup()
+    const { t, run, rows } = await setup()
     const summary = await run()
     expect(summary.receipts[0]).toMatchObject({ reviewState: 'flagged' })
     expect(summary.receipts[0].reviewNotes).toContain(
-      'Contradicted (headline): $9.4 million paving contract',
+      'Dollar figure "$9.4 million" in the headline does not match any dollar figure in the record.',
     )
+    expect(calls).toHaveLength(1)
+    const { receipts } = await rows()
+    expect(
+      await t.query(api.receipts.public.bySlug, { slug: receipts[0].slug }),
+    ).toBeNull()
   })
 
-  test('a reviewer quote that is not in the document flags the receipt', async () => {
-    const review = supportedReview()
-    review.checks[0].supportingQuote =
-      'a contract in the amount of $1,250,000.00'
-    stubModels({
-      google: extractionReply([cleanDraft()]),
+  test('a reviewer that skips the wrong headline cannot verify it', async () => {
+    // No dollar sign, so the money backstop cannot see it. Only coverage can.
+    const wrong = cleanDraft({
+      headline: 'Parish pays 1.5 million to repave all of Main Street',
+    })
+    const review = supportedReview(wrong)
+    review.results = review.results.filter((r) => r.id !== 'headline')
+    const calls = stubModels({
+      google: extractionReply([wrong]),
       openai: reviewReply(review),
     })
-    const { run } = await setup()
+    const { t, run, rows } = await setup()
     const summary = await run()
+    expect(calls).toHaveLength(2)
     expect(summary.receipts[0]).toMatchObject({ reviewState: 'flagged' })
-    expect(summary.receipts[0].reviewNotes).toContain('is not in the document')
+    expect(summary.receipts[0].reviewNotes).toContain(
+      'The reviewer did not check headline.',
+    )
+    const { receipts } = await rows()
+    expect(receipts[0].publishedAt).toBeUndefined()
+    expect(
+      await t.query(api.receipts.public.bySlug, { slug: receipts[0].slug }),
+    ).toBeNull()
+  })
+
+  test('the reviewer gets an ID for every statement and nothing else', async () => {
+    const calls = stubModels({
+      google: extractionReply([cleanDraft()]),
+      openai: reviewReply(supportedReview()),
+    })
+    const { run } = await setup()
+    await run()
+    const user = (calls[1].body.messages as Array<{ content: string }>)[1]
+      .content
+    const statements = JSON.parse(
+      user.slice(
+        user.indexOf('[', user.indexOf('BEGIN STATEMENTS')),
+        user.lastIndexOf(']') + 1,
+      ),
+    ) as Array<{ id: string; text: string; citedPassage?: string }>
+    expect(statements.map((s) => s.id)).toEqual(
+      draftStatements(cleanDraft()).map((s) => s.id),
+    )
+    expect(user).not.toContain('heatReason')
+    expect(user).not.toContain('65')
   })
 
   test('a reviewer failure leaves the receipt pending', async () => {
@@ -440,5 +470,239 @@ describe('receipt pipeline', () => {
       receipts: [],
     })
     expect((await rows()).document.statusDetail).toBe('Only a meeting roster.')
+  })
+})
+
+describe('refunds on failed calls', () => {
+  test.each([
+    // A timeout can arrive after inference started, so it stays charged.
+    [408, 'reservation'],
+    [500, 'reservation'],
+    // A rate limit is refused before inference, so it costs nothing.
+    [429, 'nothing'],
+  ] as const)('HTTP %i keeps %s', async (status, kept) => {
+    stubModels({
+      google: extractionReply([cleanDraft()]),
+      openai: () => Response.json({ error: { message: 'no' } }, { status }),
+    })
+    const { run, rows } = await setup()
+    await run()
+    const review = (await rows()).usage.find(
+      (row) => row.role === 'MODEL_REVIEW',
+    )!
+    expect(review.httpStatus).toBe(status)
+    expect(review.chargedMicros).toBe(
+      kept === 'reservation' ? review.reservedMicros : 0,
+    )
+  })
+})
+
+describe('served model check', () => {
+  test('a review answered by another model is refused after its cost is settled', async () => {
+    stubModels({
+      google: extractionReply([cleanDraft()]),
+      // No rate row and not allowed for MODEL_REVIEW.
+      openai: () =>
+        completion('openai/gpt-6.1-terra-mini', supportedReview(), {
+          prompt: 3_000,
+          completion: 800,
+          cost: 0.0042,
+        }),
+    })
+    const { run, rows } = await setup()
+    const summary = await run()
+    expect(summary.receipts[0].reviewState).toBe('pending')
+    expect(summary.receipts[0].reviewNotes).toContain('unexpected_model')
+    const { usage } = await rows()
+    const review = usage.find((row) => row.role === 'MODEL_REVIEW')!
+    // The gateway reported a cost, so that is what is charged.
+    expect(review).toMatchObject({
+      outcome: 'unexpected_model',
+      servedModel: 'openai/gpt-6.1-terra-mini',
+      chargedMicros: 4_200,
+    })
+    expect(review.settledAt).toBeTypeOf('number')
+  })
+})
+
+describe('claims and saves', () => {
+  test('an expired claim can be taken over, and the old attempt cannot save', async () => {
+    const { t, documentId } = await setup()
+    expect(
+      await t.mutation(internal.receipts.store.claimDocument, {
+        documentId,
+        attemptId: 'first',
+      }),
+    ).toBe(true)
+    // A live claim blocks a second run.
+    expect(
+      await t.mutation(internal.receipts.store.claimDocument, {
+        documentId,
+        attemptId: 'second',
+      }),
+    ).toBe(false)
+    // The first run crashes. Its claim ages past the timeout.
+    await t.run(async (ctx) => {
+      await ctx.db.patch('sourceDocuments', documentId, {
+        claimedAt: Date.now() - CLAIM_TIMEOUT_MS - 1,
+      })
+    })
+    expect(
+      await t.mutation(internal.receipts.store.claimDocument, {
+        documentId,
+        attemptId: 'second',
+      }),
+    ).toBe(true)
+    // The first run comes back late. Its results are refused.
+    expect(
+      await t.mutation(internal.receipts.store.completeDocument, {
+        documentId,
+        attemptId: 'first',
+        status: 'no_receipts',
+        detail: 'late',
+        receipts: [],
+      }),
+    ).toBeNull()
+    const document = await t.run(
+      async (ctx) => (await ctx.db.get('sourceDocuments', documentId))!,
+    )
+    expect(document).toMatchObject({
+      status: 'extracting',
+      attemptId: 'second',
+    })
+  })
+
+  test('a crashed run is picked up again by the pipeline', async () => {
+    stubModels({
+      google: extractionReply([cleanDraft()]),
+      openai: reviewReply(supportedReview()),
+    })
+    const { t, documentId, run } = await setup()
+    await t.run(async (ctx) => {
+      await ctx.db.patch('sourceDocuments', documentId, {
+        status: 'extracting',
+        attemptId: 'crashed',
+        claimedAt: Date.now() - CLAIM_TIMEOUT_MS - 1,
+      })
+    })
+    const summary = await run()
+    expect(summary).toMatchObject({
+      status: 'extracted',
+      receipts: [{ reviewState: 'verified' }],
+    })
+  })
+
+  test('saving a batch is all or nothing', async () => {
+    const { t, documentId } = await setup()
+    await t.mutation(internal.receipts.store.claimDocument, {
+      documentId,
+      attemptId: 'only',
+    })
+    const document = (await t.query(internal.receipts.store.loadDocument, {
+      documentId,
+    }))!
+    const { receiptFields } = await import('./pipeline')
+    const { decideReviewState } = await import('./validation')
+    const draft = cleanDraft()
+    const fields = receiptFields(document, draft, 'google/gemini-4-neon', {
+      reviewModel: null,
+      decision: decideReviewState({
+        draft,
+        draftProblems: [],
+        statements: draftStatements(draft),
+        review: { kind: 'skipped' },
+        documentText: document.text,
+      }),
+    })
+    await expect(
+      t.mutation(internal.receipts.store.completeDocument, {
+        documentId,
+        attemptId: 'only',
+        status: 'extracted',
+        receipts: [
+          { baseSlug: 'good-slug', receipt: fields },
+          { baseSlug: 'Not A Valid Slug', receipt: fields },
+        ],
+      }),
+    ).rejects.toThrow('Invalid slug')
+    const state = await t.run(async (ctx) => ({
+      receipts: await ctx.db.query('receipts').collect(),
+      document: (await ctx.db.get('sourceDocuments', documentId))!,
+    }))
+    expect(state.receipts).toHaveLength(0)
+    expect(state.document.status).toBe('extracting')
+  })
+})
+
+describe('review retry', () => {
+  async function pendingReceipt() {
+    stubModels({
+      google: extractionReply([cleanDraft()]),
+      openai: () =>
+        Response.json(
+          { error: { message: 'Upstream timeout' } },
+          { status: 500 },
+        ),
+    })
+    const context = await setup()
+    const summary = await context.run()
+    expect(summary.receipts[0].reviewState).toBe('pending')
+    const pending: Array<Id<'receipts'>> = await context.t.query(
+      internal.receipts.store.pendingReviews,
+      { limit: 10 },
+    )
+    expect(pending).toEqual([summary.receipts[0].receiptId])
+    vi.unstubAllGlobals()
+    return { ...context, receiptId: summary.receipts[0].receiptId }
+  }
+
+  test('a pending receipt is reviewed again, without extraction, and verified', async () => {
+    const { t, receiptId, rows } = await pendingReceipt()
+    const calls = stubModels({
+      google: () => {
+        throw new Error('Extraction must not run again.')
+      },
+      openai: reviewReply(supportedReview()),
+    })
+    expect(
+      await t.action(internal.receipts.pipeline.retryReview, { receiptId }),
+    ).toMatchObject({ status: 'reviewed', reviewState: 'verified' })
+    expect(calls.map((call) => call.body.model)).toEqual([
+      'openai/gpt-6.1-terra',
+    ])
+    const [receipt] = (await rows()).receipts
+    expect(receipt.publishedAt).toBeTypeOf('number')
+    expect(receipt.citizenHeatScore).toBe(65)
+    expect(
+      await t.query(api.receipts.public.bySlug, { slug: receipt.slug }),
+    ).not.toBeNull()
+    // A second retry does nothing.
+    expect(
+      await t.action(internal.receipts.pipeline.retryReview, { receiptId }),
+    ).toEqual({ status: 'skipped' })
+  })
+
+  test('a pending receipt can be reviewed again and flagged', async () => {
+    const { t, receiptId, rows } = await pendingReceipt()
+    const review = supportedReview()
+    review.results[0].claims[0] = {
+      claim: 'Parish pays $1.25 million',
+      status: 'contradicted',
+      supportingPassage: null,
+      note: 'The record names a contract, not a payment.',
+    }
+    stubModels({
+      google: extractionReply([cleanDraft()]),
+      openai: reviewReply(review),
+    })
+    expect(
+      await t.action(internal.receipts.pipeline.retryReview, { receiptId }),
+    ).toMatchObject({ status: 'reviewed', reviewState: 'flagged' })
+    const [receipt] = (await rows()).receipts
+    expect(receipt.reviewState).toBe('flagged')
+    expect(receipt.publishedAt).toBeUndefined()
+    expect(
+      await t.query(internal.receipts.store.pendingReviews, { limit: 10 }),
+    ).toEqual([])
   })
 })

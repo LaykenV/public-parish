@@ -1,5 +1,7 @@
 import type { ReceiptDraft } from '../validators'
 import type { ReviewResult } from './reviewPrompt'
+import { draftStatements } from './statements'
+import type { StatementId } from './statements'
 
 // A short made-up record and a clean draft of it, for tests only.
 export const TEST_DOCUMENT_TEXT = [
@@ -58,27 +60,37 @@ export function cleanDraft(
   }
 }
 
-export function supportedReview(): ReviewResult {
+// A passage from TEST_DOCUMENT_TEXT for each kind of statement, so a stubbed
+// reviewer can answer for every ID with text that is really there.
+const PASSAGES: Partial<Record<StatementId, string>> = {
+  deadline: 'A public hearing on the second phase is set for January 15, 2027',
+  beat_3: 'A public hearing on the second phase is set for January 15, 2027',
+  bullet_2: 'to repave Main Street between First and Fifth Avenue',
+  beat_2: 'to repave Main Street between First and Fifth Avenue',
+  who_affected: 'to repave Main Street between First and Fifth Avenue',
+  signal_infrastructure_project:
+    'to repave Main Street between First and Fifth Avenue',
+}
+const DEFAULT_PASSAGE =
+  'approved a contract with Gulf Paving LLC in the amount of $1,250,000'
+
+// What a careful reviewer returns for a draft: one supported claim for every
+// statement, each with a passage copied from the record.
+export function supportedReview(
+  draft: ReceiptDraft = cleanDraft(),
+): ReviewResult {
   return {
-    checks: [
-      {
-        field: 'moneyImpact',
-        claimType: 'dollar_amount',
-        claim: '$1,250,000 contract',
-        status: 'supported',
-        supportingQuote: 'in the amount of $1,250,000',
-        note: null,
-      },
-      {
-        field: 'nextDeadline',
-        claimType: 'date',
-        claim: 'Hearing on January 15, 2027',
-        status: 'supported',
-        supportingQuote: 'set for January 15, 2027',
-        note: null,
-      },
-    ],
-    verdict: 'verified',
-    discrepancyNote: null,
+    results: draftStatements(draft).map((statement) => ({
+      id: statement.id,
+      claims: [
+        {
+          claim: statement.text,
+          status: 'supported' as const,
+          supportingPassage: PASSAGES[statement.id] ?? DEFAULT_PASSAGE,
+          note: null,
+        },
+      ],
+    })),
+    missedSignals: [],
   }
 }

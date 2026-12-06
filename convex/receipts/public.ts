@@ -32,7 +32,7 @@ export const publicReceipt = v.object({
   headline: v.string(),
   tldrBullets: v.array(v.string()),
   moneyImpact: storedMoneyImpact,
-  whoIsAffected: v.string(),
+  whoIsAffected: v.optional(v.string()),
   status: receiptStatus,
   nextDeadline: storedNextDeadline,
   citizenHeatScore: v.number(),
@@ -54,7 +54,9 @@ function toPublic(receipt: Doc<'receipts'>) {
     headline: receipt.headline,
     tldrBullets: receipt.tldrBullets,
     moneyImpact: receipt.moneyImpact,
-    whoIsAffected: receipt.whoIsAffected,
+    ...(receipt.whoIsAffected === undefined
+      ? {}
+      : { whoIsAffected: receipt.whoIsAffected }),
     status: receipt.status,
     nextDeadline: receipt.nextDeadline,
     citizenHeatScore: receipt.citizenHeatScore,

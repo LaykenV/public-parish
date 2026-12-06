@@ -60,6 +60,11 @@ export default defineSchema({
     fetchedAt: v.number(),
     status: sourceDocumentStatus,
     statusDetail: v.optional(v.string()),
+    // The run that holds the document while status is 'extracting'. A claim
+    // older than the timeout can be taken over, and only the holder of the
+    // current attemptId can save results.
+    attemptId: v.optional(v.string()),
+    claimedAt: v.optional(v.number()),
   })
     .index('by_sourceId_and_contentHash', ['sourceId', 'contentHash'])
     .index('by_status_and_fetchedAt', ['status', 'fetchedAt']),
@@ -85,7 +90,7 @@ export default defineSchema({
     headline: v.string(),
     tldrBullets: v.array(v.string()),
     moneyImpact: storedMoneyImpact,
-    whoIsAffected: v.string(),
+    whoIsAffected: v.optional(v.string()),
     status: receiptStatus,
     nextDeadline: storedNextDeadline,
     citizenHeatScore: v.number(),

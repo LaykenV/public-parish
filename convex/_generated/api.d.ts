@@ -34,6 +34,7 @@ import type * as receipts_public from "../receipts/public.js";
 import type * as receipts_reviewPrompt from "../receipts/reviewPrompt.js";
 import type * as receipts_smoke from "../receipts/smoke.js";
 import type * as receipts_smokeFixture from "../receipts/smokeFixture.js";
+import type * as receipts_statements from "../receipts/statements.js";
 import type * as receipts_store from "../receipts/store.js";
 import type * as receipts_validation from "../receipts/validation.js";
 import type * as sourceReports_reports from "../sourceReports/reports.js";
@@ -73,6 +74,7 @@ declare const fullApi: ApiFromModules<{
   "receipts/reviewPrompt": typeof receipts_reviewPrompt;
   "receipts/smoke": typeof receipts_smoke;
   "receipts/smokeFixture": typeof receipts_smokeFixture;
+  "receipts/statements": typeof receipts_statements;
   "receipts/store": typeof receipts_store;
   "receipts/validation": typeof receipts_validation;
   "sourceReports/reports": typeof sourceReports_reports;
