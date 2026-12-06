@@ -1,12 +1,7 @@
 import { useQuery } from 'convex/react'
 
 import { api } from '../../../convex/_generated/api'
-
-const usd = new Intl.NumberFormat('en-US', {
-  style: 'currency',
-  currency: 'USD',
-  maximumFractionDigits: 0,
-})
+import { formatAmount } from './format-amount'
 
 export function HomePage() {
   const feed = useQuery(api.receipts.public.feed, {
@@ -36,7 +31,7 @@ export function HomePage() {
               <h2 className="text-lg font-semibold">{receipt.headline}</h2>
               {receipt.moneyImpact.amountUsd !== undefined ? (
                 <p className="mt-1 font-medium text-primary">
-                  {usd.format(receipt.moneyImpact.amountUsd)}
+                  {formatAmount(receipt.moneyImpact.amountUsd)}
                 </p>
               ) : null}
               <ul className="mt-2 list-disc space-y-1 pl-5">
