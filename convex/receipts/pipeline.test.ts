@@ -689,7 +689,7 @@ describe('review retry', () => {
     const { t, receiptId, rows } = await pendingReceipt()
     const review = supportedReview()
     review.results[0].claims[0] = {
-      claim: 'Parish pays $1.25 million',
+      span: 'Parish pays $1.25 million to repave Main Street',
       status: 'contradicted',
       supportingPassage: null,
       note: 'The record names a contract, not a payment.',
@@ -707,6 +707,33 @@ describe('review retry', () => {
     expect(
       await t.query(internal.receipts.store.pendingReviews, { limit: 10 }),
     ).toEqual([])
+  })
+  test('round 3 (T2): a stored page is re-derived when a retry publishes', async () => {
+    const { t, receiptId, rows } = await pendingReceipt()
+    await t.run(async (ctx) => {
+      const receipt = (await ctx.db.get('receipts', receiptId))!
+      await ctx.db.patch('receipts', receiptId, {
+        citations: receipt.citations.map((c) => ({
+          ...c,
+          pageOrSection: 'Page 99',
+        })),
+      })
+    })
+    stubModels({
+      google: () => {
+        throw new Error('Extraction must not run again.')
+      },
+      openai: reviewReply(supportedReview()),
+    })
+    expect(
+      await t.action(internal.receipts.pipeline.retryReview, { receiptId }),
+    ).toMatchObject({ status: 'reviewed', reviewState: 'verified' })
+    const [receipt] = (await rows()).receipts
+    expect(receipt.citations.map((c) => c.pageOrSection)).toEqual([
+      'Not stated',
+      'Not stated',
+      'Not stated',
+    ])
   })
 })
 
@@ -733,9 +760,10 @@ describe('round 2: locators come from the record (R2)', () => {
     const { t, documentId, run, rows } = await setup()
     await t.run(async (ctx) => {
       await ctx.db.patch('sourceDocuments', documentId, {
+        // Round 3: a marker counts only alone on its own line.
         extractedText: TEST_DOCUMENT_TEXT.replace(
           'A public hearing',
-          '[[Page 2]]\nA public hearing',
+          '\n[[Page 2]]\nA public hearing',
         ),
       })
     })
@@ -868,15 +896,18 @@ describe('round 2: planted claims stay in memory (R4)', () => {
             user.indexOf('[', user.indexOf('BEGIN STATEMENTS')),
             user.lastIndexOf(']') + 1,
           ),
-        ) as Array<{ id: ReviewResult['results'][number]['id'] }>
+        ) as Array<{ id: ReviewResult['results'][number]['id']; text: string }>
         const review = supportedReview()
-        review.results = statements.map(
-          (s) =>
-            review.results.find((r) => r.id === s.id) ?? {
-              ...review.results[1],
-              id: s.id,
-            },
-        )
+        // It covers every word of whatever it is sent, planted text too.
+        review.results = statements.map((s) => {
+          const found =
+            review.results.find((r) => r.id === s.id) ?? review.results[1]
+          return {
+            ...found,
+            id: s.id,
+            claims: [{ ...found.claims[0], span: s.text }],
+          }
+        })
         return reviewReply(review)(call)
       },
     })
@@ -1001,5 +1032,91 @@ describe('public reads show verified receipts only', () => {
         }),
       ),
     ).toEqual(['receipt-verified'])
+  })
+})
+
+describe('round 3: end to end', () => {
+  test('(T3) a loss in accounting parentheses verifies when written as the prompt says', async () => {
+    const draft = cleanDraft({
+      tldrBullets: [
+        'The Parish Council hired Gulf Paving LLC for $1,250,000.',
+        'The project ended at -$5,000.',
+      ],
+      moneyImpact: {
+        amountUsd: -5_000,
+        summary: 'The project ended at -$5,000.',
+      },
+    })
+    stubModels({
+      google: extractionReply([draft]),
+      openai: reviewReply(supportedReview(draft)),
+    })
+    const { t, documentId, run, rows } = await setup()
+    await t.run(async (ctx) => {
+      await ctx.db.patch('sourceDocuments', documentId, {
+        extractedText: `${TEST_DOCUMENT_TEXT}\nNet loss on the project ($5,000)`,
+      })
+    })
+    expect((await run()).receipts[0].reviewState).toBe('verified')
+    const [receipt] = (await rows()).receipts
+    expect(receipt.moneyImpact.amountUsd).toBe(-5_000)
+  })
+
+  test('(T2) completeDocument ignores a locator handed to it', async () => {
+    const { t, documentId, rows } = await setup()
+    await t.run(async (ctx) => {
+      await ctx.db.patch('sourceDocuments', documentId, {
+        extractedText: `[[Page 4]]\n${TEST_DOCUMENT_TEXT}`,
+      })
+    })
+    await t.mutation(internal.receipts.store.claimDocument, {
+      documentId,
+      attemptId: 'attempt-1',
+    })
+    const base = (await rows()).document
+    const quote =
+      'approved a contract with Gulf Paving LLC in the amount of $1,250,000'
+    await t.mutation(internal.receipts.store.completeDocument, {
+      documentId,
+      attemptId: 'attempt-1',
+      status: 'extracted',
+      receipts: [
+        {
+          baseSlug: 'paving',
+          receipt: {
+            sourceId: base.sourceId,
+            documentId,
+            jurisdictionSlug: 'rapides-parish',
+            category: 'contracts_spending',
+            headline: 'Parish pays $1.25 million to repave Main Street',
+            tldrBullets: ['A bullet.'],
+            moneyImpact: { summary: 'A summary.' },
+            status: 'approved',
+            nextDeadline: {},
+            citizenHeatScore: 65,
+            heatSignals: [],
+            heatReason: 'A reason.',
+            heatModelScore: 65,
+            citations: [
+              {
+                quote,
+                pageOrSection: 'Page 99',
+                url: 'https://attacker.example/fake.pdf',
+              },
+            ],
+            videoBrief: { hook: 'A hook.', beats: [] },
+            reviewState: 'flagged',
+            extractionModel: 'google/gemini-4-neon',
+            reviewNotes: 'Test row.',
+            promptVersions: { extraction: 'x', review: 'y' },
+            searchText: 'x',
+          },
+        },
+      ],
+    })
+    const [receipt] = (await rows()).receipts
+    expect(receipt.citations).toEqual([
+      { quote, pageOrSection: 'Page 4', url: DOCUMENT_URL },
+    ])
   })
 })

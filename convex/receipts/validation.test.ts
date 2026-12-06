@@ -8,8 +8,15 @@ import {
 import { SMOKE_FIXTURES } from './smokeFixture'
 import { RECEIPT_STATUS_DEFINITIONS } from '../validators'
 import { EXTRACTION_SYSTEM_PROMPT } from './extractionPrompt'
-import { locateQuote } from './locators'
-import { REVIEW_SYSTEM_PROMPT } from './reviewPrompt'
+import {
+  containsMarker,
+  deriveCitations,
+  locateQuote,
+  markerLine,
+  neutralizeMarkers,
+} from './locators'
+import { foldForMatch } from './quotes'
+import { REVIEW_JSON_SCHEMA, REVIEW_SYSTEM_PROMPT } from './reviewPrompt'
 import { draftStatements } from './statements'
 import {
   amountMatchesText,
@@ -20,8 +27,10 @@ import {
   dollarFiguresInCents,
   isCalendarDate,
   isValidSlug,
+  largestStatedUsd,
   normalizeDraft,
   slugify,
+  spanCoverage,
   unmatchedDollarFigures,
 } from './validation'
 
@@ -343,7 +352,7 @@ describe('review checks', () => {
   test('one bad sub-claim under an ID fails that ID', () => {
     const review = supportedReview()
     review.results[0].claims.push({
-      claim: 'The parish pays',
+      span: 'Parish pays',
       status: 'unsupported',
       supportingPassage: null,
       note: 'The record does not say who pays.',
@@ -351,32 +360,26 @@ describe('review checks', () => {
     expect(
       checkReview(review, statements, TEST_DOCUMENT_TEXT).problems,
     ).toEqual([
-      'Unsupported (headline): The parish pays. The record does not say who pays.',
+      'Unsupported (headline): Parish pays. The record does not say who pays.',
     ])
   })
 
-  test('a wrong heat signal is dropped, not blocking, and a missed one is added', () => {
+  test('a wrong heat signal is dropped, not blocking', () => {
     const review = supportedReview()
     const signal = review.results.find(
       (r) => r.id === 'signal_infrastructure_project',
     )!
     signal.claims[0] = {
-      claim: 'Repaving is infrastructure',
+      span: 'infrastructure_project: drainage, roads, bridges, or coastal work',
       status: 'unsupported',
       supportingPassage: null,
       note: 'Not drainage or coastal work.',
     }
-    review.missedSignals = [
-      { signal: 'pay_raise', supportingPassage: 'not in the record at all' },
-      { signal: 'budget', supportingPassage: 'The Parish Council approved' },
-    ]
     expect(checkReview(review, statements, TEST_DOCUMENT_TEXT)).toMatchObject({
       problems: [],
-      signals: ['contract_over_100k', 'budget'],
+      signals: ['contract_over_100k'],
       signalNotes: [
-        'Dropped heat signal infrastructure_project: Unsupported (signal_infrastructure_project): Repaving is infrastructure. Not drainage or coastal work.',
-        'Ignored missed signal pay_raise: its passage is not in the document.',
-        'Added heat signal budget the draft missed.',
+        'Dropped heat signal infrastructure_project: Unsupported (signal_infrastructure_project): infrastructure_project: drainage, roads, bridges, or coastal work. Not drainage or coastal work.',
       ],
     })
   })
@@ -439,7 +442,7 @@ describe('review state', () => {
     expect(decision.heat).toMatchObject({
       score: 49,
       modelScore: 65,
-      signals: ['routine'],
+      signals: [],
     })
     expect(decision.reviewNotes).toContain(
       'Heat score 65 was clamped to 49 to fit the routine band.',
@@ -602,7 +605,7 @@ describe('round 2: every word of every statement (R1)', () => {
     const headline = review.results.find((r) => r.id === 'headline')!
     headline.claims = [
       {
-        claim: 'The parish pays $1.25 million to repave Main Street',
+        span: 'Parish pays $1.25 million to repave Main Street',
         status: 'supported',
         supportingPassage: PAVING,
         note: null,
@@ -613,6 +616,7 @@ describe('round 2: every word of every statement (R1)', () => {
     expect(
       checkReview(review, draftStatements(draft), TEST_DOCUMENT_TEXT).problems,
     ).toEqual([
+      'The reviewer\'s spans for headline leave out "Every homeowner gets a free driveway".',
       'Unsupported (headline): the statement as written. The record says nothing about free driveways.',
     ])
   })
@@ -620,13 +624,14 @@ describe('round 2: every word of every statement (R1)', () => {
   test('an empty claim with "." as evidence fails', () => {
     const review = supportedReview()
     review.results.find((r) => r.id === 'headline')!.claims = [
-      { claim: '', status: 'supported', supportingPassage: '.', note: null },
+      { span: '', status: 'supported', supportingPassage: '.', note: null },
     ]
     expect(
       checkReview(review, draftStatements(cleanDraft()), TEST_DOCUMENT_TEXT)
         .problems,
     ).toEqual([
-      'The reviewer gave a claim with no words for headline.',
+      'The reviewer\'s span "" for headline is not in the statement.',
+      'The reviewer\'s spans for headline leave out "Parish pays $1.25 million to repave Main Street".',
       'The reviewer\'s passage for "" (headline) is too short to support anything.',
     ])
   })
@@ -776,14 +781,18 @@ describe('round 2: heat and status scope (R6)', () => {
       documentText: SMALL_RECORD,
     })
     expect(decision.reviewState).toBe('verified')
-    expect(decision.heat.signals).toEqual(['routine'])
+    expect(decision.heat.signals).toEqual([])
     expect(decision.reviewNotes).toContain(
       'Dropped heat signal contract_over_100k: the receipt states no amount of $100,000 or more.',
     )
   })
 
-  test('a missed tax_break_over_1m also needs the amount in this receipt', () => {
-    const draft = smallDraft()
+  test('a listed tax_break_over_1m also needs the amount in this receipt', () => {
+    // The record has a $4,000,000 tax break, but for another item.
+    const draft = {
+      ...smallDraft(),
+      heatSignals: ['tax_break_over_1m' as const],
+    }
     const review = supportedReview(draft)
     for (const result of review.results) {
       for (const claim of result.claims) {
@@ -791,13 +800,6 @@ describe('round 2: heat and status scope (R6)', () => {
           'approved a contract with Gulf Paving LLC in the amount of $50,000'
       }
     }
-    // A real passage, but about another item in the same record.
-    review.missedSignals = [
-      {
-        signal: 'tax_break_over_1m',
-        supportingPassage: 'granted Acme an ITEP tax break worth $4,000,000',
-      },
-    ]
     const decision = decideReviewState({
       draft,
       draftProblems: [],
@@ -820,10 +822,484 @@ describe('round 2: heat and status scope (R6)', () => {
     for (const prompt of [EXTRACTION_SYSTEM_PROMPT, REVIEW_SYSTEM_PROMPT]) {
       expect(prompt).toContain('not about the record as a whole')
     }
-    expect(REVIEW_SYSTEM_PROMPT).toContain('about the same decision or finding')
+    expect(REVIEW_SYSTEM_PROMPT).toContain(
+      'about that same decision or finding',
+    )
     // The Lafayette agenda failed on this exact mix-up.
     expect(EXTRACTION_SYSTEM_PROMPT).toContain(
       '5:30 p.m. is when the meeting starts',
     )
+  })
+})
+
+// Review round 3. Each case is one the third review used to pass the gate,
+// or a near neighbor of one.
+describe('round 3: spans cover every word (T1)', () => {
+  const PAVING =
+    'approved a contract with Gulf Paving LLC in the amount of $1,250,000'
+  const TWO_PART =
+    'Parish pays $1.25 million to repave Main Street. Every homeowner gets a free driveway.'
+
+  function reviewWithHeadline(
+    headline: string,
+    claims: Array<{ span: string; passage?: string }>,
+  ) {
+    const draft = cleanDraft({ headline })
+    const review = supportedReview(draft)
+    const result = review.results.find((r) => r.id === 'headline')!
+    result.claims = claims.map(({ span, passage }) => ({
+      span,
+      status: 'supported' as const,
+      supportingPassage: passage ?? PAVING,
+      note: null,
+    }))
+    result.verdict = 'supported'
+    result.verdictNote = null
+    return checkReview(review, draftStatements(draft), TEST_DOCUMENT_TEXT)
+      .problems
+  }
+
+  test("Sol's case: a supported verdict over a skipped sentence is flagged", () => {
+    expect(
+      reviewWithHeadline(TWO_PART, [
+        { span: 'Parish pays $1.25 million to repave Main Street' },
+      ]),
+    ).toEqual([
+      'The reviewer\'s spans for headline leave out "Every homeowner gets a free driveway".',
+    ])
+  })
+
+  test('and it does not verify', () => {
+    const draft = cleanDraft({ headline: TWO_PART })
+    const review = supportedReview(draft)
+    review.results.find((r) => r.id === 'headline')!.claims = [
+      {
+        span: 'Parish pays $1.25 million to repave Main Street',
+        status: 'supported',
+        supportingPassage: PAVING,
+        note: null,
+      },
+    ]
+    expect(
+      decideReviewState({
+        draft,
+        draftProblems: [],
+        statements: draftStatements(draft),
+        review: { kind: 'finished', result: review },
+        documentText: TEST_DOCUMENT_TEXT,
+      }).reviewState,
+    ).toBe('flagged')
+  })
+
+  test('a span that is not in the statement is flagged', () => {
+    expect(
+      reviewWithHeadline('Parish pays $1.25 million to repave Main Street', [
+        { span: 'Parish pays $1.25 million to repave Main Street' },
+        { span: 'The council approved a paving contract' },
+      ]),
+    ).toEqual([
+      'The reviewer\'s span "The council approved a paving contract" for headline is not in the statement.',
+    ])
+  })
+
+  test('a span cut inside a word does not count', () => {
+    expect(
+      reviewWithHeadline('Parish pays $1.25 million to repave Main Street', [
+        { span: 'Parish pays $1.25 million to re' },
+        { span: 'pave Main Street' },
+      ]),
+    ).toEqual([
+      'The reviewer\'s span "Parish pays $1.25 million to re" for headline is not in the statement.',
+      'The reviewer\'s span "pave Main Street" for headline is not in the statement.',
+      'The reviewer\'s spans for headline leave out "Parish pays $1.25 million to repave Main Street".',
+    ])
+  })
+
+  test('overlapping spans are allowed, and each is checked on its own', () => {
+    expect(
+      reviewWithHeadline('Parish pays $1.25 million to repave Main Street', [
+        { span: 'Parish pays $1.25 million' },
+        { span: '$1.25 million to repave Main Street' },
+      ]),
+    ).toEqual([])
+    // One overlapping span with a bad passage still fails.
+    expect(
+      reviewWithHeadline('Parish pays $1.25 million to repave Main Street', [
+        { span: 'Parish pays $1.25 million' },
+        {
+          span: '$1.25 million to repave Main Street',
+          passage: 'in the amount of $9,400,000',
+        },
+      ]),
+    ).toEqual([
+      'The reviewer\'s passage for "$1.25 million to repave Main Street" (headline) is not in the document.',
+    ])
+  })
+
+  test('a statement fully covered by supported spans passes, in any order', () => {
+    expect(
+      reviewWithHeadline(
+        TWO_PART.replace(' Every homeowner gets a free driveway.', ''),
+        [
+          {
+            span: 'to repave Main Street',
+            passage: 'to repave Main Street between First and Fifth Avenue',
+          },
+          { span: 'Parish pays $1.25 million' },
+        ],
+      ),
+    ).toEqual([])
+  })
+
+  test('only whitespace and plain punctuation may be left out', () => {
+    expect(
+      spanCoverage('Gulf Paving, LLC: "hired".', [
+        'Gulf Paving',
+        'LLC',
+        'hired',
+      ]),
+    ).toEqual({ missing: [], uncovered: [] })
+    // Joining words, signs, and symbols must be inside a span.
+    expect(
+      spanCoverage('Paving and drainage', ['Paving', 'drainage']).uncovered,
+    ).toEqual(['and'])
+    expect(
+      spanCoverage('A loss of -$5,000', ['A loss of', '$5,000']).uncovered,
+    ).toEqual(['-'])
+    expect(spanCoverage('Rates rise 5%', ['Rates rise 5']).uncovered).toEqual([
+      '%',
+    ])
+    expect(spanCoverage('Fees ($5,000)', ['Fees', '$5,000']).uncovered).toEqual(
+      ['(', ')'],
+    )
+    expect(
+      spanCoverage('Amount: $1,250,000.', ['$1,250,000']).uncovered,
+    ).toEqual(['Amount'])
+  })
+
+  test('a repeated span covers each place it appears only once', () => {
+    expect(
+      spanCoverage('$5 now and $5 later', ['$5', '$5', 'now and', 'later']),
+    ).toEqual({ missing: [], uncovered: [] })
+    expect(
+      spanCoverage('$5 now and $5 later', ['$5', 'now and', 'later']).uncovered,
+    ).toEqual(['$5'])
+  })
+
+  test('the review schema asks for spans, not claims or missed signals', () => {
+    const schema = JSON.stringify(REVIEW_JSON_SCHEMA)
+    expect(schema).toContain('"span"')
+    expect(schema).not.toContain('"claim"')
+    expect(schema).not.toContain('missedSignals')
+    expect(REVIEW_SYSTEM_PROMPT).toContain('any word outside every span fails')
+  })
+})
+
+describe('round 3: locators (T2)', () => {
+  test('only a marker alone on its own line counts', () => {
+    const text = [
+      '[[Page 4]]',
+      'The council approved [[Page 99]] the paving contract.',
+      'See [[Section 9]] below. Drainage is next.',
+      '  [[Page 5]]  ',
+      'Page five text.',
+    ].join('\n')
+    expect(locateQuote('the paving contract', text)).toBe('Page 4')
+    expect(locateQuote('Drainage is next', text)).toBe('Page 4')
+    expect(locateQuote('Page five text', text)).toBe('Page 5')
+  })
+
+  test('markers are read before folding, so a marker cannot join two lines', () => {
+    const text = '[[Page 1]]\nOne.\n[[Page\n2]]\nTwo.'
+    expect(locateQuote('Two', text)).toBe('Page 1')
+  })
+
+  test.each([
+    '[[Page 99]]',
+    '\n[[Page 99]]\n',
+    '[[[Page 99]]]',
+    '[[Section 1.2]] and [[Page 3]]',
+    '  [[Page 7]]  ',
+    '[[ Page 99 ]]',
+  ])('neutralized source text %j can never become a locator', (raw) => {
+    const neutral = neutralizeMarkers(raw)
+    expect(containsMarker(neutral)).toBe(false)
+    expect(containsMarker(foldForMatch(neutral))).toBe(false)
+    const text = `${markerLine('Page', '2')}\nBefore.\n${neutral}\nThe quoted line.`
+    expect(locateQuote('The quoted line', text)).toBe('Page 2')
+  })
+
+  test('neutralizing changes only the brackets', () => {
+    expect(neutralizeMarkers('Item [3] of [[Page 4]] costs $5.')).toBe(
+      'Item [3] of [ [Page 4] ] costs $5.',
+    )
+  })
+
+  test('stored citations are rebuilt from the record', () => {
+    expect(
+      deriveCitations([{ quote: 'Page five text' }], {
+        extractedText: '[[Page 5]]\nPage five text.',
+        url: 'https://example.gov/doc.pdf',
+      }),
+    ).toEqual([
+      {
+        quote: 'Page five text',
+        pageOrSection: 'Page 5',
+        url: 'https://example.gov/doc.pdf',
+      },
+    ])
+  })
+})
+
+describe('round 3: money parsing (T3)', () => {
+  test.each([
+    ['$1.25-million', 125_000_000],
+    ['$1.25-billion', 125_000_000_000],
+    ['$3-million', 300_000_000],
+    ['$3 mil', 300_000_000],
+    ['-$1.25-million', -125_000_000],
+    ['($1.25 million)', -125_000_000],
+    ['-$1.25 million', -125_000_000],
+    ['5 million dollars', 500_000_000],
+  ])('reads %s', (text, cents) => {
+    expect([...dollarFiguresInCents(text)]).toEqual([cents])
+  })
+
+  // The record states $12, $1, and $1,250, so a figure cut short at the bad
+  // comma would match. It must be unreadable instead.
+  const RECORD = `${TEST_DOCUMENT_TEXT}\nFees: $12, $1, and $1,250.`
+  test.each([
+    '$12,50',
+    '$1,25',
+    '$1,2500',
+    '$12.5.0',
+    '$5mil2',
+    '1,25 dollars',
+  ])('%s is unreadable money', (figure) => {
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({ tldrBullets: [`The parish pays ${figure}.`] }),
+        RECORD,
+      ),
+    ).toEqual([expect.stringContaining('has money the checker cannot read')])
+  })
+
+  test('punctuation after a figure is fine', () => {
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['It costs $12, then $1,250. That is all.'],
+        }),
+        RECORD,
+      ),
+    ).toEqual([])
+  })
+
+  test('a count above the total row is not dollars', () => {
+    const text = 'Residents served 48,000\nTotal grant funding $3,982,500'
+    expect(amountMatchesText(48_000, text)).toBe(false)
+    expect(amountMatchesText(3_982_500, text)).toBe(true)
+  })
+
+  test('the LLA cash table adds up, so its unprefixed rows count', () => {
+    for (const amount of [2_859_000, 343_996, 4_039_203, 7_242_199]) {
+      expect(amountMatchesText(amount, LLA_TEXT)).toBe(true)
+    }
+  })
+
+  test('a block that does not add up counts only its $ figures', () => {
+    const text = [
+      'Revenue $ 1,000,000',
+      'Other income 200,000',
+      'Total $ 1,300,000',
+    ].join('\n')
+    expect(amountMatchesText(1_000_000, text)).toBe(true)
+    expect(amountMatchesText(1_300_000, text)).toBe(true)
+    expect(amountMatchesText(200_000, text)).toBe(false)
+  })
+
+  test('a count between dollar rows counts only if the column adds up', () => {
+    const adds = [
+      'Grant award $ 3,982,500',
+      'Residents served 48,000',
+      'Total $ 4,030,500',
+    ].join('\n')
+    expect(amountMatchesText(48_000, adds)).toBe(true)
+    const doesNot = adds.replace('4,030,500', '3,982,500')
+    expect(amountMatchesText(48_000, doesNot)).toBe(false)
+  })
+
+  test('a total without a $ in its column does not qualify', () => {
+    const text = [
+      'Revenue $ 1,000,000',
+      'Other 200,000',
+      'Total 1,200,000',
+    ].join('\n')
+    expect(amountMatchesText(200_000, text)).toBe(false)
+  })
+
+  test('a loss in accounting parentheses: the prompt form passes end to end', () => {
+    const record = `${TEST_DOCUMENT_TEXT}\nNet loss on the project ($5,000)`
+    expect(EXTRACTION_SYSTEM_PROMPT).toContain('write "-$5,000"')
+    expect(EXTRACTION_SYSTEM_PROMPT).not.toContain('a loss of $5,000')
+    const draft = cleanDraft({
+      tldrBullets: ['The project ended at -$5,000.'],
+      moneyImpact: {
+        amountUsd: -5_000,
+        summary: 'The project ended at -$5,000.',
+      },
+    })
+    expect(checkDraft(draft, record)).toEqual([])
+    expect(
+      draftStatements(draft).find((s) => s.id === 'money_amount')?.text,
+    ).toBe('Amount: -$5,000.')
+  })
+
+  test('a negative amount written without its sign is flagged', () => {
+    const record = `${TEST_DOCUMENT_TEXT}\nNet loss on the project ($5,000)`
+    expect(
+      checkDraft(
+        cleanDraft({
+          tldrBullets: ['The project booked a loss of $5,000.'],
+          moneyImpact: { amountUsd: 5_000, summary: 'A loss of $5,000.' },
+        }),
+        record,
+      ),
+    ).toEqual([
+      'moneyImpact.amountUsd 5000 does not match any dollar figure in the document.',
+      'Dollar figure "$5,000" in the bullet 1 does not match any dollar figure in the record.',
+      'Dollar figure "$5,000" in the money summary does not match any dollar figure in the record.',
+    ])
+  })
+})
+
+describe('round 3: heat signals (T4)', () => {
+  function taxBreakDraft(headline: string) {
+    return cleanDraft({
+      headline,
+      heatSignals: ['tax_break_over_1m'],
+      citizenHeatScore: 85,
+      moneyImpact: { amountUsd: null, summary: 'A tax break.' },
+      tldrBullets: ['A tax break.'],
+      videoBrief: {
+        hook: 'A tax break.',
+        beats: [{ text: 'A tax break.', citationIndex: 0 }],
+        angle: null,
+      },
+    })
+  }
+
+  function decide(draft: ReturnType<typeof cleanDraft>, record: string) {
+    const review = supportedReview(draft)
+    for (const result of review.results) {
+      for (const claim of result.claims) {
+        claim.supportingPassage = 'granted Acme a tax break worth'
+      }
+    }
+    return decideReviewState({
+      draft,
+      draftProblems: [],
+      statements: draftStatements(draft),
+      review: { kind: 'finished', result: review },
+      documentText: record,
+    })
+  }
+
+  test('a rounded $1.00 million does not keep tax_break_over_1m for $999,999', () => {
+    const record = 'The board granted Acme a tax break worth $999,999.'
+    const decision = decide(
+      taxBreakDraft('Acme gets a $1.00 million tax break'),
+      record,
+    )
+    expect(decision.heat.signals).toEqual([])
+    expect(decision.reviewNotes).toContain(
+      'Dropped heat signal tax_break_over_1m: the receipt states no amount of $1,000,000 or more.',
+    )
+  })
+
+  test('the exact record figure decides, both ways', () => {
+    expect(
+      largestStatedUsd(
+        taxBreakDraft('Acme gets a $1.0 million tax break'),
+        'The board granted Acme a tax break worth $1,049,999.',
+      ),
+    ).toBe(1_049_999)
+    expect(
+      largestStatedUsd(
+        taxBreakDraft('Acme gets a $100K contract'),
+        'A contract worth $99,500 was signed.',
+      ),
+    ).toBe(99_500)
+    // A rounding that matches two record figures counts as the smaller.
+    expect(
+      largestStatedUsd(
+        taxBreakDraft('Acme gets a $1.00 million tax break'),
+        'Two breaks: $999,999 and $1,004,000.',
+      ),
+    ).toBe(999_999)
+  })
+
+  test('a reviewer cannot add a signal the draft did not list', () => {
+    const review = supportedReview() as ReturnType<typeof supportedReview> & {
+      missedSignals?: unknown
+    }
+    review.missedSignals = [
+      {
+        signal: 'utility_rate_hike',
+        supportingPassage:
+          'approved a contract with Gulf Paving LLC in the amount of $1,250,000',
+      },
+    ]
+    const decision = decideReviewState({
+      draft: cleanDraft(),
+      draftProblems: [],
+      statements: draftStatements(cleanDraft()),
+      review: { kind: 'finished', result: review },
+      documentText: TEST_DOCUMENT_TEXT,
+    })
+    expect(decision.heat.signals).toEqual([
+      'contract_over_100k',
+      'infrastructure_project',
+    ])
+    expect(decision.heat.score).toBe(65)
+  })
+
+  test('a signal statement must be covered like any other', () => {
+    const review = supportedReview()
+    review.results.find(
+      (r) => r.id === 'signal_infrastructure_project',
+    )!.claims[0].span = 'infrastructure_project'
+    expect(
+      checkReview(review, draftStatements(cleanDraft()), TEST_DOCUMENT_TEXT)
+        .signals,
+    ).toEqual(['contract_over_100k'])
+  })
+
+  test('rejecting every signal stores none, and routine only when listed and confirmed', () => {
+    const review = supportedReview()
+    for (const result of review.results) {
+      if (result.id.startsWith('signal_')) result.verdict = 'unsupported'
+    }
+    const decision = decideReviewState({
+      draft: cleanDraft(),
+      draftProblems: [],
+      statements: draftStatements(cleanDraft()),
+      review: { kind: 'finished', result: review },
+      documentText: TEST_DOCUMENT_TEXT,
+    })
+    expect(decision.heat).toMatchObject({ score: 49, signals: [] })
+
+    const routine = cleanDraft({
+      heatSignals: ['routine'],
+      citizenHeatScore: 20,
+    })
+    const confirmed = decideReviewState({
+      draft: routine,
+      draftProblems: [],
+      statements: draftStatements(routine),
+      review: { kind: 'finished', result: supportedReview(routine) },
+      documentText: TEST_DOCUMENT_TEXT,
+    })
+    expect(confirmed.heat).toMatchObject({ score: 20, signals: ['routine'] })
   })
 })

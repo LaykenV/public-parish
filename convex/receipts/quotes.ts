@@ -72,24 +72,34 @@ function endsOnBoundary(haystack: string, end: number): boolean {
   return true
 }
 
-// Where the quote first appears in the folded document text, starting and
-// ending on a word or number boundary, or -1.
-export function verbatimIndex(quote: string, documentText: string): number {
-  const needle = foldForMatch(quote)
-  if (needle.length === 0) return -1
-  const haystack = foldForMatch(documentText)
+// Every place the folded needle appears in the folded haystack, starting
+// and ending on a word or number boundary.
+export function boundaryMatches(
+  foldedHaystack: string,
+  foldedNeedle: string,
+): number[] {
+  const found: number[] = []
+  if (foldedNeedle.length === 0) return found
   let from = 0
   for (;;) {
-    const at = haystack.indexOf(needle, from)
-    if (at === -1) return -1
+    const at = foldedHaystack.indexOf(foldedNeedle, from)
+    if (at === -1) return found
     if (
-      startsOnBoundary(haystack, at) &&
-      endsOnBoundary(haystack, at + needle.length)
+      startsOnBoundary(foldedHaystack, at) &&
+      endsOnBoundary(foldedHaystack, at + foldedNeedle.length)
     ) {
-      return at
+      found.push(at)
     }
     from = at + 1
   }
+}
+
+// Where the quote first appears in the folded document text, starting and
+// ending on a word or number boundary, or -1.
+export function verbatimIndex(quote: string, documentText: string): number {
+  return (
+    boundaryMatches(foldForMatch(documentText), foldForMatch(quote))[0] ?? -1
+  )
 }
 
 export function appearsVerbatim(quote: string, documentText: string): boolean {

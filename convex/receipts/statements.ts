@@ -51,10 +51,14 @@ export function signalOfStatement(id: StatementId): HeatSignal | null {
     : null
 }
 
+// "$1,250,000", "$12.50", and "-$5,000" for a negative amount.
 export function formatUsd(amount: number): string {
-  const [whole, fraction] = amount.toFixed(2).split('.')
+  const [whole, fraction] = Math.abs(amount).toFixed(2).split('.')
   const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
-  return fraction === '00' ? `$${grouped}` : `$${grouped}.${fraction}`
+  const sign = amount < 0 ? '-' : ''
+  return fraction === '00'
+    ? `${sign}$${grouped}`
+    : `${sign}$${grouped}.${fraction}`
 }
 
 export function draftStatements(draft: ReceiptDraft): Statement[] {

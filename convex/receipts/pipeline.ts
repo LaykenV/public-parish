@@ -24,7 +24,7 @@ import {
   reviewResult,
 } from './reviewPrompt'
 import type { ReviewResult } from './reviewPrompt'
-import { locateQuote } from './locators'
+import { deriveCitations } from './locators'
 import { draftStatements } from './statements'
 import type { documentForPipeline } from './store'
 import {
@@ -336,11 +336,10 @@ export function receiptFields(
     heatModelScore: decision.heat.modelScore,
     // Code finds the page or section from markers in the record. The model
     // never supplies it.
-    citations: draft.citations.map((citation) => ({
-      quote: citation.quote,
-      pageOrSection: locateQuote(citation.quote, document.text),
+    citations: deriveCitations(draft.citations, {
+      extractedText: document.text,
       url: document.url,
-    })),
+    }),
     videoBrief: {
       hook: draft.videoBrief.hook,
       beats: draft.videoBrief.beats,

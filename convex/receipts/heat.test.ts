@@ -39,7 +39,9 @@ describe('heat bands', () => {
 
   test('routine items cannot run hot', () => {
     expect(enforceHeatBand(70, ['routine']).score).toBe(49)
-    expect(enforceHeatBand(70, []).signals).toEqual(['routine'])
+    // No signal scores in the routine band, but routine is not stored as
+    // a signal unless the draft listed it.
+    expect(enforceHeatBand(70, [])).toMatchObject({ score: 49, signals: [] })
   })
 
   test('fractions round, and a bad number falls to the band floor', () => {

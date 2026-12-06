@@ -13,7 +13,7 @@ export type HeatDecision = {
 }
 
 // The strongest signal is the one with the highest band. A receipt with no
-// signals is routine.
+// signals is scored in the routine band.
 export function strongestSignal(signals: readonly HeatSignal[]): HeatSignal {
   let strongest: HeatSignal = 'routine'
   for (const signal of signals) {
@@ -40,7 +40,10 @@ export function enforceHeatBand(
   return {
     score,
     modelScore,
-    signals: unique.length > 0 ? unique : ['routine'],
+    // With no signal left the score falls in the routine band, but routine
+    // is a scoring rule here, not a signal. It is stored only when the
+    // draft listed it and the reviewer confirmed it.
+    signals: unique,
     strongest,
     band,
     clamped: score !== modelScore,

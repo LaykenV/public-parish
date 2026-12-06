@@ -10,6 +10,7 @@ import {
   reviewState,
   sourceCategory,
 } from '../validators'
+import { deriveCitations } from './locators'
 import { isValidSlug } from './validation'
 
 export const documentForPipeline = v.object({
@@ -137,6 +138,8 @@ export const completeDocument = internalMutation({
       const slug = await uniqueSlug(ctx, baseSlug)
       const receiptId = await ctx.db.insert('receipts', {
         ...receipt,
+        // Never trust a locator handed in. Read it again from the record.
+        citations: deriveCitations(receipt.citations, document),
         slug,
         trackerIds: [],
         filmedStatus: 'unfilmed',
@@ -229,9 +232,13 @@ export const applyRetriedReview = internalMutation({
     ) {
       return false
     }
+    const document = await ctx.db.get('sourceDocuments', receipt.documentId)
+    if (!document) return false
     await ctx.db.patch('receipts', receipt._id, {
       reviewState: args.reviewState,
       reviewNotes: args.reviewNotes,
+      // A stored locator is never trusted, even one this table saved.
+      citations: deriveCitations(receipt.citations, document),
       ...(args.reviewModel === undefined
         ? {}
         : { reviewModel: args.reviewModel }),

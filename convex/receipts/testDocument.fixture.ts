@@ -71,9 +71,9 @@ const PASSAGES: Partial<Record<StatementId, string>> = {
 const DEFAULT_PASSAGE =
   'approved a contract with Gulf Paving LLC in the amount of $1,250,000'
 
-// What a careful reviewer returns for a draft: one supported claim and a
-// supported verdict for every statement, each with a passage copied from
-// the record. A beat's passage is its own cited quote.
+// What a careful reviewer returns for a draft: for every statement, one
+// supported span that covers all of it, with a passage copied from the
+// record, and a supported verdict. A beat's passage is its own cited quote.
 export function supportedReview(
   draft: ReceiptDraft = cleanDraft(),
 ): ReviewResult {
@@ -82,7 +82,7 @@ export function supportedReview(
       id: statement.id,
       claims: [
         {
-          claim: statement.text,
+          span: statement.text,
           status: 'supported' as const,
           supportingPassage:
             statement.citedPassage ?? PASSAGES[statement.id] ?? DEFAULT_PASSAGE,
@@ -92,6 +92,5 @@ export function supportedReview(
       verdict: 'supported' as const,
       verdictNote: null,
     })),
-    missedSignals: [],
   }
 }
