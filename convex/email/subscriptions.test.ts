@@ -591,3 +591,47 @@ describe('round 3: mail after the sweep (T5)', () => {
     expect(await status()).toBe('unavailable')
   })
 })
+
+describe('round 4: the sweep budget counts bytes (U8)', () => {
+  const HOUR = 60 * 60 * 1000
+  // 250,000 CJK characters: 250,000 in JavaScript string length, but
+  // 750,000 bytes in UTF-8, which is what Convex counts.
+  const WIDE = '中'.repeat(250_000)
+
+  test("Sol's case: 17 multibyte payloads clear without passing the read limit", async () => {
+    const t = convexTest({ schema, modules, transactionLimits: true })
+    agentmailTest.register(t)
+    rateLimiterTest.register(t)
+    let next = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        next += 1
+        return Response.json({ message_id: `wide-${next}`, thread_id: 't' })
+      }),
+    )
+    const ids: OutboundId[] = []
+    for (let index = 0; index < 17; index += 1) {
+      ids.push(
+        await t.mutation(components.agentmail.lib.enqueueSend, {
+          config: WEBHOOK_CONFIG,
+          inboxId: 'updates@example.com',
+          kind: 'send',
+          payload: { to: ADDRESS, subject: 'Code', text: WIDE },
+        }),
+      )
+    }
+    await sendAll(t)
+    vi.advanceTimersByTime(3 * HOUR)
+    const first = await t.mutation(
+      internal.email.retention.removeFinalizedAgentMailPayloads,
+      {},
+    )
+    expect(first.continued).toBe(true)
+    expect(first.deleted).toBeLessThan(17)
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+    for (const outboundId of ids) {
+      expect(await payloadOf(t, outboundId)).toBeNull()
+    }
+  })
+})
