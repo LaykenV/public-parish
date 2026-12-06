@@ -43,13 +43,9 @@ type Env = {
   readonly DIRECT_OPENAI_FALLBACK_ENABLED: string | undefined;
   readonly EMAIL_ADDRESS_HMAC_KEY: string | undefined;
   readonly EMAIL_ENCRYPTION_KEY: string | undefined;
-  readonly FIRECRAWL_API_KEY: string;
-  readonly FIRECRAWL_WEBHOOK_SECRET: string | undefined;
-  readonly MODEL_FAST_ID: string | undefined;
-  readonly MODEL_STRONG_ID: string | undefined;
+  readonly MODEL_PRIMARY_ID: string | undefined;
+  readonly MODEL_REVIEW_ID: string | undefined;
   readonly OPENAI_API_KEY: string | undefined;
-  readonly SOURCE_MONITORING_ENABLED: string | undefined;
-  readonly STORY_ARTIFACT_TRANSFER_KEY: string | undefined;
 };
 
 /**

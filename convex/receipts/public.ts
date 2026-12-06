@@ -1,0 +1,248 @@
+import {
+  paginationOptsValidator,
+  paginationResultValidator,
+} from 'convex/server'
+import { v } from 'convex/values'
+
+import type { Doc } from '../_generated/dataModel'
+import { query } from '../_generated/server'
+import { requireOwner } from '../auth/authorization'
+import {
+  filmedStatus,
+  heatSignal,
+  jurisdictionSlug,
+  receiptCategory,
+  receiptStatus,
+  storedCitation,
+  storedMoneyImpact,
+  storedNextDeadline,
+  storedVideoBrief,
+} from '../validators'
+
+// Every query here reads through an index that starts with
+// reviewState = 'verified'. Pending and flagged receipts are never public.
+
+const DEFAULT_FEED_MIN_HEAT = 50
+
+export const publicReceipt = v.object({
+  _id: v.id('receipts'),
+  slug: v.string(),
+  jurisdictionSlug,
+  category: receiptCategory,
+  headline: v.string(),
+  tldrBullets: v.array(v.string()),
+  moneyImpact: storedMoneyImpact,
+  whoIsAffected: v.optional(v.string()),
+  status: receiptStatus,
+  nextDeadline: storedNextDeadline,
+  citizenHeatScore: v.number(),
+  heatSignals: v.array(heatSignal),
+  citations: v.array(storedCitation),
+  trackerIds: v.array(v.id('trackers')),
+  publishedAt: v.number(),
+})
+
+function toPublic(receipt: Doc<'receipts'>) {
+  if (receipt.reviewState !== 'verified' || receipt.publishedAt === undefined) {
+    return null
+  }
+  return {
+    _id: receipt._id,
+    slug: receipt.slug,
+    jurisdictionSlug: receipt.jurisdictionSlug,
+    category: receipt.category,
+    headline: receipt.headline,
+    tldrBullets: receipt.tldrBullets,
+    moneyImpact: receipt.moneyImpact,
+    ...(receipt.whoIsAffected === undefined
+      ? {}
+      : { whoIsAffected: receipt.whoIsAffected }),
+    status: receipt.status,
+    nextDeadline: receipt.nextDeadline,
+    citizenHeatScore: receipt.citizenHeatScore,
+    heatSignals: receipt.heatSignals,
+    citations: receipt.citations,
+    trackerIds: receipt.trackerIds,
+    publishedAt: receipt.publishedAt,
+  }
+}
+
+// Home feed: hottest first, newest first on ties. minHeat 1 shows routine
+// filings too.
+export const feed = query({
+  args: {
+    jurisdictionSlug: v.optional(jurisdictionSlug),
+    minHeat: v.optional(v.number()),
+    paginationOpts: paginationOptsValidator,
+  },
+  returns: paginationResultValidator(publicReceipt),
+  handler: async (ctx, args) => {
+    const minHeat = Math.min(
+      Math.max(args.minHeat ?? DEFAULT_FEED_MIN_HEAT, 1),
+      100,
+    )
+    const jurisdiction = args.jurisdictionSlug
+    const page =
+      jurisdiction === undefined
+        ? await ctx.db
+            .query('receipts')
+            .withIndex('by_reviewState_and_citizenHeatScore', (q) =>
+              q.eq('reviewState', 'verified').gte('citizenHeatScore', minHeat),
+            )
+            .order('desc')
+            .paginate(args.paginationOpts)
+        : await ctx.db
+            .query('receipts')
+            .withIndex(
+              'by_reviewState_and_jurisdictionSlug_and_citizenHeatScore',
+              (q) =>
+                q
+                  .eq('reviewState', 'verified')
+                  .eq('jurisdictionSlug', jurisdiction)
+                  .gte('citizenHeatScore', minHeat),
+            )
+            .order('desc')
+            .paginate(args.paginationOpts)
+    return {
+      ...page,
+      page: page.page.flatMap((receipt) => {
+        const view = toPublic(receipt)
+        return view === null ? [] : [view]
+      }),
+    }
+  },
+})
+
+export const bySlug = query({
+  args: { slug: v.string() },
+  returns: v.union(publicReceipt, v.null()),
+  handler: async (ctx, args) => {
+    const receipt = await ctx.db
+      .query('receipts')
+      .withIndex('by_slug', (q) => q.eq('slug', args.slug))
+      .unique()
+    return receipt === null ? null : toPublic(receipt)
+  },
+})
+
+export const search = query({
+  args: {
+    text: v.string(),
+    jurisdictionSlug: v.optional(jurisdictionSlug),
+    category: v.optional(receiptCategory),
+  },
+  returns: v.array(publicReceipt),
+  handler: async (ctx, args) => {
+    const text = args.text.trim().slice(0, 200)
+    if (text.length === 0) return []
+    const results = await ctx.db
+      .query('receipts')
+      .withSearchIndex('search_searchText', (q) => {
+        let filtered = q
+          .search('searchText', text)
+          .eq('reviewState', 'verified')
+        if (args.jurisdictionSlug !== undefined) {
+          filtered = filtered.eq('jurisdictionSlug', args.jurisdictionSlug)
+        }
+        if (args.category !== undefined) {
+          filtered = filtered.eq('category', args.category)
+        }
+        return filtered
+      })
+      .take(10)
+    return results.flatMap((receipt) => {
+      const view = toPublic(receipt)
+      return view === null ? [] : [view]
+    })
+  },
+})
+
+export const byTracker = query({
+  args: { trackerSlug: v.string(), limit: v.optional(v.number()) },
+  returns: v.array(publicReceipt),
+  handler: async (ctx, args) => {
+    const tracker = await ctx.db
+      .query('trackers')
+      .withIndex('by_slug', (q) => q.eq('slug', args.trackerSlug))
+      .unique()
+    if (!tracker) return []
+    const limit = Math.min(Math.max(Math.floor(args.limit ?? 25), 1), 50)
+    const links = await ctx.db
+      .query('trackerReceipts')
+      .withIndex('by_trackerId_and_publishedAt', (q) =>
+        q.eq('trackerId', tracker._id),
+      )
+      .order('desc')
+      .take(limit)
+    const receipts = []
+    for (const link of links) {
+      const receipt = await ctx.db.get('receipts', link.receiptId)
+      const view = receipt === null ? null : toPublic(receipt)
+      if (view !== null) receipts.push(view)
+    }
+    return receipts
+  },
+})
+
+// Owner-only Video Radar for /studio: verified, unfilmed, hottest first.
+export const videoRadar = query({
+  args: { limit: v.optional(v.number()) },
+  returns: v.array(
+    v.object({
+      receipt: publicReceipt,
+      videoBrief: storedVideoBrief,
+      filmedStatus,
+    }),
+  ),
+  handler: async (ctx, args) => {
+    await requireOwner(ctx)
+    const limit = Math.min(Math.max(Math.floor(args.limit ?? 15), 1), 50)
+    const rows = await ctx.db
+      .query('receipts')
+      .withIndex('by_reviewState_and_filmedStatus_and_citizenHeatScore', (q) =>
+        q.eq('reviewState', 'verified').eq('filmedStatus', 'unfilmed'),
+      )
+      .order('desc')
+      .take(limit)
+    return rows.flatMap((row) => {
+      const view = toPublic(row)
+      return view === null
+        ? []
+        : [
+            {
+              receipt: view,
+              videoBrief: row.videoBrief,
+              filmedStatus: row.filmedStatus,
+            },
+          ]
+    })
+  },
+})
+
+// Newest verified receipts in one place since a time the caller passes, for
+// "what happened this week" lists and the weekly roundup.
+export const latestInJurisdiction = query({
+  args: {
+    jurisdictionSlug,
+    publishedSince: v.number(),
+    limit: v.optional(v.number()),
+  },
+  returns: v.array(publicReceipt),
+  handler: async (ctx, args) => {
+    const limit = Math.min(Math.max(Math.floor(args.limit ?? 20), 1), 50)
+    const rows = await ctx.db
+      .query('receipts')
+      .withIndex('by_reviewState_and_jurisdictionSlug_and_publishedAt', (q) =>
+        q
+          .eq('reviewState', 'verified')
+          .eq('jurisdictionSlug', args.jurisdictionSlug)
+          .gte('publishedAt', args.publishedSince),
+      )
+      .order('desc')
+      .take(limit)
+    return rows.flatMap((row) => {
+      const view = toPublic(row)
+      return view === null ? [] : [view]
+    })
+  },
+})

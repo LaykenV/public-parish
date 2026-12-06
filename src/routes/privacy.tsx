@@ -1,16 +1,16 @@
 import { createFileRoute } from '@tanstack/react-router'
 
-import { PrivacyPage } from '../features/privacy/privacy-page'
-import { ResidentShell } from '../features/resident-blueprint/resident-shell'
+import { PrivacyPage } from '../features/site/privacy-page'
+import { SiteShell } from '../features/site/site-shell'
 
 export const Route = createFileRoute('/privacy')({
-  component: PrivacyRoute,
+  component: Privacy,
 })
 
-function PrivacyRoute() {
+function Privacy() {
   return (
-    <ResidentShell>
+    <SiteShell>
       <PrivacyPage />
-    </ResidentShell>
+    </SiteShell>
   )
 }

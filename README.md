@@ -32,17 +32,16 @@ the generated `.env.local`.
 ## Verify it
 
 `npm run verify` runs the typecheck, unit tests, build and lint. CI runs the
-same command on every PR.
+same four checks on every PR, split across two jobs.
 
 ## Deploys
 
-Every push to `main` deploys production (`befitting-flamingo-587`, served at
-`www.publicparish.com`). The `Deploy production` workflow runs
-`npm run verify`, deploys the backend and frontend, seeds source
-configuration, fills the Home ranking, then smoke-tests the site. After a merge, watch that run and
-then run `npm run smoke:production` yourself. Never deploy from a dirty tree.
+Production is `befitting-flamingo-587`, served at `www.publicparish.com`.
+Until the v2 cutover, a merge to `main` does not deploy. Run the
+`Deploy production` workflow by hand. It runs `npm run verify`, deploys the
+backend and frontend, then smoke-tests the site. Never deploy from a dirty
+tree.
 
 ## License
 
-The code is MIT licensed. See [LICENSE](LICENSE). Third-party story images keep
-their own provenance and rights notes. The code license does not cover them.
+The code is MIT licensed. See [LICENSE](LICENSE).

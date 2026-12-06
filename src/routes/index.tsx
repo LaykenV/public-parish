@@ -1,26 +1,16 @@
 import { createFileRoute } from '@tanstack/react-router'
 
-import { parseHomeSearch } from '../features/discovery/contracts'
-import { HomePage } from '../features/discovery/home'
-import { ResidentShell } from '../features/resident-blueprint/resident-shell'
+import { HomePage } from '../features/site/home-page'
+import { SiteShell } from '../features/site/site-shell'
 
 export const Route = createFileRoute('/')({
-  component: ResidentHome,
-  validateSearch: parseHomeSearch,
+  component: Home,
 })
 
-function ResidentHome() {
-  const { area, body, bodies, city, fixture } = Route.useSearch()
-
+function Home() {
   return (
-    <ResidentShell>
-      <HomePage
-        area={area}
-        city={city}
-        body={body}
-        bodies={bodies}
-        scenario={fixture}
-      />
-    </ResidentShell>
+    <SiteShell>
+      <HomePage />
+    </SiteShell>
   )
 }

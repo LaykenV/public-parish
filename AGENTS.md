@@ -12,12 +12,12 @@ free and nonpartisan. Layken Varholdt builds it. It has three jobs:
 
 v2 is a clean-slate rebuild in progress. It has two concepts: receipts and
 trackers. The v1 modules (decisions, issues, stories, meetings, ballot, and
-the coverage compiler) are being removed. Don't extend them.
+the coverage compiler) are gone. Don't bring them back.
 
-This guide describes the v2 target. Until the rebuild lands, the code still
-runs v1: the v1 routes are live, there is no `/receipt` or `/studio` yet, and
-the model roles in code are `MODEL_STRONG` and `MODEL_FAST`, set by the
-`MODEL_STRONG_ID` and `MODEL_FAST_ID` env vars.
+This guide describes the v2 target. The v2 schema, the receipt pipeline,
+and the model roles (`MODEL_PRIMARY_ID`, `MODEL_REVIEW_ID`) are in `main`.
+The v2 pages (`/receipt`, `/tracker`, `/ask`, `/studio`) and the source
+adapters are not built yet. Production still runs v1 until the cutover.
 
 ## Evidence rules
 
@@ -46,7 +46,8 @@ the model roles in code are `MODEL_STRONG` and `MODEL_FAST`, set by the
 
 ## Validation
 
-Run `npm run verify` (typecheck, test, build, lint) locally. CI runs it again.
+Run `npm run verify` (typecheck, test, build, lint) locally. CI runs the
+same four checks across two jobs.
 
 ## Pull requests
 
@@ -54,9 +55,10 @@ Run `npm run verify` (typecheck, test, build, lint) locally. CI runs it again.
   production needs a reviewed, committed change.
 - One concern per PR. Real PRs, never drafts. Title is a conventional prefix
   plus the user-facing why. Body is the problem, then the fix.
-- Merging to `main` deploys production. Say so when asking to merge. Watch
-  that workflow run, then run `npm run smoke:production`. Never deploy from a
-  dirty tree.
+- Merging to `main` does not deploy. Production deploys are manual
+  (`Deploy production`, `workflow_dispatch`) until the v2 cutover. After a
+  manual deploy, run `npm run smoke:production`. Never deploy from a dirty
+  tree.
 - Two PR-Agent reviewers run on every push. See `pr-agent.md`.
 
 ## Review guidelines

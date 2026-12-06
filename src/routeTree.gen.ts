@@ -11,25 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as SplatRouteImport } from './routes/$'
-import { Route as AskRouteImport } from './routes/ask'
-import { Route as CoverageRouteImport } from './routes/coverage'
-import { Route as ExploreRouteImport } from './routes/explore'
-import { Route as FollowingRouteImport } from './routes/following'
-import { Route as ForYouRouteImport } from './routes/for-you'
-import { Route as HowItWorksRouteImport } from './routes/how-it-works'
-import { Route as IssuesRouteImport } from './routes/issues_'
 import { Route as PrivacyRouteImport } from './routes/privacy'
-import { Route as BallotIndexRouteImport } from './routes/ballot.index'
-import { Route as BallotMeasureSlugRouteImport } from './routes/ballot.$measureSlug'
-import { Route as CoverageRequestRouteImport } from './routes/coverage_.request'
-import { Route as DecisionsRecordKeyRouteImport } from './routes/decisions.$recordKey'
-import { Route as FollowingAreasAndTopicsRouteImport } from './routes/following_.areas-and-topics'
-import { Route as FollowingNotificationsRouteImport } from './routes/following_.notifications'
-import { Route as IssuesIssueSlugRouteImport } from './routes/issues.$issueSlug'
-import { Route as MeetingsMeetingIdRouteImport } from './routes/meetings.$meetingId'
-import { Route as OperationsCoverageRouteImport } from './routes/operations_.coverage'
-import { Route as OperationsStoriesRouteImport } from './routes/operations_.stories'
-import { Route as StoriesStorySlugRouteImport } from './routes/stories.$storySlug'
 import { Route as EmailManageTokenRouteImport } from './routes/email.manage.$token'
 
 const IndexRoute = IndexRouteImport.update({
@@ -42,99 +24,9 @@ const SplatRoute = SplatRouteImport.update({
   path: '/$',
   getParentRoute: () => rootRouteImport,
 } as any)
-const AskRoute = AskRouteImport.update({
-  id: '/ask',
-  path: '/ask',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const CoverageRoute = CoverageRouteImport.update({
-  id: '/coverage',
-  path: '/coverage',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ExploreRoute = ExploreRouteImport.update({
-  id: '/explore',
-  path: '/explore',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const FollowingRoute = FollowingRouteImport.update({
-  id: '/following',
-  path: '/following',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const ForYouRoute = ForYouRouteImport.update({
-  id: '/for-you',
-  path: '/for-you',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const HowItWorksRoute = HowItWorksRouteImport.update({
-  id: '/how-it-works',
-  path: '/how-it-works',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const IssuesRoute = IssuesRouteImport.update({
-  id: '/issues_',
-  path: '/issues',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const PrivacyRoute = PrivacyRouteImport.update({
   id: '/privacy',
   path: '/privacy',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const BallotIndexRoute = BallotIndexRouteImport.update({
-  id: '/ballot/',
-  path: '/ballot/',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const BallotMeasureSlugRoute = BallotMeasureSlugRouteImport.update({
-  id: '/ballot/$measureSlug',
-  path: '/ballot/$measureSlug',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const CoverageRequestRoute = CoverageRequestRouteImport.update({
-  id: '/coverage_/request',
-  path: '/coverage/request',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const DecisionsRecordKeyRoute = DecisionsRecordKeyRouteImport.update({
-  id: '/decisions/$recordKey',
-  path: '/decisions/$recordKey',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const FollowingAreasAndTopicsRoute = FollowingAreasAndTopicsRouteImport.update({
-  id: '/following_/areas-and-topics',
-  path: '/following/areas-and-topics',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const FollowingNotificationsRoute = FollowingNotificationsRouteImport.update({
-  id: '/following_/notifications',
-  path: '/following/notifications',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const IssuesIssueSlugRoute = IssuesIssueSlugRouteImport.update({
-  id: '/issues/$issueSlug',
-  path: '/issues/$issueSlug',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const MeetingsMeetingIdRoute = MeetingsMeetingIdRouteImport.update({
-  id: '/meetings/$meetingId',
-  path: '/meetings/$meetingId',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const OperationsCoverageRoute = OperationsCoverageRouteImport.update({
-  id: '/operations_/coverage',
-  path: '/operations/coverage',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const OperationsStoriesRoute = OperationsStoriesRouteImport.update({
-  id: '/operations_/stories',
-  path: '/operations/stories',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const StoriesStorySlugRoute = StoriesStorySlugRouteImport.update({
-  id: '/stories/$storySlug',
-  path: '/stories/$storySlug',
   getParentRoute: () => rootRouteImport,
 } as any)
 const EmailManageTokenRoute = EmailManageTokenRouteImport.update({
@@ -146,173 +38,34 @@ const EmailManageTokenRoute = EmailManageTokenRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/$': typeof SplatRoute
-  '/ask': typeof AskRoute
-  '/coverage': typeof CoverageRoute
-  '/explore': typeof ExploreRoute
-  '/following': typeof FollowingRoute
-  '/for-you': typeof ForYouRoute
-  '/how-it-works': typeof HowItWorksRoute
-  '/issues': typeof IssuesRoute
   '/privacy': typeof PrivacyRoute
-  '/ballot/$measureSlug': typeof BallotMeasureSlugRoute
-  '/coverage/request': typeof CoverageRequestRoute
-  '/decisions/$recordKey': typeof DecisionsRecordKeyRoute
-  '/following/areas-and-topics': typeof FollowingAreasAndTopicsRoute
-  '/following/notifications': typeof FollowingNotificationsRoute
-  '/issues/$issueSlug': typeof IssuesIssueSlugRoute
-  '/meetings/$meetingId': typeof MeetingsMeetingIdRoute
-  '/operations/coverage': typeof OperationsCoverageRoute
-  '/operations/stories': typeof OperationsStoriesRoute
-  '/stories/$storySlug': typeof StoriesStorySlugRoute
-  '/ballot/': typeof BallotIndexRoute
   '/email/manage/$token': typeof EmailManageTokenRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/$': typeof SplatRoute
-  '/ask': typeof AskRoute
-  '/coverage': typeof CoverageRoute
-  '/explore': typeof ExploreRoute
-  '/following': typeof FollowingRoute
-  '/for-you': typeof ForYouRoute
-  '/how-it-works': typeof HowItWorksRoute
-  '/issues': typeof IssuesRoute
   '/privacy': typeof PrivacyRoute
-  '/ballot/$measureSlug': typeof BallotMeasureSlugRoute
-  '/coverage/request': typeof CoverageRequestRoute
-  '/decisions/$recordKey': typeof DecisionsRecordKeyRoute
-  '/following/areas-and-topics': typeof FollowingAreasAndTopicsRoute
-  '/following/notifications': typeof FollowingNotificationsRoute
-  '/issues/$issueSlug': typeof IssuesIssueSlugRoute
-  '/meetings/$meetingId': typeof MeetingsMeetingIdRoute
-  '/operations/coverage': typeof OperationsCoverageRoute
-  '/operations/stories': typeof OperationsStoriesRoute
-  '/stories/$storySlug': typeof StoriesStorySlugRoute
-  '/ballot': typeof BallotIndexRoute
   '/email/manage/$token': typeof EmailManageTokenRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/$': typeof SplatRoute
-  '/ask': typeof AskRoute
-  '/coverage': typeof CoverageRoute
-  '/explore': typeof ExploreRoute
-  '/following': typeof FollowingRoute
-  '/for-you': typeof ForYouRoute
-  '/how-it-works': typeof HowItWorksRoute
-  '/issues_': typeof IssuesRoute
   '/privacy': typeof PrivacyRoute
-  '/ballot/$measureSlug': typeof BallotMeasureSlugRoute
-  '/coverage_/request': typeof CoverageRequestRoute
-  '/decisions/$recordKey': typeof DecisionsRecordKeyRoute
-  '/following_/areas-and-topics': typeof FollowingAreasAndTopicsRoute
-  '/following_/notifications': typeof FollowingNotificationsRoute
-  '/issues/$issueSlug': typeof IssuesIssueSlugRoute
-  '/meetings/$meetingId': typeof MeetingsMeetingIdRoute
-  '/operations_/coverage': typeof OperationsCoverageRoute
-  '/operations_/stories': typeof OperationsStoriesRoute
-  '/stories/$storySlug': typeof StoriesStorySlugRoute
-  '/ballot/': typeof BallotIndexRoute
   '/email/manage/$token': typeof EmailManageTokenRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths:
-    | '/'
-    | '/$'
-    | '/ask'
-    | '/coverage'
-    | '/explore'
-    | '/following'
-    | '/for-you'
-    | '/how-it-works'
-    | '/issues'
-    | '/privacy'
-    | '/ballot/$measureSlug'
-    | '/coverage/request'
-    | '/decisions/$recordKey'
-    | '/following/areas-and-topics'
-    | '/following/notifications'
-    | '/issues/$issueSlug'
-    | '/meetings/$meetingId'
-    | '/operations/coverage'
-    | '/operations/stories'
-    | '/stories/$storySlug'
-    | '/ballot/'
-    | '/email/manage/$token'
+  fullPaths: '/' | '/$' | '/privacy' | '/email/manage/$token'
   fileRoutesByTo: FileRoutesByTo
-  to:
-    | '/'
-    | '/$'
-    | '/ask'
-    | '/coverage'
-    | '/explore'
-    | '/following'
-    | '/for-you'
-    | '/how-it-works'
-    | '/issues'
-    | '/privacy'
-    | '/ballot/$measureSlug'
-    | '/coverage/request'
-    | '/decisions/$recordKey'
-    | '/following/areas-and-topics'
-    | '/following/notifications'
-    | '/issues/$issueSlug'
-    | '/meetings/$meetingId'
-    | '/operations/coverage'
-    | '/operations/stories'
-    | '/stories/$storySlug'
-    | '/ballot'
-    | '/email/manage/$token'
-  id:
-    | '__root__'
-    | '/'
-    | '/$'
-    | '/ask'
-    | '/coverage'
-    | '/explore'
-    | '/following'
-    | '/for-you'
-    | '/how-it-works'
-    | '/issues_'
-    | '/privacy'
-    | '/ballot/$measureSlug'
-    | '/coverage_/request'
-    | '/decisions/$recordKey'
-    | '/following_/areas-and-topics'
-    | '/following_/notifications'
-    | '/issues/$issueSlug'
-    | '/meetings/$meetingId'
-    | '/operations_/coverage'
-    | '/operations_/stories'
-    | '/stories/$storySlug'
-    | '/ballot/'
-    | '/email/manage/$token'
+  to: '/' | '/$' | '/privacy' | '/email/manage/$token'
+  id: '__root__' | '/' | '/$' | '/privacy' | '/email/manage/$token'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   SplatRoute: typeof SplatRoute
-  AskRoute: typeof AskRoute
-  CoverageRoute: typeof CoverageRoute
-  ExploreRoute: typeof ExploreRoute
-  FollowingRoute: typeof FollowingRoute
-  ForYouRoute: typeof ForYouRoute
-  HowItWorksRoute: typeof HowItWorksRoute
-  IssuesRoute: typeof IssuesRoute
   PrivacyRoute: typeof PrivacyRoute
-  BallotMeasureSlugRoute: typeof BallotMeasureSlugRoute
-  CoverageRequestRoute: typeof CoverageRequestRoute
-  DecisionsRecordKeyRoute: typeof DecisionsRecordKeyRoute
-  FollowingAreasAndTopicsRoute: typeof FollowingAreasAndTopicsRoute
-  FollowingNotificationsRoute: typeof FollowingNotificationsRoute
-  IssuesIssueSlugRoute: typeof IssuesIssueSlugRoute
-  MeetingsMeetingIdRoute: typeof MeetingsMeetingIdRoute
-  OperationsCoverageRoute: typeof OperationsCoverageRoute
-  OperationsStoriesRoute: typeof OperationsStoriesRoute
-  StoriesStorySlugRoute: typeof StoriesStorySlugRoute
-  BallotIndexRoute: typeof BallotIndexRoute
   EmailManageTokenRoute: typeof EmailManageTokenRoute
 }
 
@@ -332,137 +85,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SplatRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/ask': {
-      id: '/ask'
-      path: '/ask'
-      fullPath: '/ask'
-      preLoaderRoute: typeof AskRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/coverage': {
-      id: '/coverage'
-      path: '/coverage'
-      fullPath: '/coverage'
-      preLoaderRoute: typeof CoverageRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/explore': {
-      id: '/explore'
-      path: '/explore'
-      fullPath: '/explore'
-      preLoaderRoute: typeof ExploreRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/following': {
-      id: '/following'
-      path: '/following'
-      fullPath: '/following'
-      preLoaderRoute: typeof FollowingRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/for-you': {
-      id: '/for-you'
-      path: '/for-you'
-      fullPath: '/for-you'
-      preLoaderRoute: typeof ForYouRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/how-it-works': {
-      id: '/how-it-works'
-      path: '/how-it-works'
-      fullPath: '/how-it-works'
-      preLoaderRoute: typeof HowItWorksRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/issues_': {
-      id: '/issues_'
-      path: '/issues'
-      fullPath: '/issues'
-      preLoaderRoute: typeof IssuesRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/privacy': {
       id: '/privacy'
       path: '/privacy'
       fullPath: '/privacy'
       preLoaderRoute: typeof PrivacyRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/ballot/': {
-      id: '/ballot/'
-      path: '/ballot'
-      fullPath: '/ballot/'
-      preLoaderRoute: typeof BallotIndexRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/ballot/$measureSlug': {
-      id: '/ballot/$measureSlug'
-      path: '/ballot/$measureSlug'
-      fullPath: '/ballot/$measureSlug'
-      preLoaderRoute: typeof BallotMeasureSlugRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/coverage_/request': {
-      id: '/coverage_/request'
-      path: '/coverage/request'
-      fullPath: '/coverage/request'
-      preLoaderRoute: typeof CoverageRequestRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/decisions/$recordKey': {
-      id: '/decisions/$recordKey'
-      path: '/decisions/$recordKey'
-      fullPath: '/decisions/$recordKey'
-      preLoaderRoute: typeof DecisionsRecordKeyRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/following_/areas-and-topics': {
-      id: '/following_/areas-and-topics'
-      path: '/following/areas-and-topics'
-      fullPath: '/following/areas-and-topics'
-      preLoaderRoute: typeof FollowingAreasAndTopicsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/following_/notifications': {
-      id: '/following_/notifications'
-      path: '/following/notifications'
-      fullPath: '/following/notifications'
-      preLoaderRoute: typeof FollowingNotificationsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/issues/$issueSlug': {
-      id: '/issues/$issueSlug'
-      path: '/issues/$issueSlug'
-      fullPath: '/issues/$issueSlug'
-      preLoaderRoute: typeof IssuesIssueSlugRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/meetings/$meetingId': {
-      id: '/meetings/$meetingId'
-      path: '/meetings/$meetingId'
-      fullPath: '/meetings/$meetingId'
-      preLoaderRoute: typeof MeetingsMeetingIdRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/operations_/coverage': {
-      id: '/operations_/coverage'
-      path: '/operations/coverage'
-      fullPath: '/operations/coverage'
-      preLoaderRoute: typeof OperationsCoverageRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/operations_/stories': {
-      id: '/operations_/stories'
-      path: '/operations/stories'
-      fullPath: '/operations/stories'
-      preLoaderRoute: typeof OperationsStoriesRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/stories/$storySlug': {
-      id: '/stories/$storySlug'
-      path: '/stories/$storySlug'
-      fullPath: '/stories/$storySlug'
-      preLoaderRoute: typeof StoriesStorySlugRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/email/manage/$token': {
@@ -478,25 +105,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   SplatRoute: SplatRoute,
-  AskRoute: AskRoute,
-  CoverageRoute: CoverageRoute,
-  ExploreRoute: ExploreRoute,
-  FollowingRoute: FollowingRoute,
-  ForYouRoute: ForYouRoute,
-  HowItWorksRoute: HowItWorksRoute,
-  IssuesRoute: IssuesRoute,
   PrivacyRoute: PrivacyRoute,
-  BallotMeasureSlugRoute: BallotMeasureSlugRoute,
-  CoverageRequestRoute: CoverageRequestRoute,
-  DecisionsRecordKeyRoute: DecisionsRecordKeyRoute,
-  FollowingAreasAndTopicsRoute: FollowingAreasAndTopicsRoute,
-  FollowingNotificationsRoute: FollowingNotificationsRoute,
-  IssuesIssueSlugRoute: IssuesIssueSlugRoute,
-  MeetingsMeetingIdRoute: MeetingsMeetingIdRoute,
-  OperationsCoverageRoute: OperationsCoverageRoute,
-  OperationsStoriesRoute: OperationsStoriesRoute,
-  StoriesStorySlugRoute: StoriesStorySlugRoute,
-  BallotIndexRoute: BallotIndexRoute,
   EmailManageTokenRoute: EmailManageTokenRoute,
 }
 export const routeTree = rootRouteImport

@@ -1,0 +1,309 @@
+import { v } from 'convex/values'
+
+import type { Id } from '../_generated/dataModel'
+import type { MutationCtx } from '../_generated/server'
+import { internalMutation, internalQuery } from '../_generated/server'
+import schema from '../schema'
+import {
+  heatSignal,
+  jurisdictionSlug,
+  reviewState,
+  sourceCategory,
+} from '../validators'
+import { deriveCitations } from './locators'
+import { isValidSlug } from './validation'
+
+export const documentForPipeline = v.object({
+  documentId: v.id('sourceDocuments'),
+  sourceId: v.id('sources'),
+  sourceName: v.string(),
+  jurisdictionSlug,
+  sourceCategory,
+  title: v.string(),
+  url: v.string(),
+  publishedDate: v.union(v.string(), v.null()),
+  text: v.string(),
+  textTruncated: v.boolean(),
+})
+
+export const loadDocument = internalQuery({
+  args: { documentId: v.id('sourceDocuments') },
+  returns: v.union(documentForPipeline, v.null()),
+  handler: async (ctx, args) => {
+    const document = await ctx.db.get('sourceDocuments', args.documentId)
+    if (!document) return null
+    const source = await ctx.db.get('sources', document.sourceId)
+    if (!source) return null
+    return {
+      documentId: document._id,
+      sourceId: source._id,
+      sourceName: source.name,
+      jurisdictionSlug: source.jurisdictionSlug,
+      sourceCategory: source.category,
+      title: document.title,
+      url: document.url,
+      publishedDate: document.publishedDate ?? null,
+      text: document.extractedText,
+      textTruncated: document.extractedTextTruncated,
+    }
+  },
+})
+
+// A claim older than this can be taken over. Convex stops an action after
+// 10 minutes, so a run that holds a claim this old has died. Completion
+// also checks the claim's age, so even a run that somehow outlived it
+// cannot save.
+export const CLAIM_TIMEOUT_MS = 30 * 60 * 1000
+
+function claimExpired(claimedAt: number | undefined, now: number): boolean {
+  return claimedAt === undefined || claimedAt + CLAIM_TIMEOUT_MS <= now
+}
+
+// Only a fresh or failed document, or one whose claim expired, can start a
+// run. A document that already has receipts never runs again.
+export const claimDocument = internalMutation({
+  args: { documentId: v.id('sourceDocuments'), attemptId: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const document = await ctx.db.get('sourceDocuments', args.documentId)
+    if (!document) return false
+    const now = Date.now()
+    const expired =
+      document.status === 'extracting' && claimExpired(document.claimedAt, now)
+    if (
+      document.status !== 'fetched' &&
+      document.status !== 'failed' &&
+      !expired
+    ) {
+      return false
+    }
+    const existing = await ctx.db
+      .query('receipts')
+      .withIndex('by_documentId', (q) => q.eq('documentId', args.documentId))
+      .first()
+    if (existing) return false
+    await ctx.db.patch('sourceDocuments', document._id, {
+      status: 'extracting',
+      statusDetail: expired
+        ? 'An earlier run stopped without finishing.'
+        : undefined,
+      attemptId: args.attemptId,
+      claimedAt: now,
+    })
+    return true
+  },
+})
+
+const newReceipt = schema.tables.receipts.validator.omit(
+  'slug',
+  'publishedAt',
+  'trackerIds',
+  'filmedStatus',
+  'reviewAttemptId',
+  'reviewClaimedAt',
+)
+
+// Saves every receipt for a document and its final status in one
+// transaction, so a failure cannot leave half the receipts saved. Returns
+// null, and saves nothing, when this attempt no longer holds the claim or
+// the claim has expired.
+export const completeDocument = internalMutation({
+  args: {
+    documentId: v.id('sourceDocuments'),
+    attemptId: v.string(),
+    status: v.union(
+      v.literal('extracted'),
+      v.literal('no_receipts'),
+      v.literal('failed'),
+    ),
+    detail: v.optional(v.string()),
+    receipts: v.array(v.object({ baseSlug: v.string(), receipt: newReceipt })),
+  },
+  returns: v.union(
+    v.null(),
+    v.array(v.object({ receiptId: v.id('receipts'), slug: v.string() })),
+  ),
+  handler: async (ctx, args) => {
+    const document = await ctx.db.get('sourceDocuments', args.documentId)
+    if (
+      !document ||
+      document.status !== 'extracting' ||
+      document.attemptId !== args.attemptId ||
+      claimExpired(document.claimedAt, Date.now())
+    ) {
+      return null
+    }
+    const saved = []
+    for (const { baseSlug, receipt } of args.receipts) {
+      const slug = await uniqueSlug(ctx, baseSlug)
+      const receiptId = await ctx.db.insert('receipts', {
+        ...receipt,
+        // Never trust a locator handed in. Read it again from the record.
+        citations: deriveCitations(receipt.citations, document),
+        slug,
+        trackerIds: [],
+        filmedStatus: 'unfilmed',
+        ...(receipt.reviewState === 'verified'
+          ? { publishedAt: Date.now() }
+          : {}),
+      })
+      saved.push({ receiptId, slug })
+    }
+    await ctx.db.patch('sourceDocuments', document._id, {
+      status: args.status,
+      statusDetail: args.detail?.slice(0, 1_000),
+      attemptId: undefined,
+      claimedAt: undefined,
+    })
+    return saved
+  },
+})
+
+// Receipts a reviewer failure left pending, hottest first, for Wave 3 to
+// retry with pipeline.retryReview.
+export const pendingReviews = internalQuery({
+  args: { limit: v.number() },
+  returns: v.array(v.id('receipts')),
+  handler: async (ctx, args) => {
+    const limit = Math.min(Math.max(Math.floor(args.limit), 1), 100)
+    const rows = await ctx.db
+      .query('receipts')
+      .withIndex('by_reviewState_and_citizenHeatScore', (q) =>
+        q.eq('reviewState', 'pending'),
+      )
+      .order('desc')
+      .take(limit)
+    return rows.map((row) => row._id)
+  },
+})
+
+// Claims a pending receipt for one review retry, before any model call, so
+// two retries of the same receipt cannot both spend. Returns null when the
+// receipt is not pending or another retry holds a live claim.
+export const claimPendingReview = internalMutation({
+  args: { receiptId: v.id('receipts'), attemptId: v.string() },
+  returns: v.union(
+    v.null(),
+    v.object({ receipt: schema.doc('receipts'), documentText: v.string() }),
+  ),
+  handler: async (ctx, args) => {
+    const receipt = await ctx.db.get('receipts', args.receiptId)
+    if (!receipt || receipt.reviewState !== 'pending') return null
+    const now = Date.now()
+    if (
+      receipt.reviewAttemptId !== undefined &&
+      !claimExpired(receipt.reviewClaimedAt, now)
+    ) {
+      return null
+    }
+    const document = await ctx.db.get('sourceDocuments', receipt.documentId)
+    if (!document) return null
+    await ctx.db.patch('receipts', receipt._id, {
+      reviewAttemptId: args.attemptId,
+      reviewClaimedAt: now,
+    })
+    const claimed = (await ctx.db.get('receipts', receipt._id))!
+    return { receipt: claimed, documentText: document.extractedText }
+  },
+})
+
+// Applies a retried review. Only the retry that holds a live claim on a
+// still-pending receipt can save, so two retries cannot both publish.
+export const applyRetriedReview = internalMutation({
+  args: {
+    receiptId: v.id('receipts'),
+    attemptId: v.string(),
+    reviewState,
+    reviewNotes: v.string(),
+    reviewModel: v.optional(v.string()),
+    citizenHeatScore: v.number(),
+    heatSignals: v.array(heatSignal),
+    reviewPromptVersion: v.string(),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const receipt = await ctx.db.get('receipts', args.receiptId)
+    const now = Date.now()
+    if (
+      !receipt ||
+      receipt.reviewState !== 'pending' ||
+      receipt.reviewAttemptId !== args.attemptId ||
+      claimExpired(receipt.reviewClaimedAt, now)
+    ) {
+      return false
+    }
+    const document = await ctx.db.get('sourceDocuments', receipt.documentId)
+    if (!document) return false
+    await ctx.db.patch('receipts', receipt._id, {
+      reviewState: args.reviewState,
+      reviewNotes: args.reviewNotes,
+      // A stored locator is never trusted, even one this table saved.
+      citations: deriveCitations(receipt.citations, document),
+      ...(args.reviewModel === undefined
+        ? {}
+        : { reviewModel: args.reviewModel }),
+      citizenHeatScore: args.citizenHeatScore,
+      heatSignals: args.heatSignals,
+      promptVersions: {
+        ...receipt.promptVersions,
+        review: args.reviewPromptVersion,
+      },
+      reviewAttemptId: undefined,
+      reviewClaimedAt: undefined,
+      ...(args.reviewState === 'verified' ? { publishedAt: now } : {}),
+    })
+    return true
+  },
+})
+
+async function uniqueSlug(ctx: MutationCtx, baseSlug: string): Promise<string> {
+  if (!isValidSlug(baseSlug)) throw new Error(`Invalid slug: ${baseSlug}`)
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const candidate = attempt === 0 ? baseSlug : `${baseSlug}-${attempt + 1}`
+    const taken = await ctx.db
+      .query('receipts')
+      .withIndex('by_slug', (q) => q.eq('slug', candidate))
+      .unique()
+    if (!taken) return candidate
+  }
+  throw new Error(`No free slug near ${baseSlug}`)
+}
+
+// Keeps trackerIds and the trackerReceipts index in step. Join rows exist
+// only while the receipt is verified, so tracker pages start from verified
+// receipts. Wave 3 tracker matching calls this.
+export const setReceiptTrackers = internalMutation({
+  args: { receiptId: v.id('receipts'), trackerIds: v.array(v.id('trackers')) },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const receipt = await ctx.db.get('receipts', args.receiptId)
+    if (!receipt) throw new Error('Receipt not found.')
+    const trackerIds = [...new Set(args.trackerIds)].slice(0, 5) as Array<
+      Id<'trackers'>
+    >
+    for (const trackerId of trackerIds) {
+      if (!(await ctx.db.get('trackers', trackerId))) {
+        throw new Error('Tracker not found.')
+      }
+    }
+    await ctx.db.patch('receipts', receipt._id, { trackerIds })
+    const existing = await ctx.db
+      .query('trackerReceipts')
+      .withIndex('by_receiptId', (q) => q.eq('receiptId', receipt._id))
+      .take(10)
+    for (const row of existing) await ctx.db.delete('trackerReceipts', row._id)
+    if (
+      receipt.reviewState === 'verified' &&
+      receipt.publishedAt !== undefined
+    ) {
+      for (const trackerId of trackerIds) {
+        await ctx.db.insert('trackerReceipts', {
+          trackerId,
+          receiptId: receipt._id,
+          publishedAt: receipt.publishedAt,
+        })
+      }
+    }
+    return null
+  },
+})

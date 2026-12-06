@@ -1,4 +1,3 @@
-import { recordConfirmedEvent } from '../analytics/civic'
 import type { OutboundId, OutboundStatus } from '@agentmail/convex'
 import { ConvexError, v } from 'convex/values'
 
@@ -6,9 +5,10 @@ import type { Doc } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { internal } from '../_generated/api'
 import { env, internalMutation, mutation, query } from '../_generated/server'
-import { agentmail } from '../follows/agentmailClient'
-import { normalizeEmail } from '../follows/secrets'
-import { sha256HexOfText } from '../sources/hashing'
+import { agentmail } from '../email/agentmail'
+import { normalizeEmail } from '../email/secrets'
+import { sha256HexOfText } from '../lib/hashing'
+import { sourceReportCategory } from '../validators'
 
 const MAX_DESCRIPTION_LENGTH = 2_000
 const MIN_DESCRIPTION_LENGTH = 10
@@ -20,13 +20,7 @@ const RETENTION_BATCH_SIZE = 100
 const DELIVERY_CHECK_DELAY_MS = 30_000
 const MAX_DELIVERY_CHECKS = 70
 
-const category = v.union(
-  v.literal('wrong-fact'),
-  v.literal('broken-citation'),
-  v.literal('missing-document'),
-  v.literal('wrong-record'),
-  v.literal('importance-factor'),
-)
+const category = sourceReportCategory
 
 const receiptStatus = v.union(
   v.literal('sending'),
@@ -45,7 +39,7 @@ export const submit = mutation({
     submissionId: v.string(),
     browserToken: v.string(),
     category,
-    recordUrl: v.string(),
+    receiptSlug: v.string(),
     description: v.string(),
     officialUrl: v.optional(v.string()),
     replyEmail: v.optional(v.string()),
@@ -59,7 +53,7 @@ export const submit = mutation({
     const browserHash = await sha256HexOfText(args.browserToken)
     const replay = await ctx.db
       .query('sourceProblemReports')
-      .withIndex('by_submission_hash', (q) =>
+      .withIndex('by_submissionHash', (q) =>
         q.eq('submissionHash', submissionHash),
       )
       .unique()
@@ -80,14 +74,20 @@ export const submit = mutation({
     ) {
       throw reportError('description_bounds')
     }
-    const recordPath = normalizeRecordPath(args.recordUrl)
+    const receipt = await ctx.db
+      .query('receipts')
+      .withIndex('by_slug', (q) => q.eq('slug', args.receiptSlug))
+      .unique()
+    if (!receipt || receipt.reviewState !== 'verified') {
+      throw reportError('receipt')
+    }
     const officialUrl = args.officialUrl
       ? normalizeExternalUrl(args.officialUrl, 'official_url')
       : undefined
     const replyEmail = args.replyEmail
       ? normalizeEmail(args.replyEmail)
       : undefined
-    const publicUrl = `${config.siteOrigin}${recordPath}`
+    const publicUrl = `${config.siteOrigin}/receipt/${receipt.slug}`
     const text = projectReport({
       category: args.category,
       publicUrl,
@@ -97,16 +97,16 @@ export const submit = mutation({
     })
     const outboundId = await agentmail.sendMessage(ctx, config.inboxId, {
       to: config.recipient,
-      subject: `Private source report: ${categoryLabel(args.category)}`,
+      subject: `Receipt problem: ${categoryLabel(args.category)}`,
       text,
       replyTo: replyEmail,
-      labels: ['public-parish', 'private-source-report'],
+      labels: ['public-parish', 'receipt-report'],
     })
     const reportId = await ctx.db.insert('sourceProblemReports', {
+      receiptId: receipt._id,
       submissionHash,
       browserHash,
       category: args.category,
-      recordPath,
       outboundId,
       deliveryStatus: 'sending',
       deliveryCheckedAt: now,
@@ -117,7 +117,6 @@ export const submit = mutation({
       internal.sourceReports.reports.reconcileDelivery,
       { reportId, attempt: 1 },
     )
-    await recordConfirmedEvent(ctx, 'report_submitted', reportId)
     return { status: 'sending', replayed: false } as const
   },
 })
@@ -137,7 +136,7 @@ export const receipt = query({
     const submissionHash = await sha256HexOfText(args.submissionId)
     const report = await ctx.db
       .query('sourceProblemReports')
-      .withIndex('by_submission_hash', (q) =>
+      .withIndex('by_submissionHash', (q) =>
         q.eq('submissionHash', submissionHash),
       )
       .unique()
@@ -159,7 +158,7 @@ export const reconcileDelivery = internalMutation({
   },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const report = await ctx.db.get(args.reportId)
+    const report = await ctx.db.get('sourceProblemReports', args.reportId)
     if (
       !report ||
       report.deliveryStatus === 'sent' ||
@@ -174,20 +173,20 @@ export const reconcileDelivery = internalMutation({
     const checkedAt = Date.now()
     const status = outbound ? mapStatus(outbound.status) : 'sending'
     if (status !== 'sending') {
-      await ctx.db.patch(report._id, {
+      await ctx.db.patch('sourceProblemReports', report._id, {
         deliveryStatus: status,
         deliveryCheckedAt: checkedAt,
       })
       return null
     }
     if (args.attempt >= MAX_DELIVERY_CHECKS) {
-      await ctx.db.patch(report._id, {
+      await ctx.db.patch('sourceProblemReports', report._id, {
         deliveryStatus: 'failed',
         deliveryCheckedAt: checkedAt,
       })
       return null
     }
-    await ctx.db.patch(report._id, {
+    await ctx.db.patch('sourceProblemReports', report._id, {
       deliveryStatus: 'sending',
       deliveryCheckedAt: checkedAt,
     })
@@ -206,11 +205,13 @@ export const removeExpiredMetadata = internalMutation({
   handler: async (ctx) => {
     const expired = await ctx.db
       .query('sourceProblemReports')
-      .withIndex('by_created_at', (q) =>
+      .withIndex('by_createdAt', (q) =>
         q.lte('createdAt', Date.now() - REPORT_RETENTION_MS),
       )
       .take(RETENTION_BATCH_SIZE)
-    for (const report of expired) await ctx.db.delete(report._id)
+    for (const report of expired) {
+      await ctx.db.delete('sourceProblemReports', report._id)
+    }
     const continued = expired.length === RETENTION_BATCH_SIZE
     if (continued) {
       await ctx.scheduler.runAfter(
@@ -233,7 +234,7 @@ async function requireRateCapacity(
   const since = now - ONE_HOUR_MS
   const browserReports = await ctx.db
     .query('sourceProblemReports')
-    .withIndex('by_browser_hash_and_created_at', (q) =>
+    .withIndex('by_browserHash_and_createdAt', (q) =>
       q.eq('browserHash', browserHash).gte('createdAt', since),
     )
     .order('desc')
@@ -243,7 +244,7 @@ async function requireRateCapacity(
   }
   const globalReports = await ctx.db
     .query('sourceProblemReports')
-    .withIndex('by_created_at', (q) => q.gte('createdAt', since))
+    .withIndex('by_createdAt', (q) => q.gte('createdAt', since))
     .order('desc')
     .take(MAX_REPORTS_GLOBAL_HOUR)
   if (globalReports.length >= MAX_REPORTS_GLOBAL_HOUR) {
@@ -255,10 +256,7 @@ async function currentStatus(
   ctx: QueryCtx | MutationCtx,
   report: Doc<'sourceProblemReports'>,
 ): Promise<typeof receiptStatus.type> {
-  if (
-    report.deliveryStatus === 'sent' ||
-    report.deliveryStatus === 'failed'
-  ) {
+  if (report.deliveryStatus === 'sent' || report.deliveryStatus === 'failed') {
     return report.deliveryStatus
   }
   const outbound = await agentmail.status(ctx, report.outboundId as OutboundId)
@@ -285,34 +283,8 @@ function reportConfig(): {
 
 function reportsAvailable(): boolean {
   return Boolean(
-    env.AGENTMAIL_REPORTS_INBOX_ID?.trim() &&
-      env.ADMIN_EMAIL?.trim(),
+    env.AGENTMAIL_REPORTS_INBOX_ID?.trim() && env.ADMIN_EMAIL?.trim(),
   )
-}
-
-function normalizeRecordPath(value: string): string {
-  if (!value || value.length > 768) throw reportError('record_url')
-  let url: URL
-  try {
-    url = new URL(value, 'https://public-parish.local')
-  } catch {
-    throw reportError('record_url')
-  }
-  if (url.origin !== 'https://public-parish.local' || url.hash) {
-    throw reportError('record_url')
-  }
-  if (
-    !/^\/(issues|decisions|meetings|stories)\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(
-      url.pathname,
-    )
-  ) {
-    throw reportError('record_url')
-  }
-  const source = url.searchParams.get('source')
-  const search = source
-    ? `?source=${encodeURIComponent(source.slice(0, 200))}`
-    : ''
-  return `${url.pathname}${search}`
 }
 
 function normalizeExternalUrl(value: string, code: string): string {
@@ -343,10 +315,10 @@ function projectReport(input: {
   replyEmail?: string
 }): string {
   const lines = [
-    'A resident sent a private source report.',
+    'A resident reported a problem with a receipt.',
     '',
     `Problem type: ${categoryLabel(input.category)}`,
-    `Public Parish page: ${input.publicUrl}`,
+    `Receipt: ${input.publicUrl}`,
     '',
     'What they found',
     input.description,
@@ -364,11 +336,11 @@ function projectReport(input: {
 
 function categoryLabel(value: ReportCategory): string {
   const labels: Record<ReportCategory, string> = {
-    'wrong-fact': 'A fact does not match the source',
-    'broken-citation': 'A Source opens the wrong excerpt',
-    'missing-document': 'A newer official document is missing',
-    'wrong-record': 'This record belongs to another issue',
-    'importance-factor': 'A why-it-matters reason is unsupported',
+    wrong_fact: 'A fact does not match the document',
+    wrong_dollar_amount: 'A dollar amount is wrong',
+    broken_citation: 'A quote or link does not match the document',
+    newer_document: 'A newer official document changes this',
+    other: 'Something else is wrong',
   }
   return labels[value]
 }
@@ -378,7 +350,7 @@ function reportError(code: string) {
     unavailable: 'Private source reporting is unavailable right now.',
     not_found: 'This report receipt is unavailable.',
     description_bounds: 'Describe the problem in 10 to 2,000 characters.',
-    record_url: 'The attached Public Parish page is invalid.',
+    receipt: 'That receipt is not available.',
     official_url: 'Enter a valid public link to the official document.',
     rate_limited:
       'Too many reports were sent from this browser. Try again later.',

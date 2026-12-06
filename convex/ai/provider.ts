@@ -1,321 +1,255 @@
 import { parse, ValidationError } from 'convex-helpers/validators'
-import type { Validator } from 'convex/values'
+import type { GenericValidator } from 'convex/values'
 
 import type { ActionCtx } from '../_generated/server'
-import { DEFAULT_MAX_COMPLETION_TOKENS, reserveModelSpend, settleModelSpend } from './spending'
-import type { SpendingScope } from './spending'
-import { env } from '../_generated/server'
+import type { AiCallOutcome, AiRoute } from '../validators'
 import {
-  attemptFromFailure,
   fetchChatCompletion,
   isDirectFallbackEnabled,
   resolveDirectModelId,
 } from './chatCompletions'
+import type { NormalizedCompletion } from './chatCompletions'
+import type { PricedModelId } from './models'
+import { configuredModels, providerOf, servedModelAllowed } from './models'
+import type { CallLabel, Settlement } from './spending'
+import { reserveModelCall, settleModelCall } from './spending'
 import type {
-  AttemptRecord,
-  ModelRole,
-  ModelUsage,
+  ContentFailureKind,
   StructuredFailure,
   StructuredOutcome,
   StructuredRequest,
   StructuredSuccess,
 } from './types'
-import { GatewayUnavailableError, PermanentModelError } from './types'
+import {
+  GatewayUnavailableError,
+  PermanentModelError,
+  TransientModelError,
+} from './types'
 
-const EMPTY_USAGE: ModelUsage = {
-  promptTokens: null,
-  completionTokens: null,
-  totalTokens: null,
-  cachedTokens: null,
-  reasoningTokens: null,
-}
-
-function modelIdForRole(role: ModelRole): string {
-  const modelId =
-    role === 'MODEL_STRONG' ? env.MODEL_STRONG_ID : env.MODEL_FAST_ID
-  if (typeof modelId !== 'string' || modelId.length === 0) {
-    throw new PermanentModelError(
-      'model_role_not_configured',
-      `No model ID is configured for role ${role}`,
-    )
-  }
-  return modelId
-}
-
-function safeDetail(value: string): string {
-  return value.slice(0, 500)
-}
-
-type RouteResult =
-  | { kind: 'success'; success: StructuredSuccess }
-  | { kind: 'content_failure'; failure: StructuredFailure }
-
-async function runRoute(
-  route: 'ai_gateway' | 'direct_openai',
-  gatewayModelId: string,
-  request: StructuredRequest,
-  responseValidator: Validator<unknown, 'required', any>,
-  contractCheck: (parsed: unknown) => string | null,
-  recordAttempt: (attempt: AttemptRecord) => Promise<void>,
-  ctx: ActionCtx,
-  scope: SpendingScope,
-): Promise<RouteResult> {
-  const modelId =
-    route === 'direct_openai'
-      ? resolveDirectModelId(gatewayModelId)
-      : gatewayModelId
-  const startedAt = Date.now()
-
-  request = { ...request, maxCompletionTokens: request.maxCompletionTokens ?? DEFAULT_MAX_COMPLETION_TOKENS }
-  const reservation = await reserveModelSpend(ctx, scope, request.role, JSON.stringify({ messages: request.messages, schema: request.jsonSchema }), request.maxCompletionTokens!)
-  let normalized
-  try {
-    const fetched = await fetchChatCompletion(route, modelId, request)
-    if (!fetched.ok) {
-      throw new PermanentModelError(
-        'invalid_response_shape',
-        'The chat completion response was missing',
-      )
-    }
-    normalized = fetched.response
-    await settleModelSpend(ctx, reservation, request.role, normalized.usage)
-  } catch (error) {
-    const attempt = attemptFromFailure(
-      route,
-      modelId,
-      error,
-      Date.now() - startedAt,
-    )
-    await recordAttempt(attempt)
-    throw error
-  }
-  const latencyMs = Date.now() - startedAt
-
-  const buildFailure = (
-    failureKind: StructuredFailure['kind'],
-    detail: string,
-    content: string | null,
-  ): StructuredFailure => ({
-    kind: failureKind,
-    route,
-    modelId: normalized.modelId ?? modelId,
-    requestId: normalized.requestId,
-    finishReason: normalized.finishReason,
-    content,
-    detail,
-    usage: normalized.usage,
-    latencyMs,
-  })
-
-  const recordContentFailure = async (
-    failureKind: StructuredFailure['kind'],
-    detail: string,
-    content: string | null,
-  ): Promise<RouteResult> => {
-    await recordAttempt({
-      route,
-      modelId: normalized.modelId ?? modelId,
-      status: failureKind,
-      httpStatus: 200,
-      latencyMs,
-      requestId: normalized.requestId,
-      usage: normalized.usage,
-      retryAfterMs: null,
-      errorClass: failureKind,
-      errorDetail: safeDetail(detail),
-    })
-    return {
-      kind: 'content_failure',
-      failure: buildFailure(failureKind, detail, content),
-    }
-  }
-
-  if (normalized.refusal !== null) {
-    return await recordContentFailure(
-      'refusal',
-      normalized.refusal,
-      normalized.content,
-    )
-  }
-  if (normalized.finishReason === 'length') {
-    return await recordContentFailure(
-      'response_truncated',
-      'The model stopped at the completion token limit',
-      normalized.content,
-    )
-  }
-  if (normalized.finishReason === 'content_filter') {
-    return await recordContentFailure(
-      'content_filtered',
-      'The model response was stopped by a content filter',
-      normalized.content,
-    )
-  }
-  if (normalized.content === null) {
-    return await recordContentFailure(
-      'missing_content',
-      'The model returned no content',
-      null,
-    )
-  }
-
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(normalized.content)
-  } catch (error) {
-    return await recordContentFailure(
-      'malformed_json',
-      `Response was not valid JSON: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-      normalized.content,
-    )
-  }
-
-  try {
-    parse(responseValidator, parsed)
-  } catch (error) {
-    return await recordContentFailure(
-      'schema_invalid',
-      `Response did not match the requested schema: ${
-        error instanceof ValidationError ? error.message : String(error)
-      }`,
-      normalized.content,
-    )
-  }
-
-  const contractError = contractCheck(parsed)
-  if (contractError !== null) {
-    return await recordContentFailure(
-      'schema_invalid',
-      contractError,
-      normalized.content,
-    )
-  }
-
-  const success: StructuredSuccess = {
-    kind: 'success',
-    route,
-    modelId: normalized.modelId ?? modelId,
-    requestId: normalized.requestId,
-    finishReason: normalized.finishReason,
-    content: normalized.content,
-    parsed,
-    usage: normalized.usage ?? EMPTY_USAGE,
-    latencyMs,
-  }
-  await recordAttempt({
-    route,
-    modelId: success.modelId,
-    status: 'success',
-    httpStatus: 200,
-    latencyMs,
-    requestId: success.requestId,
-    usage: success.usage,
-    retryAfterMs: null,
-    errorClass: null,
-    errorDetail: null,
-  })
-  return { kind: 'success', success }
-}
+// Statuses where the provider refused before running the model. 408 is not
+// here: a timeout can arrive after inference started, so it keeps the
+// reservation charged.
+const NO_INFERENCE_STATUSES = new Set([400, 401, 403, 404, 413, 422, 425, 429])
 
 export type CompleteStructuredOptions = {
   ctx: ActionCtx
-  spendingScope?: SpendingScope
-  request: StructuredRequest
-  responseValidator: Validator<unknown, 'required', any>
-  contractCheck: (parsed: unknown) => string | null
-  onAttempt?: (attempt: AttemptRecord) => Promise<void>
+  label: CallLabel
+  request: Omit<StructuredRequest, 'role'>
+  responseValidator: GenericValidator
 }
 
+// Every model call goes through here. The env model config is checked before
+// any spend, each attempt reserves its worst-case cost first and settles to
+// the priced usage after, and only openai/* models may fall back to direct
+// OpenAI when the gateway is down.
 export async function completeStructured(
   options: CompleteStructuredOptions,
 ): Promise<StructuredOutcome> {
-  const { request, responseValidator, contractCheck, onAttempt } = options
-  const gatewayModelId = modelIdForRole(request.role)
-  const attempts: AttemptRecord[] = []
-  const recordAttempt = async (attempt: AttemptRecord) => {
-    attempts.push(attempt)
-    if (onAttempt) {
-      await onAttempt(attempt)
-    }
+  const models = configuredModels()
+  const modelId = models[options.label.role]
+  const request: StructuredRequest = {
+    ...options.request,
+    role: options.label.role,
   }
-
-  let gatewayResult: RouteResult
   try {
-    gatewayResult = await runRoute(
-      'ai_gateway',
-      gatewayModelId,
-      request,
-      responseValidator,
-      contractCheck,
-      recordAttempt,
-      options.ctx,
-      options.spendingScope ?? 'sources',
-    )
+    return await runRoute(options, 'ai_gateway', modelId, request)
   } catch (error) {
-    if (!(error instanceof GatewayUnavailableError)) {
+    if (
+      !(error instanceof GatewayUnavailableError) ||
+      !canFallBackToDirectOpenAi(modelId)
+    ) {
       throw error
     }
-    if (!isDirectFallbackEnabled()) {
-      throw error
-    }
-    const directResult = await runRoute(
-      'direct_openai',
-      gatewayModelId,
-      request,
-      responseValidator,
-      contractCheck,
-      recordAttempt,
-      options.ctx,
-      options.spendingScope ?? 'sources',
-    )
-    if (directResult.kind === 'success') {
-      return { outcome: 'success', result: directResult.success, attempts }
-    }
-    return { outcome: 'failed', failure: directResult.failure, attempts }
-  }
-
-  if (gatewayResult.kind === 'success') {
-    return { outcome: 'success', result: gatewayResult.success, attempts }
-  }
-  return {
-    outcome: 'failed',
-    failure: gatewayResult.failure,
-    attempts,
+    return await runRoute(options, 'direct_openai', modelId, request)
   }
 }
 
-export async function completeStructuredDirectFallback(
+export function canFallBackToDirectOpenAi(modelId: string): boolean {
+  return providerOf(modelId) === 'openai' && isDirectFallbackEnabled()
+}
+
+async function runRoute(
   options: CompleteStructuredOptions,
+  route: AiRoute,
+  modelId: PricedModelId,
+  request: StructuredRequest,
 ): Promise<StructuredOutcome> {
-  if (!isDirectFallbackEnabled()) {
-    throw new GatewayUnavailableError(
-      'direct_fallback_disabled',
-      'Direct OpenAI fallback is disabled',
-      null,
-      null,
-    )
-  }
-  const { request, responseValidator, contractCheck, onAttempt } = options
-  const gatewayModelId = modelIdForRole(request.role)
-  const attempts: AttemptRecord[] = []
-  const recordAttempt = async (attempt: AttemptRecord) => {
-    attempts.push(attempt)
-    if (onAttempt) await onAttempt(attempt)
-  }
-  const directResult = await runRoute(
-    'direct_openai',
-    gatewayModelId,
-    request,
-    responseValidator,
-    contractCheck,
-    recordAttempt,
+  const wireModelId =
+    route === 'direct_openai' ? resolveDirectModelId(modelId) : modelId
+  const logId = await reserveModelCall(
     options.ctx,
-    options.spendingScope ?? 'sources',
+    options.label,
+    route,
+    modelId,
+    JSON.stringify({ messages: request.messages, schema: request.jsonSchema }),
+    request.maxCompletionTokens,
   )
-  if (directResult.kind === 'success') {
-    return { outcome: 'success', result: directResult.success, attempts }
+  const startedAt = Date.now()
+  let completion: NormalizedCompletion
+  try {
+    completion = (await fetchChatCompletion(route, wireModelId, request))
+      .response
+  } catch (error) {
+    await settleModelCall(
+      options.ctx,
+      logId,
+      thrownSettlement(error, route, modelId, Date.now() - startedAt),
+    )
+    throw error
   }
-  return { outcome: 'failed', failure: directResult.failure, attempts }
+  const latencyMs = Date.now() - startedAt
+  const contentCheck = checkCompletion(completion, options.responseValidator)
+  // Settle what the call cost first, then reject a call that a model this
+  // role may not run answered.
+  const checked: Checked = servedModelAllowed(
+    options.label.role,
+    route,
+    completion.modelId,
+  )
+    ? contentCheck
+    : {
+        kind: 'unexpected_model',
+        detail: `The provider reports that ${completion.modelId ?? 'an unnamed model'} served the call, which ${options.label.role} may not run.`,
+      }
+  const settlement: Settlement = {
+    outcome: checked.kind === 'success' ? 'success' : checked.kind,
+    route,
+    requestedModel: modelId,
+    servedModel: completion.modelId,
+    usage: completion.usage,
+    latencyMs,
+    requestId: completion.requestId,
+    httpStatus: 200,
+    errorDetail: checked.kind === 'success' ? null : checked.detail,
+    noInference: false,
+  }
+  await settleModelCall(options.ctx, logId, settlement)
+
+  const servedModel = completion.modelId ?? wireModelId
+  if (checked.kind === 'success') {
+    const result: StructuredSuccess = {
+      kind: 'success',
+      route,
+      modelId: servedModel,
+      requestId: completion.requestId,
+      finishReason: completion.finishReason,
+      content: checked.content,
+      parsed: checked.parsed,
+      usage: completion.usage ?? {
+        promptTokens: null,
+        completionTokens: null,
+        totalTokens: null,
+        cachedTokens: null,
+        cacheWriteTokens: null,
+        reasoningTokens: null,
+        reportedCostUsd: null,
+      },
+      latencyMs,
+    }
+    return { outcome: 'success', result }
+  }
+  const failure: StructuredFailure = {
+    kind: checked.kind,
+    route,
+    modelId: servedModel,
+    requestId: completion.requestId,
+    finishReason: completion.finishReason,
+    content: completion.content,
+    detail: checked.detail,
+    usage: completion.usage,
+    latencyMs,
+  }
+  return { outcome: 'failed', failure }
+}
+
+type Checked =
+  | { kind: 'success'; content: string; parsed: unknown }
+  | { kind: ContentFailureKind; detail: string }
+
+export function checkCompletion(
+  completion: NormalizedCompletion,
+  validator: GenericValidator,
+): Checked {
+  if (completion.refusal !== null) {
+    return { kind: 'refusal', detail: completion.refusal.slice(0, 500) }
+  }
+  if (completion.finishReason === 'length') {
+    return {
+      kind: 'response_truncated',
+      detail: 'The model stopped at the completion token limit.',
+    }
+  }
+  if (completion.finishReason === 'content_filter') {
+    return {
+      kind: 'content_filtered',
+      detail: 'A content filter stopped the response.',
+    }
+  }
+  if (completion.content === null) {
+    return { kind: 'missing_content', detail: 'The model returned no content.' }
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(completion.content)
+  } catch (error) {
+    return {
+      kind: 'malformed_json',
+      detail: `Response was not valid JSON: ${String(error)}`.slice(0, 500),
+    }
+  }
+  try {
+    // parse drops keys the validator does not name, so stray model output
+    // never reaches the database.
+    parsed = parse(validator, parsed)
+  } catch (error) {
+    return {
+      kind: 'schema_invalid',
+      detail: `Response did not match the schema: ${
+        error instanceof ValidationError ? error.message : String(error)
+      }`.slice(0, 500),
+    }
+  }
+  return { kind: 'success', content: completion.content, parsed }
+}
+
+function thrownSettlement(
+  error: unknown,
+  route: AiRoute,
+  modelId: PricedModelId,
+  latencyMs: number,
+): Settlement {
+  let outcome: Exclude<AiCallOutcome, 'reserved'> = 'network_error'
+  let httpStatus: number | null = null
+  let noInference = false
+  if (error instanceof GatewayUnavailableError) {
+    outcome = 'gateway_unavailable'
+    httpStatus = error.httpStatus
+    noInference =
+      error.errorClass === 'ai_gateway_token' ||
+      (httpStatus !== null && NO_INFERENCE_STATUSES.has(httpStatus))
+  } else if (error instanceof TransientModelError) {
+    outcome =
+      error.errorClass === 'network_error' ? 'network_error' : 'http_transient'
+    httpStatus = error.httpStatus
+    noInference = httpStatus !== null && NO_INFERENCE_STATUSES.has(httpStatus)
+  } else if (error instanceof PermanentModelError) {
+    outcome = 'http_permanent'
+    httpStatus = error.httpStatus
+    noInference = httpStatus !== null && NO_INFERENCE_STATUSES.has(httpStatus)
+  }
+  return {
+    outcome,
+    route,
+    requestedModel: modelId,
+    servedModel: null,
+    usage: null,
+    latencyMs,
+    requestId: null,
+    httpStatus,
+    errorDetail: (error instanceof Error ? error.message : String(error)).slice(
+      0,
+      500,
+    ),
+    noInference,
+  }
 }

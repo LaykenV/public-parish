@@ -2,7 +2,7 @@ name: Verify
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened]
 
 concurrency:
   group: verify-${{ github.event.pull_request.number }}
@@ -65,7 +65,7 @@ jobs:
       - name: Build the development frontend
         run: npm run build
 
-      - name: Share the frontend with browser jobs
+      - name: Share the frontend with the final check
         uses: actions/upload-artifact@v4
         with:
           name: frontend-build-${{ github.event.pull_request.head.sha }}
@@ -73,76 +73,9 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  browser:
-    needs: build
-    if: contains(github.event.pull_request.labels.*.name, 'development-certification')
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        suite:
-          - name: resident
-            config: playwright.config.ts
-          - name: reading
-            config: playwright.fixtures.config.ts
-          - name: owner
-            config: playwright.owner.config.ts
-        browser:
-          - project: desktop-chromium
-            engine: chromium
-          - project: mobile-webkit
-            engine: webkit
-    name: Browser ${{ matrix.suite.name }} / ${{ matrix.browser.project }}
-    steps:
-      - name: Check out the pull request
-        uses: actions/checkout@v4
-
-      - name: Use Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Use npm 11.6.2
-        run: npm install --global npm@11.6.2
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Download the development frontend
-        uses: actions/download-artifact@v4
-        with:
-          name: frontend-build-${{ github.event.pull_request.head.sha }}
-          path: dist/client
-
-      - name: Install the browser engine
-        run: npx playwright install --with-deps ${{ matrix.browser.engine }}
-
-      - name: Check browser journeys
-        run: npx playwright test --config ${{ matrix.suite.config }} --project ${{ matrix.browser.project }}
-
-      - name: Preserve browser screenshots and videos
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: parish-feed-${{ matrix.suite.name }}-${{ matrix.browser.project }}-${{ github.event.pull_request.head.sha }}
-          path: |
-            test-results/**/*.png
-            test-results/**/*.webm
-          if-no-files-found: ignore
-
-      - name: Preserve browser failure evidence
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: browser-failure-${{ matrix.suite.name }}-${{ matrix.browser.project }}-${{ github.event.pull_request.head.sha }}
-          path: test-results
-          if-no-files-found: ignore
-
   # Keep one final check and publish the familiar artifact only after all gates pass.
   verify:
-    needs: [checks, build, browser]
+    needs: [checks, build]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -151,16 +84,9 @@ jobs:
         env:
           CHECKS_RESULT: ${{ needs.checks.result }}
           BUILD_RESULT: ${{ needs.build.result }}
-          BROWSER_RESULT: ${{ needs.browser.result }}
-          BROWSER_REQUIRED: ${{ contains(github.event.pull_request.labels.*.name, 'development-certification') }}
         run: |
           test "$CHECKS_RESULT" = success
           test "$BUILD_RESULT" = success
-          if [ "$BROWSER_REQUIRED" = true ]; then
-            test "$BROWSER_RESULT" = success
-          else
-            test "$BROWSER_RESULT" = skipped
-          fi
 
       - name: Download the verified development frontend
         uses: actions/download-artifact@v4

@@ -1,12 +1,9 @@
 import { getServiceToken } from 'convex/server'
 
 import { env } from '../_generated/server'
-import type {
-  AiRoute,
-  AttemptRecord,
-  ModelUsage,
-  StructuredRequest,
-} from './types'
+import type { AiRoute } from '../validators'
+import { providerOf } from './models'
+import type { ModelUsage, StructuredRequest } from './types'
 import {
   GatewayUnavailableError,
   PermanentModelError,
@@ -43,10 +40,14 @@ type CompletionResponseBody = {
     message?: { content?: unknown; refusal?: unknown }
   }>
   usage?: {
+    cost?: unknown
     prompt_tokens?: unknown
     completion_tokens?: unknown
     total_tokens?: unknown
-    prompt_tokens_details?: { cached_tokens?: unknown }
+    prompt_tokens_details?: {
+      cached_tokens?: unknown
+      cache_write_tokens?: unknown
+    }
     completion_tokens_details?: { reasoning_tokens?: unknown }
   }
 }
@@ -110,11 +111,14 @@ export function resolveDirectModelId(gatewayModelId: string): string {
     : gatewayModelId
 }
 
-function buildRequestBody(
+// Each provider gets only the fields it takes. Live checks on dev (December
+// 2026): the gateway honors strict json_schema and reasoning_effort for
+// google/gemini-4-neon, and `store` is OpenAI's own retention switch.
+export function buildRequestBody(
   modelId: string,
   request: StructuredRequest,
 ): Record<string, unknown> {
-  return {
+  const body: Record<string, unknown> = {
     model: modelId,
     messages: request.messages,
     response_format: {
@@ -126,11 +130,12 @@ function buildRequestBody(
       },
     },
     reasoning_effort: request.reasoningEffort,
-    ...(request.maxCompletionTokens === undefined
-      ? {}
-      : { max_completion_tokens: request.maxCompletionTokens }),
-    store: false,
+    max_completion_tokens: request.maxCompletionTokens,
   }
+  // Direct OpenAI IDs have no provider prefix.
+  const provider = modelId.includes('/') ? providerOf(modelId) : 'openai'
+  if (provider === 'openai') body.store = false
+  return body
 }
 
 async function readErrorBody(response: Response): Promise<GatewayErrorBody> {
@@ -146,7 +151,7 @@ export async function fetchChatCompletion(
   route: AiRoute,
   modelId: string,
   request: StructuredRequest,
-): Promise<{ ok: true; response: NormalizedCompletion } | { ok: false }> {
+): Promise<{ ok: true; response: NormalizedCompletion }> {
   let authorization: string
   let endpointUrl: string
   if (route === 'ai_gateway') {
@@ -154,7 +159,7 @@ export async function fetchChatCompletion(
       authorization = `Bearer ${await mintGatewayToken()}`
     } catch (error) {
       throw new GatewayUnavailableError(
-        'ai_gateway_unavailable',
+        'ai_gateway_token',
         `Could not mint an AI Gateway service token: ${
           error instanceof Error ? error.message : String(error)
         }`.slice(0, 500),
@@ -289,75 +294,15 @@ export async function fetchChatCompletion(
               cachedTokens: optionalInt(
                 body.usage.prompt_tokens_details?.cached_tokens,
               ),
+              cacheWriteTokens: optionalInt(
+                body.usage.prompt_tokens_details?.cache_write_tokens,
+              ),
               reasoningTokens: optionalInt(
                 body.usage.completion_tokens_details?.reasoning_tokens,
               ),
+              reportedCostUsd: optionalInt(body.usage.cost),
             }
           : null,
     },
-  }
-}
-
-export function attemptFromFailure(
-  route: AiRoute,
-  modelId: string,
-  error: unknown,
-  latencyMs: number,
-): AttemptRecord {
-  if (error instanceof GatewayUnavailableError) {
-    return {
-      route,
-      modelId,
-      status: 'gateway_unavailable',
-      httpStatus: error.httpStatus,
-      latencyMs,
-      requestId: null,
-      usage: null,
-      retryAfterMs: error.retryAfterMs,
-      errorClass: error.errorClass,
-      errorDetail: error.message,
-    }
-  }
-  if (error instanceof TransientModelError) {
-    const status =
-      error.errorClass === 'network_error' ? 'network_error' : 'http_transient'
-    return {
-      route,
-      modelId,
-      status,
-      httpStatus: error.httpStatus,
-      latencyMs,
-      requestId: null,
-      usage: null,
-      retryAfterMs: error.retryAfterMs,
-      errorClass: error.errorClass,
-      errorDetail: error.message,
-    }
-  }
-  if (error instanceof PermanentModelError) {
-    return {
-      route,
-      modelId,
-      status: 'http_permanent',
-      httpStatus: error.httpStatus,
-      latencyMs,
-      requestId: null,
-      usage: null,
-      retryAfterMs: null,
-      errorClass: error.errorClass,
-      errorDetail: error.message,
-    }
-  }
-  return {
-    route,
-    modelId,
-    status: 'network_error',
-    httpStatus: null,
-    latencyMs,
-    requestId: null,
-    usage: null,
-    retryAfterMs: null,
-    errorClass: 'unexpected',
-    errorDetail: error instanceof Error ? error.message : String(error),
   }
 }

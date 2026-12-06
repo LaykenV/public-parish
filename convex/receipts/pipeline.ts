@@ -1,0 +1,467 @@
+import type { Infer } from 'convex/values'
+import { v } from 'convex/values'
+
+import { internal } from '../_generated/api'
+import type { Doc, Id } from '../_generated/dataModel'
+import type { ActionCtx } from '../_generated/server'
+import { internalAction } from '../_generated/server'
+import { completeStructured } from '../ai/provider'
+import type { ReasoningEffort } from '../ai/types'
+import type { ReceiptDraft } from '../validators'
+import { reviewState } from '../validators'
+import {
+  buildExtractionMessages,
+  EXTRACTION_JSON_SCHEMA,
+  EXTRACTION_PROMPT_VERSION,
+  extractionResult,
+  MAX_RECEIPTS_PER_DOCUMENT,
+} from './extractionPrompt'
+import type { ExtractionResult } from './extractionPrompt'
+import {
+  buildReviewMessages,
+  REVIEW_JSON_SCHEMA,
+  REVIEW_PROMPT_VERSION,
+  reviewResult,
+} from './reviewPrompt'
+import type { ReviewResult } from './reviewPrompt'
+import { deriveCitations } from './locators'
+import { draftStatements } from './statements'
+import type { documentForPipeline } from './store'
+import {
+  checkDraft,
+  decideReviewState,
+  normalizeDraft,
+  slugify,
+} from './validation'
+import type { ReviewDecision, ReviewInput } from './validation'
+
+type PipelineDocument = Infer<typeof documentForPipeline>
+
+// Measured on dev on 2026-12-06 over the three smoke fixtures with
+// extraction prompt .4. 'low' and 'medium' each verified the same two of
+// three receipts. 'low' cost about $0.08 per document ($0.06 extraction,
+// $0.02 review). 'medium' cost about $0.13 ($0.11 extraction, $0.02 review),
+// almost all of the difference in Gemini thinking tokens. 'low' is the
+// cheaper setting that verifies.
+export const EXTRACTION_REASONING_EFFORT: ReasoningEffort = 'low'
+const EXTRACTION_MAX_COMPLETION_TOKENS = 24_000
+const REVIEW_MAX_COMPLETION_TOKENS = 16_000
+
+export const pipelineSummary = v.object({
+  status: v.union(
+    v.literal('extracted'),
+    v.literal('no_receipts'),
+    v.literal('failed'),
+    v.literal('skipped'),
+  ),
+  detail: v.optional(v.string()),
+  receipts: v.array(
+    v.object({
+      receiptId: v.id('receipts'),
+      slug: v.string(),
+      reviewState,
+      reviewNotes: v.string(),
+    }),
+  ),
+})
+type PipelineSummary = Infer<typeof pipelineSummary>
+
+// Wave 3 ingestion calls this for each new document.
+export const processDocument = internalAction({
+  args: { documentId: v.id('sourceDocuments') },
+  returns: pipelineSummary,
+  handler: async (ctx, args) => await processDocumentWith(ctx, args.documentId),
+})
+
+export type ProcessOptions = { extractionEffort?: ReasoningEffort }
+
+export async function processDocumentWith(
+  ctx: ActionCtx,
+  documentId: Id<'sourceDocuments'>,
+  options: ProcessOptions = {},
+): Promise<PipelineSummary> {
+  const attemptId = randomCode()
+  const claimed = await ctx.runMutation(internal.receipts.store.claimDocument, {
+    documentId,
+    attemptId,
+  })
+  if (!claimed) {
+    return {
+      status: 'skipped',
+      detail:
+        'The document is missing, already running, or already has receipts.',
+      receipts: [],
+    }
+  }
+  const complete = async (
+    status: 'extracted' | 'no_receipts' | 'failed',
+    detail: string | undefined,
+    receipts: SavedDraft[] = [],
+  ): Promise<PipelineSummary> => {
+    const saved = await ctx.runMutation(
+      internal.receipts.store.completeDocument,
+      {
+        documentId,
+        attemptId,
+        status,
+        ...(detail === undefined ? {} : { detail }),
+        receipts,
+      },
+    )
+    if (saved === null) {
+      return {
+        status: 'skipped',
+        detail:
+          'A newer run took over this document after its claim expired, so this run saved nothing.',
+        receipts: [],
+      }
+    }
+    return {
+      status,
+      ...(detail === undefined ? {} : { detail }),
+      receipts: saved.map((row, index) => ({
+        ...row,
+        reviewState: receipts[index].receipt.reviewState,
+        reviewNotes: receipts[index].receipt.reviewNotes,
+      })),
+    }
+  }
+
+  const document = await ctx.runQuery(internal.receipts.store.loadDocument, {
+    documentId,
+  })
+  if (!document) {
+    return await complete('failed', 'The document or its source is missing.')
+  }
+
+  let extraction: { result: ExtractionResult; modelId: string }
+  try {
+    const outcome = await extract(
+      ctx,
+      document,
+      options.extractionEffort ?? EXTRACTION_REASONING_EFFORT,
+    )
+    if (outcome.kind === 'failed') {
+      return await complete('failed', outcome.detail)
+    }
+    extraction = outcome
+  } catch (error) {
+    return await complete('failed', `Extraction stopped: ${errorText(error)}`)
+  }
+
+  const drafts = extraction.result.receipts
+    .slice(0, MAX_RECEIPTS_PER_DOCUMENT)
+    .map(normalizeDraft)
+  if (drafts.length === 0) {
+    return await complete(
+      'no_receipts',
+      extraction.result.emptyReason ?? 'The model found nothing to report.',
+    )
+  }
+
+  const toSave: SavedDraft[] = []
+  for (const draft of drafts) {
+    const reviewed = await reviewAndDecide(ctx, document, draft)
+    toSave.push({
+      baseSlug: slugify(draft.headline),
+      receipt: receiptFields(document, draft, extraction.modelId, reviewed),
+    })
+  }
+  try {
+    // One mutation saves every receipt and the document status together.
+    return await complete('extracted', undefined, toSave)
+  } catch (error) {
+    return await complete(
+      'failed',
+      `Saving receipts failed: ${errorText(error)}`,
+    )
+  }
+}
+
+type SavedDraft = {
+  baseSlug: string
+  receipt: ReturnType<typeof receiptFields>
+}
+
+async function extract(
+  ctx: ActionCtx,
+  document: PipelineDocument,
+  reasoningEffort: ReasoningEffort,
+): Promise<
+  | { kind: 'ok'; result: ExtractionResult; modelId: string }
+  | { kind: 'failed'; detail: string }
+> {
+  const outcome = await completeStructured({
+    ctx,
+    label: {
+      scope: 'sources',
+      role: 'MODEL_PRIMARY',
+      purpose: 'receipt_extraction',
+      documentId: document.documentId,
+    },
+    request: {
+      messages: buildExtractionMessages(
+        {
+          sourceName: document.sourceName,
+          jurisdictionSlug: document.jurisdictionSlug,
+          sourceCategory: document.sourceCategory,
+          title: document.title,
+          url: document.url,
+          publishedDate: document.publishedDate,
+          text: document.text,
+          textTruncated: document.textTruncated,
+        },
+        randomCode(),
+      ),
+      schemaName: 'receipt_extraction',
+      jsonSchema: EXTRACTION_JSON_SCHEMA,
+      reasoningEffort,
+      maxCompletionTokens: EXTRACTION_MAX_COMPLETION_TOKENS,
+    },
+    responseValidator: extractionResult,
+  })
+  if (outcome.outcome === 'failed') {
+    return {
+      kind: 'failed',
+      detail: `Extraction ${outcome.failure.kind}: ${outcome.failure.detail}`,
+    }
+  }
+  return {
+    kind: 'ok',
+    result: outcome.result.parsed as ExtractionResult,
+    modelId: outcome.result.modelId,
+  }
+}
+
+export type ReviewedDraft = {
+  decision: ReviewDecision
+  reviewModel: string | null
+}
+
+// Checks the draft in code, sends the statements of a clean draft to the
+// reviewer, then checks the reviewer's answer in code. A reviewer failure
+// leaves the receipt pending.
+export async function reviewAndDecide(
+  ctx: ActionCtx,
+  document: Pick<PipelineDocument, 'documentId' | 'text'>,
+  draft: ReceiptDraft,
+): Promise<ReviewedDraft> {
+  const statements = draftStatements(draft)
+  const draftProblems = checkDraft(draft, document.text)
+  const decide = (review: ReviewInput) =>
+    decideReviewState({
+      draft,
+      draftProblems,
+      statements,
+      review,
+      documentText: document.text,
+    })
+  if (draftProblems.length > 0) {
+    return { decision: decide({ kind: 'skipped' }), reviewModel: null }
+  }
+  let review: ReviewInput
+  let reviewModel: string | null = null
+  try {
+    const outcome = await completeStructured({
+      ctx,
+      label: {
+        scope: 'sources',
+        role: 'MODEL_REVIEW',
+        purpose: 'receipt_review',
+        documentId: document.documentId,
+      },
+      request: {
+        messages: buildReviewMessages(document.text, statements, randomCode()),
+        schemaName: 'receipt_review',
+        jsonSchema: REVIEW_JSON_SCHEMA,
+        reasoningEffort: 'high',
+        maxCompletionTokens: REVIEW_MAX_COMPLETION_TOKENS,
+      },
+      responseValidator: reviewResult,
+    })
+    if (outcome.outcome === 'success') {
+      review = {
+        kind: 'finished',
+        result: outcome.result.parsed as ReviewResult,
+      }
+      reviewModel = outcome.result.modelId
+    } else {
+      review = {
+        kind: 'failed',
+        detail: `${outcome.failure.kind}: ${outcome.failure.detail}`,
+      }
+      reviewModel = outcome.failure.modelId
+    }
+  } catch (error) {
+    review = { kind: 'failed', detail: errorText(error) }
+  }
+  return { decision: decide(review), reviewModel }
+}
+
+export function receiptFields(
+  document: PipelineDocument,
+  draft: ReceiptDraft,
+  extractionModel: string,
+  reviewed: ReviewedDraft,
+) {
+  const { decision } = reviewed
+  return {
+    sourceId: document.sourceId,
+    documentId: document.documentId,
+    jurisdictionSlug: document.jurisdictionSlug,
+    category: draft.category,
+    headline: draft.headline,
+    tldrBullets: draft.tldrBullets,
+    moneyImpact: {
+      summary: draft.moneyImpact.summary,
+      ...(draft.moneyImpact.amountUsd === null
+        ? {}
+        : { amountUsd: draft.moneyImpact.amountUsd }),
+    },
+    ...(draft.whoIsAffected === null
+      ? {}
+      : { whoIsAffected: draft.whoIsAffected }),
+    status: draft.status,
+    nextDeadline: {
+      ...(draft.nextDeadline.date === null
+        ? {}
+        : { date: draft.nextDeadline.date }),
+      ...(draft.nextDeadline.action === null
+        ? {}
+        : { action: draft.nextDeadline.action }),
+    },
+    citizenHeatScore: decision.heat.score,
+    heatSignals: decision.heat.signals,
+    heatReason: draft.heatReason,
+    heatModelScore: decision.heat.modelScore,
+    heatModelSignals: draft.heatSignals,
+    // Code finds the page or section from markers in the record. The model
+    // never supplies it.
+    citations: deriveCitations(draft.citations, {
+      extractedText: document.text,
+      url: document.url,
+    }),
+    videoBrief: {
+      hook: draft.videoBrief.hook,
+      beats: draft.videoBrief.beats,
+      ...(draft.videoBrief.angle === null
+        ? {}
+        : { angle: draft.videoBrief.angle }),
+    },
+    reviewState: decision.reviewState,
+    extractionModel,
+    ...(reviewed.reviewModel === null
+      ? {}
+      : { reviewModel: reviewed.reviewModel }),
+    reviewNotes: decision.reviewNotes.slice(0, 4_000),
+    promptVersions: {
+      extraction: EXTRACTION_PROMPT_VERSION,
+      review: REVIEW_PROMPT_VERSION,
+    },
+    searchText: [
+      draft.headline,
+      ...draft.tldrBullets,
+      draft.moneyImpact.summary,
+      draft.whoIsAffected ?? '',
+      document.sourceName,
+      document.title,
+    ]
+      .filter((part) => part.length > 0)
+      .join('\n'),
+  }
+}
+
+// Rebuilds the draft a stored receipt came from, for a review retry. The
+// model's own heat score and signals go back in, so the retry checks the
+// same draft the first attempt checked and the band is recomputed fresh.
+// heatSignals is only what survived code's checks; a receipt whose one
+// signal was dropped would otherwise come back with none and be flagged
+// before review.
+export function draftFromReceipt(receipt: Doc<'receipts'>): ReceiptDraft {
+  return {
+    headline: receipt.headline,
+    category: receipt.category,
+    tldrBullets: receipt.tldrBullets,
+    moneyImpact: {
+      amountUsd: receipt.moneyImpact.amountUsd ?? null,
+      summary: receipt.moneyImpact.summary,
+    },
+    whoIsAffected: receipt.whoIsAffected ?? null,
+    status: receipt.status,
+    nextDeadline: {
+      date: receipt.nextDeadline.date ?? null,
+      action: receipt.nextDeadline.action ?? null,
+    },
+    citizenHeatScore: receipt.heatModelScore,
+    heatSignals: receipt.heatModelSignals ?? receipt.heatSignals,
+    heatReason: receipt.heatReason,
+    citations: receipt.citations.map(({ quote }) => ({ quote })),
+    videoBrief: {
+      hook: receipt.videoBrief.hook,
+      beats: receipt.videoBrief.beats,
+      angle: receipt.videoBrief.angle ?? null,
+    },
+  }
+}
+
+export const reviewRetrySummary = v.object({
+  status: v.union(v.literal('reviewed'), v.literal('skipped')),
+  reviewState: v.optional(reviewState),
+  reviewNotes: v.optional(v.string()),
+})
+
+// Re-runs review for a receipt left pending by a reviewer failure, without
+// extracting again. Wave 3 finds these with store.pendingReviews.
+export const retryReview = internalAction({
+  args: { receiptId: v.id('receipts') },
+  returns: reviewRetrySummary,
+  handler: async (ctx, args): Promise<Infer<typeof reviewRetrySummary>> => {
+    const attemptId = randomCode()
+    const found = await ctx.runMutation(
+      internal.receipts.store.claimPendingReview,
+      { receiptId: args.receiptId, attemptId },
+    )
+    if (!found) return { status: 'skipped' }
+    const draft = draftFromReceipt(found.receipt)
+    const reviewed = await reviewAndDecide(
+      ctx,
+      { documentId: found.receipt.documentId, text: found.documentText },
+      draft,
+    )
+    const { decision } = reviewed
+    const applied = await ctx.runMutation(
+      internal.receipts.store.applyRetriedReview,
+      {
+        receiptId: args.receiptId,
+        attemptId,
+        reviewState: decision.reviewState,
+        reviewNotes: decision.reviewNotes.slice(0, 4_000),
+        ...(reviewed.reviewModel === null
+          ? {}
+          : { reviewModel: reviewed.reviewModel }),
+        citizenHeatScore: decision.heat.score,
+        heatSignals: decision.heat.signals,
+        reviewPromptVersion: REVIEW_PROMPT_VERSION,
+      },
+    )
+    if (!applied) return { status: 'skipped' }
+    return {
+      status: 'reviewed',
+      reviewState: decision.reviewState,
+      reviewNotes: decision.reviewNotes,
+    }
+  },
+})
+
+// A random code for attempt IDs and for the marker lines around untrusted
+// text, so a document cannot fake the end of its own fence.
+function randomCode(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(8))
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(
+    '',
+  )
+}
+
+function errorText(error: unknown): string {
+  return (error instanceof Error ? error.message : String(error)).slice(0, 500)
+}

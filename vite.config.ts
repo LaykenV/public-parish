@@ -5,7 +5,6 @@ import { tanstackStart } from '@tanstack/react-start/plugin/vite'
 
 import viteReact from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
-import { wgslVitePlugin } from '@vgpu/wgsl/loader-vite'
 
 const config = defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
@@ -22,9 +21,8 @@ const config = defineConfig(({ command, mode }) => {
   return {
     resolve: { tsconfigPaths: true },
     plugins: [
-      ...(mode === 'browser-test' ? [] : [devtools()]),
+      devtools(),
       tailwindcss(),
-      wgslVitePlugin(),
       tanstackStart({
         spa: {
           enabled: true,
