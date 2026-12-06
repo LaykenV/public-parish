@@ -46,7 +46,8 @@ adapters are not built yet. Production still runs v1 until the cutover.
 
 ## Validation
 
-Run `npm run verify` (typecheck, test, build, lint) locally. CI runs it again.
+Run `npm run verify` (typecheck, test, build, lint) locally. CI runs the
+same four checks across two jobs.
 
 ## Pull requests
 

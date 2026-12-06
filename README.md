@@ -32,7 +32,7 @@ the generated `.env.local`.
 ## Verify it
 
 `npm run verify` runs the typecheck, unit tests, build and lint. CI runs the
-same command on every PR.
+same four checks on every PR, split across two jobs.
 
 ## Deploys
 
