@@ -28,7 +28,7 @@ export function BudgetGauges({ now }: { now: number }) {
     <>
       <h2 className="section-head label">AI budget</h2>
       {overview === undefined ? (
-        <div className="placeholder-bar mt-4 h-24" />
+        <div className="bg-rule mt-4 h-24" />
       ) : (
         <>
           {overview.guardEnabled ? null : (

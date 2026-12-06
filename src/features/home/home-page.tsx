@@ -1,4 +1,4 @@
-import { useNavigate } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { usePaginatedQuery, useQuery } from 'convex/react'
 import { useState } from 'react'
 
@@ -8,10 +8,20 @@ import { AlertSignup } from '../../components/alert-signup'
 import { ExternalLink } from '../../components/external-link'
 import { EntryPlaceholders, ReceiptEntry } from '../../components/receipt-entry'
 import { Section } from '../../components/section'
-import { TrackerTile } from '../../components/tracker-tile'
-import { PLACE_PILLS, placeTargets } from './places'
+import { CATEGORY_LABELS, PLACES } from '../../lib/labels'
 
 const PAGE_SIZE = 10
+
+const PLACE_PILLS: Array<{
+  label: string
+  place: JurisdictionSlug | undefined
+}> = [
+  { label: 'All Louisiana', place: undefined },
+  { label: 'Statewide Money', place: 'louisiana' },
+  { label: 'Lafayette', place: 'lafayette-parish' },
+  { label: 'Rapides', place: 'rapides-parish' },
+  { label: 'East Baton Rouge', place: 'east-baton-rouge-parish' },
+]
 
 // One DOM instance of each block. Grid areas move them into two columns
 // at 1024px and up.
@@ -20,7 +30,7 @@ export function HomePage({ place }: { place: JurisdictionSlug | undefined }) {
   return (
     <div className="lg:grid lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:grid-rows-[auto_auto_auto_auto_1fr] lg:gap-x-12 lg:[grid-template-areas:'hero_hero'_'pills_pills'_'feed_trackers'_'feed_alerts'_'feed_.']">
       <div className="lg:[grid-area:hero]">
-        <h1 className="max-w-[18ch] text-[34px] leading-[1.06] font-black tracking-[-0.02em] lg:text-[56px]">
+        <h1 className="text-[30px] leading-[1.08] font-black tracking-[-0.02em] lg:max-w-[18ch] lg:text-[56px] lg:leading-[1.06]">
           What Louisiana government is actually doing with your money.
         </h1>
         <p className="mt-3 max-w-[42ch] font-serif text-[18px] leading-[1.55] text-ink-soft">
@@ -68,7 +78,14 @@ export function HomePage({ place }: { place: JurisdictionSlug | undefined }) {
         <p className="mb-3 text-[17px] font-semibold">
           Get an email when something big drops in your parish.
         </p>
-        <AlertSignup cadence="instant" targets={placeTargets(place)} />
+        {/* All Louisiana follows every place. */}
+        <AlertSignup
+          cadence="instant"
+          targets={(place ? [place] : PLACES).map((slug) => ({
+            targetType: 'jurisdiction',
+            targetKey: slug,
+          }))}
+        />
       </Section>
     </div>
   )
@@ -77,12 +94,36 @@ export function HomePage({ place }: { place: JurisdictionSlug | undefined }) {
 function TrackerStrip() {
   const trackers = useQuery(api.trackers.featured)
   if (trackers === undefined) {
-    return <div className="placeholder-bar h-[148px] w-full" />
+    return <div className="h-[92px] w-full bg-rule lg:h-[148px]" />
   }
+  // Phones get the title and the total. The category and status show from
+  // 1024px, so the first receipt stays on the first screen.
   return (
     <div className="scroll-row -mx-4 flex snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto px-4 pb-2 sm:-mx-6 sm:scroll-px-6 sm:px-6 lg:mx-0 lg:flex-col lg:overflow-visible lg:px-0">
       {trackers.map((tracker) => (
-        <TrackerTile key={tracker._id} tracker={tracker} />
+        <Link
+          className="press block w-[240px] flex-none snap-start border-[1.5px] border-ink bg-paper p-3 text-ink no-underline hover:bg-tape lg:w-auto lg:p-4"
+          key={tracker._id}
+          params={{ slug: tracker.slug }}
+          to="/tracker/$slug"
+        >
+          <span className="label hidden text-ink-soft lg:block">
+            {CATEGORY_LABELS[tracker.category]}
+          </span>
+          <span className="line-clamp-2 text-[17px] leading-[1.2] font-extrabold tracking-[-0.01em] lg:mt-2 lg:text-[18px]">
+            {tracker.title}
+          </span>
+          <span className="figure mt-2 block text-[17px] lg:mt-3">
+            {tracker.totalDollarsLabel.startsWith('$') ? (
+              <span className="hl">{tracker.totalDollarsLabel}</span>
+            ) : (
+              tracker.totalDollarsLabel
+            )}
+          </span>
+          <span className="mt-1 hidden text-[15px] text-ink-soft lg:block">
+            {tracker.statusLabel}
+          </span>
+        </Link>
       ))}
     </div>
   )

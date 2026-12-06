@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router'
 
 import { ExternalLink } from './external-link'
+import { PageTitle } from './section'
 
 const WIDTHS = {
   reading: 'max-w-[680px]',
@@ -56,7 +57,7 @@ export function SiteShell({
         <div className={`mx-auto w-full ${WIDTHS[width]}`}>{children}</div>
       </main>
       <footer className="border-t border-rule px-4 sm:px-6">
-        <div className="mx-auto max-w-[1200px] py-6 text-[15px] text-ink-soft">
+        <div className="mx-auto max-w-[1200px] pt-6 pb-3 text-[15px] text-ink-soft">
           <p>
             Public Parish is free, non-partisan, and built by{' '}
             <ExternalLink href="https://www.varholdt.com">
@@ -64,8 +65,10 @@ export function SiteShell({
             </ExternalLink>
             .
           </p>
-          <p className="mt-2">
-            <Link to="/privacy">Privacy</Link>
+          <p>
+            <Link className="inline-flex min-h-11 items-center" to="/privacy">
+              Privacy
+            </Link>
           </p>
         </div>
       </footer>
@@ -76,9 +79,7 @@ export function SiteShell({
 export function NotFound() {
   return (
     <SiteShell>
-      <h1 className="text-[34px] leading-[1.1] font-black tracking-[-0.02em]">
-        Page not found
-      </h1>
+      <PageTitle>Page not found</PageTitle>
       <p className="reading mt-4">
         This page is not here. <Link to="/">Go to the home page</Link>.
       </p>
@@ -89,9 +90,7 @@ export function NotFound() {
 export function RouteError() {
   return (
     <SiteShell>
-      <h1 className="text-[34px] leading-[1.1] font-black tracking-[-0.02em]">
-        Something went wrong
-      </h1>
+      <PageTitle>Something went wrong</PageTitle>
       <p className="reading mt-4">
         Reload the page. If it keeps happening, try again later.
       </p>

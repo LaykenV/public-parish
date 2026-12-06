@@ -3,7 +3,6 @@ import { useQuery } from 'convex/react'
 
 import { api } from '../../../convex/_generated/api'
 import { AlertSignup } from '../../components/alert-signup'
-import { TotalLabel } from '../../components/money'
 import { EntryPlaceholders, ReceiptEntry } from '../../components/receipt-entry'
 import { Section } from '../../components/section'
 import { formatTimestamp } from '../../lib/format'
@@ -22,9 +21,9 @@ export function TrackerPage({
   if (tracker === undefined) {
     return (
       <div aria-busy="true" aria-label="Loading tracker">
-        <div className="placeholder-bar h-3 w-48" />
-        <div className="placeholder-bar mt-4 h-9 w-full" />
-        <div className="placeholder-bar mt-8 h-32 w-full" />
+        <div className="bg-rule h-3 w-48" />
+        <div className="bg-rule mt-4 h-9 w-full" />
+        <div className="bg-rule mt-8 h-32 w-full" />
       </div>
     )
   }
@@ -52,7 +51,11 @@ export function TrackerPage({
       <dl className="mt-6 grid border-y-2 border-ink sm:grid-cols-3">
         <Cell label="Total so far">
           <span className="figure text-[28px] leading-tight">
-            <TotalLabel label={tracker.totalDollarsLabel} />
+            {tracker.totalDollarsLabel.startsWith('$') ? (
+              <span className="hl">{tracker.totalDollarsLabel}</span>
+            ) : (
+              tracker.totalDollarsLabel
+            )}
           </span>
         </Cell>
         <Cell label="Status">
@@ -112,10 +115,10 @@ function TrackerReceipts({ slug }: { slug: string }) {
         <ol>
           {receipts.map((receipt) => (
             <li
-              className="sm:grid sm:grid-cols-[7.5rem_minmax(0,1fr)] sm:gap-4"
+              className="max-sm:[&>article]:pt-2 sm:grid sm:grid-cols-[7.5rem_minmax(0,1fr)] sm:gap-4"
               key={receipt._id}
             >
-              <p className="pt-5 font-mono text-[15px] text-ink-soft sm:border-b sm:border-rule">
+              <p className="pt-4 font-mono text-[15px] text-ink-soft sm:border-b sm:border-rule sm:pt-5">
                 {formatTimestamp(receipt.publishedAt)}
               </p>
               <ReceiptEntry receipt={receipt} />

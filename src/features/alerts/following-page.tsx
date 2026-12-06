@@ -5,15 +5,8 @@ import { api } from '../../../convex/_generated/api'
 import type { JurisdictionSlug } from '../../../convex/validators'
 import { AlertSignup } from '../../components/alert-signup'
 import { PageTitle, Section } from '../../components/section'
-import { PLACES } from '../../lib/labels'
+import { PLACES, PLACE_LABELS } from '../../lib/labels'
 import type { FollowTarget } from '../../lib/types'
-
-const PLACE_CHOICES: Record<JurisdictionSlug, string> = {
-  louisiana: 'Statewide money',
-  'lafayette-parish': 'Lafayette Parish',
-  'rapides-parish': 'Rapides Parish',
-  'east-baton-rouge-parish': 'East Baton Rouge Parish',
-}
 
 function toggle(list: Array<string>, value: string, on: boolean) {
   return on ? [...new Set([...list, value])] : list.filter((v) => v !== value)
@@ -67,7 +60,7 @@ export function FollowingPage({
                 type="checkbox"
               />
               <span className="text-[17px] font-bold">
-                {PLACE_CHOICES[slug]}
+                {slug === 'louisiana' ? 'Statewide money' : PLACE_LABELS[slug]}
               </span>
             </label>
           ))}
@@ -77,7 +70,7 @@ export function FollowingPage({
         <fieldset className="space-y-2">
           <legend className="sr-only">Trackers</legend>
           {trackers === undefined ? (
-            <div className="placeholder-bar h-[52px]" />
+            <div className="bg-rule h-[52px]" />
           ) : (
             trackers.map((item) => (
               <label className="choice" key={item._id}>
@@ -108,7 +101,7 @@ export function FollowingPage({
           <legend className="sr-only">How often</legend>
           {(
             [
-              ['instant', 'Instant (high-heat only)'],
+              ['instant', 'Instant (major items only)'],
               ['weekly', 'Weekly roundup'],
             ] as const
           ).map(([value, label]) => (

@@ -2,7 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 
 import { SiteShell } from '../components/site-shell'
 import { HomePage } from '../features/home/home-page'
-import { parsePlace } from '../features/home/places'
+import { parsePlace } from '../lib/labels'
 
 export const Route = createFileRoute('/')({
   validateSearch: (search: Record<string, unknown>) => {

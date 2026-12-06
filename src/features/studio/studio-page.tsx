@@ -40,7 +40,7 @@ export function StudioPage({ tab, slug }: { tab: StudioTab; slug?: string }) {
   const user = useQuery(api.auth.currentUser)
   const { signOut } = useAuthActions()
   if (user === undefined) {
-    return <div className="placeholder-bar h-6 w-48" aria-busy="true" />
+    return <div className="bg-rule h-6 w-48" aria-busy="true" />
   }
   if (user === null) return <SignIn />
   if (!user.isOwner) {

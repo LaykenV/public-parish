@@ -131,10 +131,14 @@ export function AlertSignup({
     return (
       <div className="border-[1.5px] border-ink bg-tape p-4" role="status">
         <p className="text-[17px] font-bold">
-          You are set. We will email you when a big one drops.
+          You are set. Watch your inbox for alerts.
         </p>
-        <p className="mt-2 text-[15px]">
-          <Link params={{ token: step.token }} to="/email/manage/$token">
+        <p className="text-[15px]">
+          <Link
+            className="inline-flex min-h-11 items-center"
+            params={{ token: step.token }}
+            to="/email/manage/$token"
+          >
             Change or stop alerts
           </Link>
         </p>

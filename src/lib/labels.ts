@@ -14,6 +14,13 @@ export const PLACE_LABELS: Record<JurisdictionSlug, string> = {
 
 export const PLACES = Object.keys(PLACE_LABELS) as Array<JurisdictionSlug>
 
+// Reads a ?place= value. Anything that is not a known place is dropped.
+export function parsePlace(value: unknown): JurisdictionSlug | undefined {
+  return (PLACES as Array<unknown>).includes(value)
+    ? (value as JurisdictionSlug)
+    : undefined
+}
+
 export const CATEGORY_LABELS: Record<ReceiptCategory, string> = {
   taxes_fees: 'Taxes and fees',
   utilities: 'Utility bills',
@@ -38,7 +45,7 @@ export type HeatTag = { label: string; tone: 'alert' | 'muted' } | null
 
 // The raw score shows only in the studio. Readers see a tag at the ends.
 export function heatTag(score: number): HeatTag {
-  if (score >= 80) return { label: 'High heat', tone: 'alert' }
+  if (score >= 80) return { label: 'Major', tone: 'alert' }
   if (score < 50) return { label: 'Routine', tone: 'muted' }
   return null
 }

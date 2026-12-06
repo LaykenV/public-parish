@@ -58,7 +58,7 @@ export function RadarTab() {
     <>
       <Segmented label="Show items" onChange={setFilter} value={filter} />
       {items === undefined ? (
-        <div className="placeholder-bar mt-6 h-40" />
+        <div className="bg-rule mt-6 h-40" />
       ) : items.length === 0 ? (
         <p className="reading mt-6">Nothing here.</p>
       ) : (
@@ -137,7 +137,7 @@ function RadarEntry({ item, rank }: { item: RadarItem; rank: number }) {
                   <p className="text-[16px] leading-normal">{beat.text}</p>
                   {quote ? (
                     <details className="mt-1">
-                      <summary className="min-h-11 text-[15px] font-bold text-violet">
+                      <summary className="inline-flex min-h-11 items-center text-[15px] font-bold text-violet underline">
                         Cited quote
                       </summary>
                       <blockquote className="border-l-[3px] border-ink pl-3 font-serif text-[16px] italic [overflow-wrap:anywhere]">

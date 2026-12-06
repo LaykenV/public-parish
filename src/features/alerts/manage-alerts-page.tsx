@@ -54,7 +54,7 @@ export function ManageAlertsPage({ token }: { token: string }) {
   }
 
   if (view === undefined) {
-    return <div className="placeholder-bar h-9 w-2/3" />
+    return <div className="bg-rule h-9 w-2/3" />
   }
   if (view === null) {
     return (
@@ -87,7 +87,7 @@ export function ManageAlertsPage({ token }: { token: string }) {
             </p>
             <p className="mt-1 text-[15px] text-ink-soft">
               {follow.cadence === 'instant'
-                ? 'Instant email for high-heat receipts'
+                ? 'Instant email for major items'
                 : 'Weekly roundup'}
             </p>
             <div className="mt-3 flex flex-wrap gap-2">

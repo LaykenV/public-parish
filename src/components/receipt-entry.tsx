@@ -10,7 +10,6 @@ import {
   localToday,
 } from '../lib/labels'
 import type { PublicReceipt } from '../lib/types'
-import { Highlight } from './money'
 
 export function HeatTag({ score }: { score: number }) {
   const tag = heatTag(score)
@@ -57,7 +56,7 @@ export function ReceiptEntry({ receipt }: { receipt: PublicReceipt }) {
         </p>
       ) : (
         <p className="figure mt-2 text-[28px] leading-tight">
-          <Highlight>{formatAmountShort(amount)}</Highlight>
+          <span className="hl">{formatAmountShort(amount)}</span>
         </p>
       )}
       {deadline?.kind === 'upcoming' ? (
@@ -80,10 +79,10 @@ export function EntryPlaceholders({ count = 3 }: { count?: number }) {
     <div aria-busy="true" aria-label="Loading receipts">
       {Array.from({ length: count }, (_, index) => (
         <div className="border-b border-rule py-5" key={index}>
-          <div className="placeholder-bar h-3 w-40" />
-          <div className="placeholder-bar mt-3 h-5 w-full" />
-          <div className="placeholder-bar mt-2 h-5 w-3/4" />
-          <div className="placeholder-bar mt-3 h-7 w-32" />
+          <div className="bg-rule h-3 w-40" />
+          <div className="bg-rule mt-3 h-5 w-full" />
+          <div className="bg-rule mt-2 h-5 w-3/4" />
+          <div className="bg-rule mt-3 h-7 w-32" />
         </div>
       ))}
     </div>

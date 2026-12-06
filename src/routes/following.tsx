@@ -2,7 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 
 import { SiteShell } from '../components/site-shell'
 import { FollowingPage } from '../features/alerts/following-page'
-import { parsePlace } from '../features/home/places'
+import { parsePlace } from '../lib/labels'
 
 export const Route = createFileRoute('/following')({
   validateSearch: (search: Record<string, unknown>) => {

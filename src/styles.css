@@ -314,10 +314,6 @@
     box-shadow: inset 0 0 0 3px #fff;
   }
 
-  .placeholder-bar {
-    background: var(--color-rule);
-  }
-
   .scroll-row {
     scrollbar-width: none;
   }

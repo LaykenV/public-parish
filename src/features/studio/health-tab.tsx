@@ -1,12 +1,11 @@
 import { useMutation, useQuery } from 'convex/react'
 import type { FunctionReturnType } from 'convex/server'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
 import { formatRelative } from '../../lib/format'
 import { PLACE_LABELS } from '../../lib/labels'
 import { BudgetGauges } from './budget'
-import { useNow } from './use-now'
 
 type SourceRow = FunctionReturnType<typeof api.sources.owner.health>[number]
 
@@ -15,12 +14,17 @@ const cell =
 
 export function HealthTab() {
   const sources = useQuery(api.sources.owner.health)
-  const now = useNow()
+  // Queries never read the clock, so the tab keeps its own, a minute at a time.
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000)
+    return () => clearInterval(timer)
+  }, [])
   return (
     <>
       <h2 className="section-head label">Sources</h2>
       {sources === undefined ? (
-        <div className="placeholder-bar mt-4 h-40" />
+        <div className="bg-rule mt-4 h-40" />
       ) : (
         <table className="mt-2 block w-full text-[15px] md:table md:border-collapse">
           <thead className="hidden md:table-header-group">

@@ -2,12 +2,12 @@ import { Link } from '@tanstack/react-router'
 import { useQuery } from 'convex/react'
 
 import { api } from '../../../convex/_generated/api'
-import { MoneySlip } from '../../components/money'
 import { HeatTag } from '../../components/receipt-entry'
 import { Section } from '../../components/section'
-import { formatTimestamp } from '../../lib/format'
+import { formatAmountShort, formatTimestamp } from '../../lib/format'
 import {
   PLACE_LABELS,
+  STATUS_LABELS,
   describeDeadline,
   heatTag,
   localToday,
@@ -44,6 +44,7 @@ export function ReceiptPage({
 
 function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
   const deadline = describeDeadline(receipt.nextDeadline, localToday())
+  const amount = receipt.moneyImpact.amountUsd
   return (
     <article>
       <p className="label text-ink-soft">
@@ -58,9 +59,39 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
       <h1 className="mt-3 text-[30px] leading-[1.1] font-black tracking-[-0.02em] lg:text-[44px]">
         {receipt.headline}
       </h1>
-      <div className="mt-6">
-        <MoneySlip receipt={receipt} />
-      </div>
+      <section aria-labelledby="money-label" className="slip mt-6">
+        <h2 className="label" id="money-label">
+          The money
+        </h2>
+        {amount === undefined ? (
+          <p className="mt-3 text-[22px] leading-[1.3] font-bold">
+            {receipt.moneyImpact.summary}
+          </p>
+        ) : (
+          <>
+            <p className="figure mt-2 text-[clamp(2.5rem,12vw,4.5rem)] leading-[1.05]">
+              <span className="hl">{formatAmountShort(amount)}</span>
+            </p>
+            <p className="reading mt-3">{receipt.moneyImpact.summary}</p>
+          </>
+        )}
+        <dl className="mt-5 space-y-2">
+          <div className="leader">
+            <dt>Status</dt>
+            <dd>{STATUS_LABELS[receipt.status]}</dd>
+          </div>
+          <div className="leader">
+            <dt>Where</dt>
+            <dd>{PLACE_LABELS[receipt.jurisdictionSlug]}</dd>
+          </div>
+          {receipt.sourceName ? (
+            <div className="leader">
+              <dt>Record from</dt>
+              <dd>{receipt.sourceName}</dd>
+            </div>
+          ) : null}
+        </dl>
+      </section>
       <Section title="In plain English">
         <ul className="reading ink-list">
           {receipt.tldrBullets.map((bullet) => (
@@ -108,7 +139,7 @@ function PartOf({ trackerIds }: { trackerIds: PublicReceipt['trackerIds'] }) {
         {linked.map((tracker) => (
           <li key={tracker._id}>
             <Link
-              className="text-[18px] font-extrabold"
+              className="inline-flex min-h-11 items-center text-[18px] font-extrabold"
               params={{ slug: tracker.slug }}
               to="/tracker/$slug"
             >
@@ -125,10 +156,10 @@ function PartOf({ trackerIds }: { trackerIds: PublicReceipt['trackerIds'] }) {
 function ReceiptPlaceholder() {
   return (
     <div aria-busy="true" aria-label="Loading receipt">
-      <div className="placeholder-bar h-3 w-56" />
-      <div className="placeholder-bar mt-5 h-8 w-full" />
-      <div className="placeholder-bar mt-2 h-8 w-2/3" />
-      <div className="placeholder-bar mt-8 h-48 w-full" />
+      <div className="bg-rule h-3 w-56" />
+      <div className="bg-rule mt-5 h-8 w-full" />
+      <div className="bg-rule mt-2 h-8 w-2/3" />
+      <div className="bg-rule mt-8 h-48 w-full" />
     </div>
   )
 }

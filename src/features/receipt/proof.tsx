@@ -1,5 +1,4 @@
 import { ExternalLink } from '../../components/external-link'
-import { VerifiedStamp } from '../../components/money'
 import { Section } from '../../components/section'
 import { hostnameOf } from '../../lib/safe-url'
 import type { PublicReceipt } from '../../lib/types'
@@ -13,7 +12,12 @@ export function Proof({ citations }: { citations: Array<Citation> }) {
   const rest = citations.slice(SHOWN_FIRST)
   return (
     <Section title="The proof">
-      <VerifiedStamp />
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+        <span className="stamp">Verified</span>
+        <p className="max-w-[36ch] text-[15px] leading-snug font-semibold text-verified">
+          Extracted by AI, independently fact-checked against source PDF
+        </p>
+      </div>
       {first.map((citation, index) => (
         <Quote citation={citation} key={index} />
       ))}
@@ -50,10 +54,16 @@ function Quote({ citation }: { citation: Citation }) {
       <blockquote className="border-l-[3px] border-ink pl-4 font-serif text-[18px] leading-[1.55] italic [overflow-wrap:anywhere]">
         “{citation.quote}”
       </blockquote>
-      <figcaption className="mt-2 pl-[19px] font-mono text-[15px] text-ink-soft [overflow-wrap:anywhere]">
-        {locator}
-        {locator && host ? ' · ' : null}
-        {host ? <ExternalLink href={citation.url}>{host}</ExternalLink> : null}
+      <figcaption className="flex min-h-11 flex-wrap items-center gap-x-2 pl-[19px] font-mono text-[15px] text-ink-soft [overflow-wrap:anywhere]">
+        {locator ? <span>{host ? `${locator} ·` : locator}</span> : null}
+        {host ? (
+          <ExternalLink
+            className="inline-flex min-h-11 items-center"
+            href={citation.url}
+          >
+            {host}
+          </ExternalLink>
+        ) : null}
       </figcaption>
     </figure>
   )

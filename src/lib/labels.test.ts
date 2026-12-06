@@ -39,8 +39,8 @@ describe('describeDeadline', () => {
 
 describe('heatTag', () => {
   test.each([
-    [95, 'High heat'],
-    [80, 'High heat'],
+    [95, 'Major'],
+    [80, 'Major'],
     [79, null],
     [50, null],
     [49, 'Routine'],
