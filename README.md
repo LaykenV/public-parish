@@ -24,9 +24,10 @@ npm run dev             # Vite on http://localhost:3000 plus Convex dev sync
 
 The shared backend is the Convex dev deployment `woozy-wren-227`, not a local
 one. Worktrees linked to it share one database. Both dev commands push your
-local backend code to whichever deployment the CLI resolves: the one in
-`.env.local`, or the one a `CONVEX_DEPLOY_KEY` in your environment points at.
-Check both before you run them. Never commit the generated `.env.local`.
+local backend code to whichever deployment the CLI resolves. A deploy key in
+your environment (`CONVEX_DEPLOY_KEY` or `CONVEX_DEPLOYMENT_TOKEN`) overrides
+the deployment in `.env.local`. Check both before you run them. Never commit
+the generated `.env.local`.
 
 ## Verify it
 
