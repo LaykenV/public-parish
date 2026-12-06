@@ -54,14 +54,18 @@ import {
 //        - A spaced ASCII hyphen or a dash before a figure is a separator,
 //          never a minus: "Paving - $250,000" is positive. A run of two or
 //          more hyphens, an em dash, and a horizontal bar are dashes.
-//        - A parenthesized amount is positive when a number word (one to
-//          nineteen, the tens, hundred, thousand, million, billion,
-//          trillion) comes right before the "(" or "dollars" right after
-//          the ")": "Two Hundred Fifty Thousand ($250,000.00) Dollars". It
-//          is negative when it is a cell in a table row. Anywhere else its
-//          sign is not known and the figure is "unknown". Spaces inside the
-//          parentheses do not change this. A "(" with no ")" is unknown.
-//          A minus inside parentheses is unreadable.
+//        - A parenthesized amount is negative when it is a cell in a table
+//          row. Outside a table row it is positive when the token right
+//          before the "(" is a number word (one to nineteen, the tens,
+//          hundred, thousand, million, billion, trillion), "dollar" or
+//          "dollars", "cents", or a fraction of a dollar ("NN/100" or
+//          "No/100"), or when "dollars" comes right after the ")": "Two
+//          Hundred Fifty Thousand ($250,000.00) Dollars", "Five Hundred
+//          Dollars ($500.00)", "Fifty Thousand and No/100 ($50,000.00)".
+//          The written cents in "00/100 Dollars" are not money. Anywhere
+//          else its sign is not known and the figure is "unknown". Spaces
+//          inside the parentheses do not change this. A "(" with no ")" is
+//          unknown. A minus inside parentheses is unreadable.
 //   G3 Value. A draft figure matches a record figure when it is equal, or
 //      is that figure rounded half away from zero to the draft's own
 //      precision, with at least two significant digits and the same sign
@@ -291,8 +295,11 @@ const DOLLARS_AFTER = / ?dollars?(?![\p{L}\p{N}])/iuy
 const RATE = /[ -](?:a|an|per)[ -](year|month|day|hour)(?![\p{L}\p{N}-])/iuy
 const LETTERS = /\p{L}+/uy
 const SPACE_GROUPED = / \d{3}(?!\d)/y
-const NUMBER_WORD_BEFORE =
-  /(?<![\p{L}\p{N}])(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|trillion) ?$/iu
+// The word right before "(" that makes a parenthesized amount positive
+// (G2): a number word, "dollar" or "dollars", "cents", or a fraction of a
+// dollar, "NN/100" or "No/100".
+const WORD_BEFORE_PAREN =
+  /(?<![\p{L}\p{N}/])(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|billion|trillion|dollars?|cents|\d{2}\/100|no\/100) ?$/iu
 const isAsciiDigit = (character: string | undefined) =>
   character !== undefined && character >= '0' && character <= '9'
 
@@ -488,9 +495,10 @@ function mayStartMoney(text: string, at: number): boolean {
 
 // Where money starts: a currency mark, or a number and at most one word
 // before "dollar". Each must sit inside a figure the parser read, or the
-// text has money the checker cannot read.
+// text has money the checker cannot read. The cents in "Fifty Thousand
+// and 00/100 Dollars" are not money (G2).
 const MONEY_MARK =
-  /\$|USD(?= ?\d)|(?<![\p{L}\p{N}])USD(?!\p{L})|\d[ -]?(?:\p{L}+[ -]?)?(?:(?:U\.S\.|US) )?dollar/giu
+  /\$|USD(?= ?\d)|(?<![\p{L}\p{N}])USD(?!\p{L})|(?<!(?<![\p{L}\p{N}])(?:\d{2}|no)\/10)\d[ -]?(?:\p{L}+[ -]?)?(?:(?:U\.S\.|US) )?dollar/giu
 
 // Tier 1 joins (G1). Connectors: a dash, glued or spaced, "to", "through",
 // "thru", and "and" after "between".
@@ -576,7 +584,7 @@ function resolveSign(
     atom.negative = true
   } else if (
     !atom.dollarsAfter &&
-    !NUMBER_WORD_BEFORE.test(
+    !WORD_BEFORE_PAREN.test(
       text.slice(Math.max(0, atom.start - 12), atom.start),
     )
   ) {
@@ -1114,6 +1122,19 @@ const AND_AFTER = / and /iy
 // A figure with no scale before a list that reaches a figure with a scale
 // may borrow it: "$5 or $10 million", "$5, $10 and $15 million".
 const LIST_GAP = /^(?:,? (?:and|or|nor) |, )$/i
+// S5. The words the walk after a connector passes over: articles, "from",
+// "of", and the words of the listed phrases and lead-ins.
+const SKIP_WORDS = new Set([
+  'a',
+  'an',
+  'the',
+  'from',
+  'of',
+  ...[...Object.values(BEFORE_PHRASES).flat(), ...LEAD_INS].flatMap((phrase) =>
+    phrase.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean),
+  ),
+])
+const SKIP_WALK = 24
 
 function pairScreens(
   text: string,
@@ -1158,9 +1179,11 @@ function pairScreens(
       markUnknown(second)
     }
   }
-  // S5. After a figure and a connector, any digit-bearing word within four
-  // words that is not the clean second side makes the figure unknown, and
-  // that word's figure too. Unreadable tokens and bare numbers count.
+  // S5. After a figure and a connector, walk ahead through skip words
+  // only and stop at the first other word. The figure is unknown when that
+  // word bears a digit, or when a currency mark, readable or not, sits
+  // within four words. So does the figure that word or mark belongs to.
+  // "$3,982,500 to the FY 25/26 budget" stays exact.
   money.forEach((first, index) => {
     if (first.partner !== null && first.partner.start > first.start) return
     const between = BETWEEN_BEFORE.test(
@@ -1173,20 +1196,23 @@ function pairScreens(
     const from = first.end + connector[0].length
     const ahead = words(text, from, text.length, 4, 1)
     const limit = ahead[ahead.length - 1]?.end ?? from
+    const stop = words(text, from, text.length, SKIP_WALK, 1).find(
+      (word) => !SKIP_WORDS.has(word.word),
+    )
+    const reached = stop !== undefined && hasDigit(stop) ? stop : null
+    const later = money.slice(index + 1, index + 6)
     // A figure is one token, so "as much as USD 7" counts "USD 7".
-    const owners = money
-      .slice(index + 1, index + 6)
-      .filter((owner) => owner.start >= from && owner.start < limit)
-    if (owners.length === 0 && !ahead.some(hasDigit)) return
+    const owners = later.filter(
+      (owner) =>
+        (owner.start >= from && owner.start < limit) ||
+        (reached !== null &&
+          owner.start <= reached.start &&
+          reached.start < owner.end),
+    )
+    const marked = [...text.slice(from, limit).matchAll(MONEY_MARK)].length > 0
+    if (owners.length === 0 && reached === null && !marked) return
     markUnknown(first)
     for (const owner of owners) markUnknown(owner)
-    for (const word of ahead.filter(hasDigit)) {
-      for (const owner of money.slice(index + 1, index + 6)) {
-        if (owner.start <= word.start && word.start < owner.end) {
-          markUnknown(owner)
-        }
-      }
-    }
   })
   money.forEach((first, index) => {
     const laterOnes: Array<Atom | undefined> = [

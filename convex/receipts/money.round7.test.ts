@@ -524,6 +524,94 @@ describe('round 7: S11 a claimed phrase belongs to its own figure', () => {
   })
 })
 
+// Round 7b. Two rules were too strict and hid true receipts.
+
+describe('round 7b: S5 walks skip words only', () => {
+  test('ordinary prose after a connector stays exact', () => {
+    expect(reading('$3,982,500 to the FY 25/26 budget')).toEqual([
+      ['3982500', null],
+    ])
+    expect(reading('$2 million to District 4')).toEqual([['2000000', null]])
+    expect(reading('$5,000 to Ward 3 through the program')).toEqual([
+      ['5000', null],
+    ])
+  })
+
+  test('a number the walk reaches, or a mark in four words, is unknown', () => {
+    expect(reading('$5,000 to about 10,000')).toEqual([['5000', 'unknown']])
+    expect(reading('$5,000 through (about) $10,000')).toEqual([
+      ['5000', 'unknown'],
+      ['10000', 'unknown'],
+    ])
+    expect(readMoney('$5,000 to $10,00').figures[0].qualifier).toBe('unknown')
+    expect(reading('$5 million to 10 million applicants')).toEqual([
+      ['5000000', 'unknown'],
+    ])
+    expect(reading('$5 million to the 10 million applicants')).toEqual([
+      ['5000000', 'unknown'],
+    ])
+    expect(reading('$5 million to as much as USD 7')).toEqual([
+      ['5000000', 'unknown'],
+      ['7', 'unknown'],
+    ])
+    // Over-strict, and a known limit: the walk reaches "3".
+    expect(reading('$2 million to 3 contractors')).toEqual([
+      ['2000000', 'unknown'],
+    ])
+    // "the" is a skip word, so the walk reaches "2026" too.
+    expect(reading('$50,000 to the 2026 budget')).toEqual([
+      ['50000', 'unknown'],
+    ])
+  })
+
+  test('the same rule applies to a draft', () => {
+    const line = 'The ordinance adds $3,982,500 to the budget.'
+    expect(
+      draftCheck(line, 'The ordinance adds $3,982,500 to the FY 25/26 budget.'),
+    ).toEqual([])
+    expect(
+      draftCheck(line, 'The ordinance adds $3,982,500 to District 4.'),
+    ).toEqual([])
+    expect(
+      draftCheck(line, 'The ordinance adds $3,982,500 to about 4,000,000.'),
+    ).toHaveLength(1)
+  })
+})
+
+describe('round 7b: G2 ordinance forms before the parentheses', () => {
+  test('Louisiana ordinance forms are positive and exact', () => {
+    expect(reading('Five Hundred Dollars ($500.00)')).toEqual([['500', null]])
+    expect(
+      reading('Fifty Thousand and No/100 ($50,000.00) Dollars'),
+    ).toEqual([['50000', null]])
+    expect(
+      reading('Fifty Thousand and 00/100 Dollars ($50,000.00)'),
+    ).toEqual([['50000', null]])
+    expect(reading('Fifty Thousand and No/100 ($50,000.00)')).toEqual([
+      ['50000', null],
+    ])
+    expect(reading('Five Hundred Dollars and No Cents ($500.00)')).toEqual([
+      ['500', null],
+    ])
+    const line = 'The fee is Five Hundred Dollars ($500.00).'
+    expect(draftCheck(line, 'The fee is $500.')).toEqual([])
+  })
+
+  test('any other word before the parentheses leaves the sign unknown', () => {
+    expect(reading('The balance was ($5,000)')).toEqual([['5000', 'unknown']])
+  })
+
+  test('a table cell is still negative', () => {
+    const table = [
+      'Revenue $ 600,000',
+      'Paving (250,000)',
+      'Total net $ 350,000',
+    ].join('\n')
+    expect(amountMatchesText(-250_000, table)).toBe(true)
+    expect(amountMatchesText(250_000, table)).toBe(false)
+  })
+})
+
 // Tier 1 matrices.
 
 const PREFIXES = ['$', 'US$', 'US $', 'U.S. $', 'U.S.$', 'USD ', 'USD']
@@ -615,6 +703,26 @@ const SIGN_FORMS: SignForm[] = [
     wrap: (m, n, s) => `(${m}${n}${s}) Dollars`,
     sign: 'plus',
     prefixOnly: true,
+  },
+  {
+    name: 'Dollars before parentheses',
+    wrap: (m, n, s, x) => `Five Hundred Dollars (${m}${n}${s}${x})`,
+    sign: 'plus',
+  },
+  {
+    name: 'Cents before parentheses',
+    wrap: (m, n, s, x) => `Five Dollars and No Cents (${m}${n}${s}${x})`,
+    sign: 'plus',
+  },
+  {
+    name: 'No/100 before parentheses',
+    wrap: (m, n, s, x) => `Fifty and No/100 (${m}${n}${s}${x})`,
+    sign: 'plus',
+  },
+  {
+    name: '00/100 Dollars before parentheses',
+    wrap: (m, n, s, x) => `Fifty and 00/100 Dollars (${m}${n}${s}${x})`,
+    sign: 'plus',
   },
   {
     name: 'parentheses in prose',
