@@ -7,11 +7,11 @@ const sections = [
   },
   {
     title: 'Email alerts',
-    body: 'If you sign up for alerts, your subscriber record holds a keyed hash of your email address and an encrypted copy of it, not the plain address. It also holds what you follow, how often you want email, and a record of each email sent to you. AgentMail sends the email. To send a message, the plain address and the message, including any sign-up code, wait in an email send queue. That queued copy, and the delivery reports AgentMail sends back about it, are deleted one to two hours after the send finishes. An address that never confirms its code is deleted after 7 days. Unsubscribing stops all email and removes what you followed.',
+    body: 'If you sign up for alerts, your subscriber record holds a keyed hash of your email address and an encrypted copy of it, not the plain address. It also holds what you follow, how often you want email, and a record of each email sent to you. AgentMail sends the email. To send a message, the plain address and the message, including any sign-up code, wait in an email send queue. A cleanup runs every hour. It deletes the queued copy once the send has been finished for an hour, so within about two hours. A delivery report that arrives later restarts that clock, so the copy stays until one to two hours after the last report. Delivery reports, and any reply sent to us, are cleared on the same hourly schedule. Only the ID of each report is kept, for 30 days, so a repeated report is not stored twice. An address that never confirms its code is deleted after 7 days. Unsubscribing stops all email and removes what you followed.',
   },
   {
     title: 'Reporting an error',
-    body: 'When you report a problem with a receipt, your description and any reply address go to the owner by email. While that email sends, they wait in the same send queue and are deleted one to two hours after the send finishes. After that, the database keeps only the problem type, the receipt, a hash of a random browser token used to limit abuse, and delivery status. That record is deleted after 30 days.',
+    body: 'When you report a problem with a receipt, your description and any reply address go to the owner by email. While that email sends, they wait in the same send queue and are deleted on the same hourly schedule. After that, the database keeps only the problem type, the receipt, a hash of a random browser token used to limit abuse, and delivery status. That record is deleted after 30 days.',
   },
   {
     title: 'Owner sign-in',

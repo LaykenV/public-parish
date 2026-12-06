@@ -1,8 +1,8 @@
 import { ConvexError, v } from 'convex/values'
 
 import type { Doc } from '../_generated/dataModel'
-import type { MutationCtx, QueryCtx } from '../_generated/server'
-import { internalMutation, mutation, query } from '../_generated/server'
+import type { MutationCtx } from '../_generated/server'
+import { internalMutation, mutation } from '../_generated/server'
 import { followCadence } from '../validators'
 import { hashAccessToken } from './secrets'
 import { followView } from './subscriptions'
@@ -10,11 +10,13 @@ import { followView } from './subscriptions'
 // Everything on /email/manage/$token. The link carries a random token; only
 // its HMAC is stored, so a database read cannot rebuild a working link.
 
-// A management token works until managementTokenExpiresAt. The query cannot
-// read the clock, so a scheduled mutation clears the token hash at expiry
-// (see expireManagementToken), and mutations also check server time.
+// A management token works until managementTokenExpiresAt. Every function
+// that takes a token is a mutation and checks server time itself. A
+// scheduled job also clears the hash at expiry (see expireManagementToken),
+// but nothing depends on it, so links made before that job existed expire
+// on time too.
 async function subscriberForToken(
-  ctx: QueryCtx | MutationCtx,
+  ctx: MutationCtx,
   token: string,
 ): Promise<Doc<'emailSubscribers'> | null> {
   if (token.length < 20 || token.length > 100) return null
@@ -71,7 +73,9 @@ export const expireManagementToken = internalMutation({
   },
 })
 
-export const view = query({
+// A mutation, not a query, so it reads the server clock before it returns
+// anything. The page calls it once on load and again after each change.
+export const view = mutation({
   args: { token: v.string() },
   returns: v.union(
     v.null(),
@@ -87,6 +91,18 @@ export const view = query({
   handler: async (ctx, args) => {
     const subscriber = await subscriberForToken(ctx, args.token)
     if (!subscriber) return null
+    const now = Date.now()
+    if (
+      subscriber.managementTokenExpiresAt === undefined ||
+      subscriber.managementTokenExpiresAt <= now
+    ) {
+      await ctx.db.patch('emailSubscribers', subscriber._id, {
+        managementTokenHash: undefined,
+        managementTokenExpiresAt: undefined,
+        updatedAt: now,
+      })
+      return null
+    }
     const follows = await ctx.db
       .query('follows')
       .withIndex('by_subscriberId_and_targetType_and_targetKey', (q) =>

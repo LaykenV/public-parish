@@ -1,5 +1,6 @@
-import { useMutation, useQuery } from 'convex/react'
-import { useState } from 'react'
+import { useMutation } from 'convex/react'
+import type { FunctionReturnType } from 'convex/server'
+import { useCallback, useEffect, useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
 import { Button } from '../../components/ui/button'
@@ -11,12 +12,29 @@ const PLACE_NAMES: Record<string, string> = {
   'east-baton-rouge-parish': 'East Baton Rouge Parish',
 }
 
+type AlertsView = FunctionReturnType<typeof api.email.management.view>
+
 export function ManageAlertsPage({ token }: { token: string }) {
-  const view = useQuery(api.email.management.view, { token })
+  // The server checks the link's expiry on its own clock each time this
+  // runs, so it is a mutation called on load and after each change.
+  const openView = useMutation(api.email.management.view)
   const setCadence = useMutation(api.email.management.setCadence)
   const removeFollow = useMutation(api.email.management.removeFollow)
   const unsubscribe = useMutation(api.email.management.unsubscribe)
+  const [view, setView] = useState<AlertsView | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
+
+  const reload = useCallback(async () => {
+    try {
+      setView(await openView({ token }))
+    } catch {
+      setView(null)
+    }
+  }, [openView, token])
+
+  useEffect(() => {
+    void reload()
+  }, [reload])
 
   const run = async (work: () => Promise<unknown>) => {
     setError(null)
@@ -25,6 +43,7 @@ export function ManageAlertsPage({ token }: { token: string }) {
     } catch {
       setError('That did not save. This link may have expired.')
     }
+    await reload()
   }
 
   if (view === undefined) return <p>Loading your alerts.</p>

@@ -1,9 +1,10 @@
 import agentmailTest from '@agentmail/convex/test'
 import rateLimiterTest from '@convex-dev/rate-limiter/test'
 import { convexTest } from 'convex-test'
+import type { FunctionReturnType } from 'convex/server'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
-import { api, internal } from '../_generated/api'
+import { api, components, internal } from '../_generated/api'
 import schema from '../schema'
 import { modules } from '../test.setup'
 import { DELIVERY_BATCH } from './retention'
@@ -179,7 +180,9 @@ describe('email verification', () => {
     })
     if (verified.status !== 'verified') throw new Error('Not verified.')
     const token = verified.managementToken
-    expect(await t.query(api.email.management.view, { token })).toMatchObject({
+    expect(
+      await t.mutation(api.email.management.view, { token }),
+    ).toMatchObject({
       state: 'verified',
       follows: [{ targetKey: 'rapides-parish' }],
     })
@@ -194,7 +197,7 @@ describe('email verification', () => {
     // The scheduled expiry clears the token, so the query discloses nothing.
     await t.finishInProgressScheduledFunctions()
     await sendAll(t)
-    expect(await t.query(api.email.management.view, { token })).toBeNull()
+    expect(await t.mutation(api.email.management.view, { token })).toBeNull()
     const subscriber = await t.run(
       async (ctx) => (await ctx.db.query('emailSubscribers').unique())!,
     )
@@ -242,5 +245,188 @@ describe('retention', () => {
       expect(await ctx.db.get('emailSubscribers', subscriberId)).toBeNull()
       expect(await ctx.db.query('emailDeliveries').collect()).toHaveLength(0)
     })
+  })
+})
+
+async function verifiedToken(t: ReturnType<typeof setup>) {
+  const sent = stubAgentMail(200)
+  const { challengeId } = await request(t)
+  await sendAll(t)
+  const verified = await t.action(api.email.subscriptions.verifyEmailFollow, {
+    challengeId,
+    code: codeIn(sent[0]),
+  })
+  if (verified.status !== 'verified') throw new Error('Not verified.')
+  return { challengeId, token: verified.managementToken }
+}
+
+type DeliveryType =
+  'message.delivered' | 'message.complained' | 'message.rejected'
+
+function deliveryEvent(id: string, type: DeliveryType, messageId = 'msg-1') {
+  const payload = { inbox_id: 'updates@example.com', message_id: messageId }
+  return {
+    type: 'event' as const,
+    event_id: id,
+    event_type: type,
+    ...(type === 'message.delivered'
+      ? { delivery: payload }
+      : type === 'message.complained'
+        ? { complaint: payload }
+        : { reject: payload }),
+  }
+}
+
+const WEBHOOK_CONFIG = { retryAttempts: 1, initialBackoffMs: 1 }
+
+describe('round 2: management links check server time (R7)', () => {
+  test('an expired link shows nothing, even with no expiry job scheduled', async () => {
+    const t = setup()
+    const { token } = await verifiedToken(t)
+    // A link made before the expiry job existed: drop every scheduled job.
+    await t.run(async (ctx) => {
+      for (const job of await ctx.db.system
+        .query('_scheduled_functions')
+        .collect()) {
+        await ctx.scheduler.cancel(job._id)
+      }
+    })
+    expect(
+      await t.mutation(api.email.management.view, { token }),
+    ).toMatchObject({
+      state: 'verified',
+    })
+    vi.advanceTimersByTime(MANAGEMENT_TOKEN_TTL_MS + 1)
+    expect(await t.mutation(api.email.management.view, { token })).toBeNull()
+  })
+
+  test.each(['message.complained', 'message.rejected'] as const)(
+    'a %s report after delivery still reports failed',
+    async (type) => {
+      const t = setup()
+      const { challengeId } = await verifiedToken(t)
+      const status = () =>
+        t.query(api.email.subscriptions.verificationStatus, { challengeId })
+      await t.mutation(components.agentmail.lib.handleEvent, {
+        config: WEBHOOK_CONFIG,
+        event: deliveryEvent('evt-delivered', 'message.delivered'),
+      })
+      expect(await status()).toBe('sent')
+      await t.mutation(components.agentmail.lib.handleEvent, {
+        config: WEBHOOK_CONFIG,
+        event: deliveryEvent('evt-late', type),
+      })
+      expect(await status()).toBe('failed')
+    },
+  )
+})
+
+describe('round 2: mail queue retention (R8)', () => {
+  const HOUR = 60 * 60 * 1000
+
+  async function sweep(t: ReturnType<typeof setup>) {
+    await t.mutation(
+      internal.email.retention.removeFinalizedAgentMailPayloads,
+      {},
+    )
+    await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+  }
+
+  test('an old payload behind 25 recent ones is deleted, and the sweep runs until done', async () => {
+    const t = setup()
+    let next = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        next += 1
+        return Response.json({ message_id: `msg-${next}`, thread_id: 't' })
+      }),
+    )
+    const ids: Array<
+      FunctionReturnType<typeof components.agentmail.lib.enqueueSend>
+    > = []
+    for (let index = 0; index < 26; index += 1) {
+      ids.push(
+        await t.mutation(components.agentmail.lib.enqueueSend, {
+          config: WEBHOOK_CONFIG,
+          inboxId: 'updates@example.com',
+          kind: 'send',
+          payload: { to: ADDRESS, subject: 'Code', text: `code ${index}` },
+        }),
+      )
+    }
+    await sendAll(t)
+    // The newest send is delivered now. Three hours later the 25 older
+    // sends get late delivery reports, which restart their clocks.
+    await t.mutation(components.agentmail.lib.handleEvent, {
+      config: WEBHOOK_CONFIG,
+      event: deliveryEvent('evt-26', 'message.delivered', 'msg-26'),
+    })
+    vi.advanceTimersByTime(3 * HOUR)
+    for (let index = 1; index <= 25; index += 1) {
+      await t.mutation(components.agentmail.lib.handleEvent, {
+        config: WEBHOOK_CONFIG,
+        event: deliveryEvent(
+          `evt-${index}`,
+          'message.delivered',
+          `msg-${index}`,
+        ),
+      })
+    }
+    const present = async () => {
+      const found = []
+      for (const outboundId of ids) {
+        found.push(
+          (await t.query(components.agentmail.lib.getOutboundStatus, {
+            outboundId,
+          })) !== null,
+        )
+      }
+      return found
+    }
+    await sweep(t)
+    expect(await present()).toEqual([...Array(25).fill(true), false])
+    // Two hours on, all 25 are past retention. The sweep keeps going in
+    // batches until every one is gone.
+    vi.advanceTimersByTime(2 * HOUR)
+    await sweep(t)
+    expect(await present()).toEqual(Array(26).fill(false))
+  })
+
+  test('a webhook redelivered after the sweep is still recognized', async () => {
+    const t = setup()
+    const received = {
+      type: 'event' as const,
+      event_id: 'evt-inbound',
+      event_type: 'message.received' as const,
+      message: {
+        inbox_id: 'updates@example.com',
+        thread_id: 'thread-9',
+        message_id: 'msg-9',
+        from: ADDRESS,
+        to: ['updates@example.com'],
+        text: 'Please stop.',
+        timestamp: new Date().toISOString(),
+      },
+    }
+    await t.mutation(components.agentmail.lib.handleEvent, {
+      config: WEBHOOK_CONFIG,
+      event: received,
+    })
+    vi.advanceTimersByTime(3 * HOUR)
+    await sweep(t)
+    const afterSweep = await t.query(
+      components.agentmail.lib.listInboundMessages,
+      {},
+    )
+    // The raw message is gone with the sweep.
+    expect(JSON.stringify(afterSweep)).not.toContain(ADDRESS)
+    await t.mutation(components.agentmail.lib.handleEvent, {
+      config: WEBHOOK_CONFIG,
+      event: received,
+    })
+    expect(
+      await t.query(components.agentmail.lib.listInboundMessages, {}),
+    ).toEqual(afterSweep)
   })
 })
