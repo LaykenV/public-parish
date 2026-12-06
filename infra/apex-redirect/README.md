@@ -25,24 +25,12 @@ query string. This directory is its complete source.
 deployable static file, but the wildcard redirect runs before that file and no
 visitor should see it.
 
-## Hackathon compliance
+## Hosts
 
-The [Convex All Gas Hackathon](https://www.convex.dev/hackathons/all-gas)
-requires a public `convex.site` or `chatgpt.site` URL that judges and agents can
-open without an invitation. Public Parish keeps
-`https://befitting-flamingo-587.convex.site` live and uses that URL for the
-submission. The custom domain is an additional public entry point, not a
-replacement for the required host.
-
-Vercel does not build or serve the Public Parish application. It handles only
-the bare-domain redirect. Convex serves the frontend at both
-`https://www.publicparish.com` and the qualifying `convex.site` URL, and the
-application uses the same Convex production backend from either origin. This
-keeps the required public host and Convex stack intact.
-
-The official rules do not prohibit an additional custom domain. We do not rely
-on that silence for qualification. The public `convex.site` deployment directly
-satisfies the stated hosting and submission requirement.
+Convex serves the frontend at both `https://www.publicparish.com` and
+`https://befitting-flamingo-587.convex.site`, against the same production
+backend. Vercel does not build or serve the app. It only redirects the bare
+domain to `www`.
 
 ## Deployment
 

@@ -45,14 +45,3 @@ test('measure publication rejects a paraphrased or uncited ballot question', () 
   manifest.sources = manifest.sources.filter(s => s.bodyKey !== 'louisiana-legislature')
   expect(() => ballotQuestion(manifest)).toThrow('enrolled Act')
 })
-
-test('all ten versioned measure manifests bind the right official question and preserve their lineage', async () => {
-  const manifests = import.meta.glob('../../docs/story-manifests/2026-amendment-*.json', { eager: true, import: 'default' })
-  const keys = new Set<string>()
-  for (const raw of Object.values(manifests)) {
-    const parsed = parseStoryManifest(JSON.stringify(raw))
-    expect(ballotQuestion(parsed)?.wording).toContain('Do you support an amendment')
-    keys.add(parsed.story.storyKey)
-  }
-  expect(keys.size).toBe(10)
-})

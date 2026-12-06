@@ -39,7 +39,7 @@ export function requiresStoryImage(slug: string) {
 export function publicStoryGeography(storyKey: string, geography: string[]) {
   // The legacy SpaceX manifest names Pecan Island, but accepted evidence only
   // establishes Vermilion Parish. Preserve the immutable version and URL while
-  // limiting public labels and Ask context to the approved scope in PLAN.md.
+  // limiting public labels and Ask context to the approved scope.
   return storyKey === 'spacex-pecan-island'
     ? [LAUNCH_STORIES[storyKey].parish]
     : geography
