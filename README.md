@@ -1,83 +1,45 @@
 # Public Parish
 
-Public Parish is a free, open-source, nonpartisan Louisiana civic application.
-Residents can inspect official evidence, ask grounded questions, follow issues
-and receive sourced updates.
+Public Parish shows what Louisiana government is doing with people's money, in
+plain English. Every claim links to the official document it came from. It is
+free and nonpartisan. Layken Varholdt builds and runs it from Lafayette,
+Louisiana. It is not affiliated with any government body, candidate or
+campaign.
 
-Three reviewed Louisiana stories are live: Meta as the lead, with SpaceX in
-Vermilion Parish and the Boyce data center secondary. All three retain explicit
-LIMITED evidence status. Louisiana-first Home, statewide LPSC coverage and ten
-November 3 amendment explanations are deployed. Public Parish launched on
-September 18, 2026 and is now in maintenance mode. See
-[current work](docs/work.md) for what that means and what is still open.
+- Public app: https://www.publicparish.com
+- Development host: https://woozy-wren-227.convex.site
 
-- [Public app](https://www.publicparish.com)
-- [Hackathon host](https://befitting-flamingo-587.convex.site)
-- [Demo video, 2:48](https://www.youtube.com/watch?v=zuOhc5rGgsQ)
-- [Build history](hackathon.md)
+Version 2 is a rebuild in progress. [AGENTS.md](AGENTS.md) describes the
+target and the rules for working in this repo.
 
-## Maintainer
+## Run it
 
-Public Parish is a [Varholdt Labs](https://www.varholdt.com) project.
-Varholdt Labs (Varholdt AI LLC) builds, maintains and pays for it. Layken
-Varholdt runs it from Lafayette, Louisiana. The app is free and the code is
-open source under the MIT license. It is not affiliated with any government
-body, candidate or campaign.
+Use Node.js 22 and npm 11.
 
-## Documentation
+```sh
+npm ci
+npx convex dev --once   # first run only: links your Convex dev deployment
+npm run dev             # Vite on http://localhost:3000 plus Convex dev sync
+```
 
-| Read this | For this question |
-| --- | --- |
-| [Business and product plan](PLAN.md) | Who is this for, what are we building, and why? |
-| [Current work](docs/work.md) | What does maintenance cover and what is still open? |
-| [Launch upgrade](docs/launch-upgrade.md) | What scope shipped and which evidence contracts remain in force? |
-| [Architecture](docs/architecture.md) | How do the evidence pipeline and stories work? |
-| [Design](docs/design.md) | How should Home and each resident journey work? |
-| [Sources](docs/sources.md) | What can we publish and which bodies do we cover? |
-| [Operations](docs/operations.md) | How do we spend, process, recover and release safely? |
-| [Marketing](docs/marketing.md) | How do we follow up, distribute and measure usefulness? |
-| [Submission](docs/submission.md) | History: what the hackathon entry and demo had to prove |
-| [Build log](hackathon.md) | History: what happened during the build |
-| [Archive](docs/archive/README.md) | Where are the completed plans and dated release receipts? |
+The backend is the shared Convex dev deployment `woozy-wren-227`, not a local
+one. Every worktree syncs to the same database. Never commit the generated
+`.env.local`.
 
-Each active document owns its subject. Keep task status in the work plan rather
-than copying it into every guide. Archived plans are history, not new work orders.
+## Verify it
 
-The [design-system reference](docs/design-system.html), gold sets, coverage
-manifests, production-batch evidence, source investigations and scripts retain
-their existing paths. [Sources](docs/sources.md#evidence-assets-to-preserve) indexes
-the evidence assets. [Grok Bot](grok-bot.md) and [PR-Agent](pr-agent.md) remain
-short entry points for their respective operating instructions.
+`npm run verify` runs the typecheck, unit tests, build and lint. CI runs the
+same command on every PR.
 
-## Local setup
+## Deploys
 
-Use Node.js 22 and npm 11. Install dependencies with `npm ci`. A fresh Convex
-setup uses `npx convex ai-files install` and `npx convex dev --once` to initialize
-the personal development environment. Never commit its generated credentials.
-
-The shared [development host](https://woozy-wren-227.convex.site) is separate
-from the public production app linked above.
-
-`npm run dev` serves Vite at `http://localhost:3000` and syncs the backend to the
-shared personal Convex development deployment. The backend is remote, not local.
-Switching a worktree does not create a separate backend or database. Coordinate
-syncs before using another branch. `npm run dev:web` and `npm run dev:convex`
-start those processes individually when needed.
-
-Agents follow [AGENTS.md](AGENTS.md). Run automated validation locally with
-`npm run verify`, which combines the project's typecheck, tests, build and lint.
-PR CI repeats these checks. Setup examples do not authorize deployment syncs.
-
-Every push to `main` deploys production, including docs-only pushes. Follow the
-[release procedure](docs/operations.md#releases-and-validation), watch the exact
-workflow and run independent production smoke after an authorized release.
+Every push to `main` deploys production (`befitting-flamingo-587`, served at
+`www.publicparish.com`). The `Deploy production` workflow runs
+`npm run verify`, deploys the backend and frontend, seeds source
+configuration, then smoke-tests the site. After a merge, watch that run and
+then run `npm run smoke:production` yourself. Never deploy from a dirty tree.
 
 ## License
 
-The application code is MIT licensed. See [LICENSE](LICENSE). The third-party
-story renderings retain their individual provenance and rights disclosures;
-the code license does not grant reuse rights to them.
-
-This is a fresh application created for the
-[Convex All Gas Hackathon](https://www.convex.dev/hackathons/all-gas). Earlier
-civic work contributed evidence principles, not a reused submission codebase.
+The code is MIT licensed. See [LICENSE](LICENSE). Third-party story images keep
+their own provenance and rights notes. The code license does not cover them.

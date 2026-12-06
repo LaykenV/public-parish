@@ -26,7 +26,7 @@ export type CoverageRootManifest = {
   useCheckedDiscoverySeeds?: boolean
   discoverySince?: string
   sourcePathPrefixes?: string[]
-  /** Date the owner checked this record against `docs/sources.md`. */
+  /** Date the owner checked this record against the official source. */
   checkedAt: string
 }
 
