@@ -74,7 +74,7 @@ function SourceRowView({ source, now }: { source: SourceRow; now: number }) {
         {run ? (
           <>
             {formatRelative(run.startedAt, now)}, {run.status}. {run.docsFound}{' '}
-            docs.
+            {run.docsFound === 1 ? 'doc' : 'docs'}.
             {counts
               ? ` ${counts.verified} verified, ${counts.flagged} flagged, ${counts.pending} pending.`
               : ` ${run.receiptsCreated} receipts.`}
@@ -91,7 +91,7 @@ function SourceRowView({ source, now }: { source: SourceRow; now: number }) {
       </td>
       <td className={`${cell} md:pr-0`} data-label="">
         <button
-          className="btn btn-secondary min-h-11 px-4 text-[15px]"
+          className="btn btn-secondary min-h-11 px-4 text-[15px] whitespace-nowrap"
           disabled={started}
           onClick={() => {
             setStarted(true)

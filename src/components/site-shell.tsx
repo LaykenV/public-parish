@@ -5,7 +5,6 @@ import { ExternalLink } from './external-link'
 const WIDTHS = {
   reading: 'max-w-[680px]',
   wide: 'max-w-[1200px]',
-  studio: 'max-w-[1100px]',
 } as const
 
 const navLink =
@@ -27,8 +26,8 @@ export function SiteShell({
       >
         Skip to content
       </a>
-      <header className="border-b-[3px] border-ink">
-        <div className="mx-auto flex h-14 max-w-[1200px] items-center justify-between gap-3 px-4 sm:px-6">
+      <header className="border-b-[3px] border-ink px-4 sm:px-6">
+        <div className="mx-auto flex h-14 max-w-[1200px] items-center justify-between gap-3">
           <Link
             className="flex min-h-11 items-center gap-2 text-ink no-underline"
             to="/"
@@ -56,8 +55,8 @@ export function SiteShell({
       <main className="flex-1 px-4 pt-6 pb-14 sm:px-6" id="main">
         <div className={`mx-auto w-full ${WIDTHS[width]}`}>{children}</div>
       </main>
-      <footer className="border-t border-rule">
-        <div className="mx-auto max-w-[1200px] px-4 py-6 text-[15px] text-ink-soft sm:px-6">
+      <footer className="border-t border-rule px-4 sm:px-6">
+        <div className="mx-auto max-w-[1200px] py-6 text-[15px] text-ink-soft">
           <p>
             Public Parish is free, non-partisan, and built by{' '}
             <ExternalLink href="https://www.varholdt.com">

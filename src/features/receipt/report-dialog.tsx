@@ -6,11 +6,11 @@ import { browserToken, errorMessage, randomHex } from '../../lib/browser'
 import { CONTACT_EMAIL } from '../../lib/labels'
 
 const PROBLEMS = [
-  ['wrong_fact', 'A fact does not match the document'],
+  ['wrong_fact', 'A fact is wrong'],
   ['wrong_dollar_amount', 'A dollar amount is wrong'],
-  ['broken_citation', 'A quote or link does not match the document'],
-  ['newer_document', 'A newer official document changes this'],
-  ['other', 'Something else is wrong'],
+  ['broken_citation', 'A quote or link is wrong'],
+  ['newer_document', 'A newer document changes this'],
+  ['other', 'Something else'],
 ] as const
 type Problem = (typeof PROBLEMS)[number][0]
 

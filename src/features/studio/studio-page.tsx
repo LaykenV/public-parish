@@ -16,8 +16,8 @@ export type StudioTab = 'radar' | 'cards' | 'health'
 
 const TABS: Array<[StudioTab, string]> = [
   ['radar', 'Video radar'],
-  ['cards', 'Card generator'],
-  ['health', 'Sources and AI budget'],
+  ['cards', 'Cards'],
+  ['health', 'Sources and budget'],
 ]
 
 const SIGN_IN_ERRORS = {

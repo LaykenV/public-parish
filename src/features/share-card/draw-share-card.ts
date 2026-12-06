@@ -12,6 +12,8 @@ export type ShareCardData = {
   figure: string | null
   moneyText: string
   status: string
+  // Only a receipt was checked against a source PDF. A tracker was not.
+  verified: boolean
 }
 
 const WIDTH = 1080
@@ -41,6 +43,7 @@ export function cardFromReceipt(receipt: PublicReceipt): ShareCardData {
     figure: amount === undefined ? null : formatAmountShort(amount),
     moneyText: receipt.moneyImpact.summary,
     status: `${STATUS_LABELS[receipt.status]} · Checked ${formatTimestamp(receipt.publishedAt)}`,
+    verified: true,
   }
 }
 
@@ -52,6 +55,7 @@ export function cardFromTracker(tracker: Tracker): ShareCardData {
     figure: total.startsWith('$') ? total : null,
     moneyText: total,
     status: tracker.statusLabel,
+    verified: false,
   }
 }
 
@@ -123,7 +127,7 @@ export async function drawShareCard(
 
   // Bottom up: stamp, status, money. The headline gets what is left.
   const stampTop = bandTop - 64 - 92
-  const statusBaseline = stampTop - 52
+  const statusBaseline = data.verified ? stampTop - 52 : bandTop - 64
   const moneyBottom = statusBaseline - 32 - 44
 
   let moneyTop: number
@@ -186,7 +190,7 @@ export async function drawShareCard(
   )
   ctx.fillText(statusLine, PAD, statusBaseline)
 
-  drawStamp(ctx, stampTop, font)
+  if (data.verified) drawStamp(ctx, stampTop, font)
 
   // The ink band with the address.
   ctx.fillStyle = INK

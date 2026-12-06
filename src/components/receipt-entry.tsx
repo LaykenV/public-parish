@@ -5,7 +5,9 @@ import {
   CATEGORY_LABELS,
   PLACE_LABELS,
   STATUS_LABELS,
+  describeDeadline,
   heatTag,
+  localToday,
 } from '../lib/labels'
 import type { PublicReceipt } from '../lib/types'
 import { Highlight } from './money'
@@ -25,6 +27,12 @@ export function HeatTag({ score }: { score: number }) {
 // One ruled row in a feed. The headline link covers the whole entry.
 export function ReceiptEntry({ receipt }: { receipt: PublicReceipt }) {
   const amount = receipt.moneyImpact.amountUsd
+  const status = STATUS_LABELS[receipt.status]
+  // The date only. The receipt page carries the action.
+  const deadline = describeDeadline(
+    { date: receipt.nextDeadline.date },
+    localToday(),
+  )
   return (
     <article className="relative border-b border-rule py-5">
       <div className="flex items-start justify-between gap-3">
@@ -52,9 +60,17 @@ export function ReceiptEntry({ receipt }: { receipt: PublicReceipt }) {
           <Highlight>{formatAmountShort(amount)}</Highlight>
         </p>
       )}
-      <p className="mt-2 text-[15px] text-ink-soft">
-        {STATUS_LABELS[receipt.status]} · {formatTimestamp(receipt.publishedAt)}
-      </p>
+      {deadline?.kind === 'upcoming' ? (
+        <p className="mt-2 text-[15px] font-semibold text-alert">
+          {status} · {deadline.text}
+        </p>
+      ) : (
+        <p className="mt-2 text-[15px] text-ink-soft">
+          {deadline
+            ? deadline.text
+            : `${status} · Posted ${formatTimestamp(receipt.publishedAt)}`}
+        </p>
+      )}
     </article>
   )
 }

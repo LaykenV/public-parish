@@ -29,7 +29,7 @@ export const Route = createFileRoute('/studio')({
 function Studio() {
   const { tab, slug } = Route.useSearch()
   return (
-    <SiteShell width="studio">
+    <SiteShell width="wide">
       <StudioPage slug={slug} tab={tab ?? 'radar'} />
     </SiteShell>
   )

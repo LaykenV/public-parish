@@ -54,7 +54,10 @@ export function HomePage({ place }: { place: JurisdictionSlug | undefined }) {
           </button>
         ))}
       </div>
-      <Section className="mt-8 lg:[grid-area:trackers]" title="Live trackers">
+      <Section
+        className="mt-6 lg:mt-8 lg:[grid-area:trackers]"
+        title="Live trackers"
+      >
         <TrackerStrip />
       </Section>
       <Feed place={place} />
@@ -77,7 +80,7 @@ function TrackerStrip() {
     return <div className="placeholder-bar h-[148px] w-full" />
   }
   return (
-    <div className="scroll-row -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2 sm:-mx-6 sm:px-6 lg:mx-0 lg:flex-col lg:overflow-visible lg:px-0">
+    <div className="scroll-row -mx-4 flex snap-x snap-mandatory scroll-px-4 gap-3 overflow-x-auto px-4 pb-2 sm:-mx-6 sm:scroll-px-6 sm:px-6 lg:mx-0 lg:flex-col lg:overflow-visible lg:px-0">
       {trackers.map((tracker) => (
         <TrackerTile key={tracker._id} tracker={tracker} />
       ))}
@@ -108,7 +111,7 @@ function Feed({ place }: { place: JurisdictionSlug | undefined }) {
           Show routine filings
         </label>
       }
-      className="mt-10 lg:mt-8 lg:[grid-area:feed]"
+      className="mt-8 lg:[grid-area:feed]"
       title="Receipts"
     >
       {status === 'LoadingFirstPage' ? (
