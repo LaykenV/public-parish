@@ -7,7 +7,7 @@ import type { StatementId } from './statements'
 export const TEST_DOCUMENT_TEXT = [
   'RESOLUTION 2026-114',
   'The Parish Council approved a contract with Gulf Paving LLC in the amount',
-  'of $1,250,000 to repave Main Street from First to Fifth Avenue.',
+  'of $1,250,000 to repave Main Street between First and Fifth Avenue.',
   'Work begins February 1, 2027. A public hearing on the second phase is set',
   'for January 15, 2027 at 6:00 p.m. in the council chamber.',
 ].join('\n')
@@ -44,7 +44,7 @@ export function cleanDraft(
         quote:
           'A public hearing on the second phase is set for January 15, 2027',
       },
-      { quote: 'to repave Main Street from First to Fifth Avenue' },
+      { quote: 'to repave Main Street between First and Fifth Avenue' },
     ],
     videoBrief: {
       hook: 'Your parish just signed a $1.25 million paving deal.',
@@ -63,10 +63,10 @@ export function cleanDraft(
 // reviewer can answer for every ID with text that is really there.
 const PASSAGES: Partial<Record<StatementId, string>> = {
   deadline: 'A public hearing on the second phase is set for January 15, 2027',
-  bullet_2: 'to repave Main Street from First to Fifth Avenue',
-  who_affected: 'to repave Main Street from First to Fifth Avenue',
+  bullet_2: 'to repave Main Street between First and Fifth Avenue',
+  who_affected: 'to repave Main Street between First and Fifth Avenue',
   signal_infrastructure_project:
-    'to repave Main Street from First to Fifth Avenue',
+    'to repave Main Street between First and Fifth Avenue',
 }
 const DEFAULT_PASSAGE =
   'approved a contract with Gulf Paving LLC in the amount of $1,250,000'

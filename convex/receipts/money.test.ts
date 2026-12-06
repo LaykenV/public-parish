@@ -4,18 +4,55 @@ import { cleanDraft, TEST_DOCUMENT_TEXT } from './testDocument.fixture'
 import { EXTRACTION_SYSTEM_PROMPT } from './extractionPrompt'
 import { appearsInRecord, locateQuote, markerLine } from './locators'
 import {
-  amountMatchesText,
-  applySignalMinimums,
-  checkDraft,
-  decideReviewState,
+  amountMatchesText as amountMatchesTextRaw,
+  applySignalMinimums as applySignalMinimumsRaw,
+  checkDraft as checkDraftRaw,
+  decideReviewState as decideReviewStateRaw,
   dollarFigures,
-  largestStatedUsd,
+  largestStatedUsd as largestStatedUsdRaw,
   recordFigures,
   spanCoverage,
-  unmatchedDollarFigures,
+  unmatchedDollarFigures as unmatchedDollarFiguresRaw,
   unreadableMoney,
 } from './validation'
+import type { HeatSignal, ReceiptDraft } from '../validators'
+import type { ScreenCase } from './screens.fixture'
+import { amountCase, screenViolations } from './screens.fixture'
 import { draftStatements } from './statements'
+
+// Round 7. Every case these tests run also lands in CASES, and the last
+// test in this file checks that screens only subtract over all of them.
+const CASES: ScreenCase[] = []
+const amountMatchesText = (amount: number, text: string) => {
+  CASES.push(amountCase(text, amount))
+  return amountMatchesTextRaw(amount, text)
+}
+const checkDraft = (draft: ReceiptDraft, text: string) => {
+  CASES.push({ record: text, draft })
+  return checkDraftRaw(draft, text)
+}
+const unmatchedDollarFigures = (draft: ReceiptDraft, text: string) => {
+  CASES.push({ record: text, draft })
+  return unmatchedDollarFiguresRaw(draft, text)
+}
+const largestStatedUsd = (draft: ReceiptDraft, text: string) => {
+  CASES.push({ record: text, draft })
+  return largestStatedUsdRaw(draft, text)
+}
+const applySignalMinimums = (
+  signals: readonly HeatSignal[],
+  draft: ReceiptDraft,
+  text: string,
+) => {
+  CASES.push({ record: text, draft })
+  return applySignalMinimumsRaw(signals, draft, text)
+}
+const decideReviewState = (
+  input: Parameters<typeof decideReviewStateRaw>[0],
+) => {
+  CASES.push({ record: input.documentText, draft: input.draft })
+  return decideReviewStateRaw(input)
+}
 
 // The money check, rounds 5 and 6. Each finding was first written as a
 // failing test with the reviewer's own case. Round 6 states what code
@@ -67,26 +104,37 @@ function thresholdDraft(text: string) {
 }
 
 describe('round 5: V1 ranges in every case and form', () => {
+  // Round 7 (G1): two marked amounts with one scale word, like "$5 to $10
+  // million", are unreadable. They moved to the next table.
   test.each([
-    '$5 TO $10 MILLION',
-    '$5 to $10 MILLION',
-    '$5 To $10 Million',
     '5 to 10 million dollars',
     '5 TO 10 MILLION DOLLARS',
     '5-10 million dollars',
     '5 - 10 million dollars',
-    'BETWEEN $5 AND $10 million',
-    'Between $5 And $10 Million',
     'between 5 and 10 million dollars',
-    '$5 through $10 million',
-    '$5 THRU $10 million',
-    '$5 -- $10 million',
     '$5 million to 10 million dollars',
   ])('%j is a pair, never an exact end', (range) => {
     expect(read(range)).toEqual([
       [5 * M, 'pair'],
       [10 * M, 'pair'],
     ])
+    const record = `${TEST_DOCUMENT_TEXT}\nThe work costs ${range}.`
+    expect(amountMatchesText(5, record)).toBe(false)
+    expect(amountMatchesText(5_000_000, record)).toBe(false)
+    expect(amountMatchesText(10_000_000, record)).toBe(false)
+  })
+
+  test.each([
+    '$5 TO $10 MILLION',
+    '$5 to $10 MILLION',
+    '$5 To $10 Million',
+    'BETWEEN $5 AND $10 million',
+    'Between $5 And $10 Million',
+    '$5 through $10 million',
+    '$5 THRU $10 million',
+    '$5 -- $10 million',
+  ])('round 7: %j is unreadable, never an exact end', (range) => {
+    expect(read(range)).toBe('unreadable')
     const record = `${TEST_DOCUMENT_TEXT}\nThe work costs ${range}.`
     expect(amountMatchesText(5, record)).toBe(false)
     expect(amountMatchesText(5_000_000, record)).toBe(false)
@@ -116,11 +164,7 @@ describe('round 5: V1 ranges in every case and form', () => {
   })
 
   test('a pair whose low end cannot be read is not exact either', () => {
-    for (const text of [
-      'from 5 to $10 million',
-      'between 5 and $10 million',
-      '5-$10 million',
-    ]) {
+    for (const text of ['from 5 to $10 million', 'between 5 and $10 million']) {
       const figures = dollarFigures(text)
       expect([text, figures.map((f) => f.qualifier)]).toEqual([
         text,
@@ -131,6 +175,11 @@ describe('round 5: V1 ranges in every case and form', () => {
         amountMatchesText(10_000_000, `${TEST_DOCUMENT_TEXT}\n${text}`),
       ]).toEqual([text, false])
     }
+    // Round 7 (G1): a bare number glued to money by a hyphen is unreadable.
+    expect(read('5-$10 million')).toBe('unreadable')
+    expect(
+      amountMatchesText(10_000_000, `${TEST_DOCUMENT_TEXT}\n5-$10 million`),
+    ).toBe(false)
   })
 
   test('an unscaled figure that may borrow a later scale is not exact', () => {
@@ -384,10 +433,17 @@ describe('round 5: V6 an estimate proves no minimum', () => {
     ).toBe(1_000_000)
     expect(
       largest(
-        'A break of $1 to $2 million.',
+        'A break of $1 million to $2 million.',
         'A break of $1 million to $2 million.',
       ),
     ).toBe(1_000_000)
+    // Round 7 (G1): "$1 to $2 million" is unreadable, so it proves nothing.
+    expect(
+      largest(
+        'A break of $1 to $2 million.',
+        'A break of $1 million to $2 million.',
+      ),
+    ).toBe(0)
     expect(
       largest('A break of nearly $1,200,000.', 'A break of nearly $1,200,000.'),
     ).toBe(0)
@@ -507,19 +563,23 @@ describe('round 5: self-review, money', () => {
     // The same class twice is that class. Mixed classes are unknown.
     ['at least $5 million or more', [[5 * M, 'atLeast']]],
     ['nearly $5 million or more', [[5 * M, 'unknown']]],
-    ['> $5 million', [[5 * M, 'moreThan']]],
-    ['≤ $5 million', [[5 * M, 'atMost']]],
+    // Round 7 (S4): a symbol right before a figure makes it unknown.
+    ['> $5 million', [[5 * M, 'unknown']]],
+    ['≤ $5 million', [[5 * M, 'unknown']]],
     ['a $5,000 maximum fine', [[500_000, 'unknown']]],
     ['The fine is $500 (max.)', [[50_000, 'unknown']]],
     ['$265 million (2025 estimate)', [[265 * M, 'unknown']]],
     ['$265 million (unaudited)', [[265 * M, null]]],
     // Nested parentheses: the sign is unclear, so unknown.
     ['($5,000 (estimated))', [[500_000, 'unknown']]],
-    ['($5,000) (estimated)', [[-500_000, 'unknown']]],
+    // Round 7 (G2): parentheses in prose leave the sign unknown.
+    ['($5,000) (estimated)', [[500_000, 'unknown']]],
     ['(approximately $5,000)', [[500_000, 'about']]],
-    // Pairs with one scaled end
+    // Pairs with one scaled end. Round 7 (G1): "$" and "dollars" are two
+    // marks with one scale word, so this one is unreadable.
+    ['$5 to 10 million dollars', 'unreadable'],
     [
-      '$5 to 10 million dollars',
+      '$5 to 10 million',
       [
         [5 * M, 'pair'],
         [10 * M, 'pair'],
@@ -532,8 +592,10 @@ describe('round 5: self-review, money', () => {
         [1_000, 'unknown'],
       ],
     ],
+    // Round 7 (G1): two marks, one scale word.
+    ['$5 to $10 billion', 'unreadable'],
     [
-      '$5 to $10 billion',
+      '$5-10 billion',
       [
         [5 * B, 'pair'],
         [10 * B, 'pair'],
@@ -549,10 +611,11 @@ describe('round 5: self-review, money', () => {
     ],
     ['between $5 million and the city share', [[5 * M, 'unknown']]],
     // Signed pairs
+    ['-$5 to -$10 million', 'unreadable'],
     [
-      '-$5 to -$10 million',
+      '-$5 million to -$10 million',
       [
-        [-500, 'unknown'],
+        [-5 * M, 'unknown'],
         [-10 * M, 'unknown'],
       ],
     ],
@@ -572,13 +635,7 @@ describe('round 5: self-review, money', () => {
         [200_000_000, 'pair'],
       ],
     ],
-    [
-      'USD 5 to USD 10 million',
-      [
-        [5 * M, 'pair'],
-        [10 * M, 'pair'],
-      ],
-    ],
+    ['USD 5 to USD 10 million', 'unreadable'],
     [
       '5 dollars to 10 dollars',
       [
@@ -624,8 +681,9 @@ describe('round 5: self-review, money', () => {
     ['$12 500 grant', 'unreadable'],
     ['1 250 000 dollars', 'unreadable'],
     // Unicode digits and minus signs
-    ['$５', 'unreadable'],
-    ['５ million dollars', 'unreadable'],
+    // Round 7 (G1): fullwidth digits read as plain digits.
+    ['$５', [[500, null]]],
+    ['５ million dollars', [[5 * M, null]]],
     ['−$5,000', [[-500_000, null]]],
     [
       '$5,000 – $10,000',
@@ -654,8 +712,8 @@ describe('round 5: self-review, money', () => {
     ['Fund 201 - $25,000', [[2_500_000, null]]],
     ['The council voted 7-2 to spend $5 million.', [[5 * M, null]]],
     ['In 2024, $5 million was spent.', [[5 * M, null]]],
-    // F3 (round 6): a year after "in" is not a low end.
-    ['The fund grew in 2025 to $5 million.', [[5 * M, null]]],
+    // Round 7 (S9): the year exception is gone.
+    ['The fund grew in 2025 to $5 million.', [[5 * M, 'unknown']]],
     [
       'increased from about $31 million to $55 million',
       [
@@ -810,7 +868,7 @@ describe('round 6: W1 pairs replace the range and change rules (C4)', () => {
     ['$5 million to $10 million', [5, 10]],
     ['$5-10 million', [5, 10]],
     ['5 to 10 million dollars', [5, 10]],
-    ['BETWEEN $5 AND $10 million', [5, 10]],
+    ['BETWEEN $5 million AND $10 million', [5, 10]],
   ] as Array<[string, [number, number]]>)(
     '%j is a pair and passes as the same pair',
     (text, [low, high]) => {
@@ -861,11 +919,13 @@ describe('round 6: W1 pairs replace the range and change rules (C4)', () => {
   })
 
   test('a chain of three is unknown', () => {
-    expect(read('$5 to $10 to $15 million')).toEqual([
-      [500, 'unknown'],
-      [1_000, 'unknown'],
+    expect(read('$5 million to $10 million to $15 million')).toEqual([
+      [5 * M, 'unknown'],
+      [10 * M, 'unknown'],
       [15 * M, 'unknown'],
     ])
+    // Round 7 (G1): with one scale word it is unreadable.
+    expect(read('$5 to $10 to $15 million')).toBe('unreadable')
   })
 
   test('"between" a few words before a pair still blocks the high end', () => {
@@ -1215,21 +1275,22 @@ describe('round 6: F1 to F3 narrow false flags, and their unsafe neighbors', () 
       'Acct. 12',
       'Item 4',
       'No. 7',
-      '#12',
       'Ordinance 2026',
       'Resolution 15',
     ]) {
       const text = `${label} - $25,000`
       expect([text, read(text)]).toEqual([text, [[2_500_000, null]]])
     }
+    // Round 7 (S8): a label is a capitalized label word, so "#12" is not.
+    expect(read('#12 - $25,000')).toEqual([[2_500_000, 'unknown']])
   })
 
   test('F2 neighbor: "5 - $10 million" fails closed', () => {
     expect(read('5 - $10 million')).toEqual([[10 * M, 'unknown']])
   })
 
-  test('F3: a year right after "in" is not a low end', () => {
-    expect(read('grew in 2025 to $5 million')).toEqual([[5 * M, null]])
+  test('F3 is gone in round 7 (S9): a year right after "in" counts', () => {
+    expect(read('grew in 2025 to $5 million')).toEqual([[5 * M, 'unknown']])
   })
 
   test('F3 neighbors fail closed', () => {
@@ -1308,7 +1369,8 @@ describe('round 6: metamorphic fuzz', () => {
     'ceiling',
     'limit',
     'NTE',
-    'between',
+    // Round 7 (S10): "between" counts only before a number, so it has
+    // its own tests.
     'range',
     'ranges',
     'ranged',
@@ -1490,7 +1552,9 @@ describe('round 6: self-review against the contract', () => {
     ['C1', 'The parish paid $6,299,776.', 'It paid $6.30 million.', 'pass'],
     ['C1', 'The parish paid $6,299,776.', 'It paid $6 million.', 'flag'],
     ['C1', 'The parish paid $6,299,776.', 'It paid -$6.3 million.', 'flag'],
-    ['C1', 'The fund lost ($5,000).', 'The fund is at -$5,000.', 'pass'],
+    // Round 7 (G2): parentheses in prose leave the sign unknown.
+    ['C1', 'The fund lost ($5,000).', 'The fund is at -$5,000.', 'flag'],
+    ['C1', 'The fund lost -$5,000.', 'The fund is at -$5,000.', 'pass'],
     ['C1', 'It costs $5 million.', 'It costs $5,000,000.00.', 'pass'],
     // unsure: half rounds up, so $1,250,000 is "$1.3 million".
     ['C1', 'It costs $1,250,000.', 'It costs $1.3 million.', 'pass'],
@@ -1645,5 +1709,12 @@ describe('round 6: the extraction prompt', () => {
     expect(EXTRACTION_SYSTEM_PROMPT).not.toContain(
       '"more than $1 million" for "more than $1 million"',
     )
+  })
+})
+
+describe('round 7: screens only subtract over every case in this file', () => {
+  test('no case passes with screens on and fails with them off', () => {
+    expect(CASES.length).toBeGreaterThan(200)
+    expect(CASES.flatMap(screenViolations)).toEqual([])
   })
 })

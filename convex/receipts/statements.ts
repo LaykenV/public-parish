@@ -4,6 +4,7 @@ import {
   RECEIPT_STATUS_DEFINITIONS,
 } from '../validators'
 import type { HeatSignal, ReceiptDraft } from '../validators'
+import { amountExact } from './money'
 
 // Code, not the reviewer, decides what must be checked. Every reader-facing
 // part of a draft becomes a statement with a stable ID, and the reviewer has
@@ -51,11 +52,26 @@ export function signalOfStatement(id: StatementId): HeatSignal | null {
     : null
 }
 
-// "$1,250,000", "$12.50", and "-$5,000" for a negative amount.
+// "$1,250,000", "$12.50", and "-$5,000" for a negative amount. Whole cents
+// are read from the number's decimal form, like the money check reads
+// them, so 90071992547409.9 shows as .90, not .91.
 export function formatUsd(amount: number): string {
-  const [whole, fraction] = Math.abs(amount).toFixed(2).split('.')
+  const read = amountExact(amount)
+  let digits: string
+  let negative: boolean
+  if ('value' in read) {
+    negative = read.value.units < 0n
+    digits = (negative ? -read.value.units : read.value.units)
+      .toString()
+      .padStart(3, '0')
+  } else {
+    negative = amount < 0
+    digits = Math.abs(amount).toFixed(2).replace('.', '')
+  }
+  const whole = digits.slice(0, -2)
+  const fraction = digits.slice(-2)
   const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
-  const sign = amount < 0 ? '-' : ''
+  const sign = negative ? '-' : ''
   return fraction === '00'
     ? `${sign}$${grouped}`
     : `${sign}$${grouped}.${fraction}`

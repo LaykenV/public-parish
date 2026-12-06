@@ -19,23 +19,60 @@ import { foldForMatch } from './quotes'
 import { REVIEW_JSON_SCHEMA, REVIEW_SYSTEM_PROMPT } from './reviewPrompt'
 import { draftStatements } from './statements'
 import {
-  amountMatchesText,
-  applySignalMinimums,
+  amountMatchesText as amountMatchesTextRaw,
+  applySignalMinimums as applySignalMinimumsRaw,
   appearsVerbatim,
-  checkDraft,
+  checkDraft as checkDraftRaw,
   checkReview,
-  decideReviewState,
+  decideReviewState as decideReviewStateRaw,
   dollarFigures,
   dollarFiguresInCents,
   isCalendarDate,
   isValidSlug,
-  largestStatedUsd,
+  largestStatedUsd as largestStatedUsdRaw,
   normalizeDraft,
   slugify,
   spanCoverage,
-  unmatchedDollarFigures,
+  unmatchedDollarFigures as unmatchedDollarFiguresRaw,
   unreadableMoney,
 } from './validation'
+import type { HeatSignal, ReceiptDraft } from '../validators'
+import type { ScreenCase } from './screens.fixture'
+import { amountCase, screenViolations } from './screens.fixture'
+
+// Round 7. Every case these tests run also lands in CASES, and the last
+// test in this file checks that screens only subtract over all of them.
+const CASES: ScreenCase[] = []
+const amountMatchesText = (amount: number, text: string) => {
+  CASES.push(amountCase(text, amount))
+  return amountMatchesTextRaw(amount, text)
+}
+const checkDraft = (draft: ReceiptDraft, text: string) => {
+  CASES.push({ record: text, draft })
+  return checkDraftRaw(draft, text)
+}
+const unmatchedDollarFigures = (draft: ReceiptDraft, text: string) => {
+  CASES.push({ record: text, draft })
+  return unmatchedDollarFiguresRaw(draft, text)
+}
+const largestStatedUsd = (draft: ReceiptDraft, text: string) => {
+  CASES.push({ record: text, draft })
+  return largestStatedUsdRaw(draft, text)
+}
+const applySignalMinimums = (
+  signals: readonly HeatSignal[],
+  draft: ReceiptDraft,
+  text: string,
+) => {
+  CASES.push({ record: text, draft })
+  return applySignalMinimumsRaw(signals, draft, text)
+}
+const decideReviewState = (
+  input: Parameters<typeof decideReviewStateRaw>[0],
+) => {
+  CASES.push({ record: input.documentText, draft: input.draft })
+  return decideReviewStateRaw(input)
+}
 
 const LLA_TEXT = SMOKE_FIXTURES.lla_ebr_tax.text
 
@@ -501,7 +538,8 @@ describe('round 2: dollar parsing (R3)', () => {
     ['USD 999', 99_900],
     ['$-999', -99_900],
     ['-$1,250,000', -125_000_000],
-    ['($1,250,000)', -125_000_000],
+    // Round 7 (G2): unknown sign in prose, so it is read at its size.
+    ['($1,250,000)', 125_000_000],
     ['$1.25mn', 125_000_000],
     ['$1.25 mm', 125_000_000],
     ['$2bn', 200_000_000_000],
@@ -541,7 +579,9 @@ describe('round 2: dollar parsing (R3)', () => {
   })
 
   test('a rounding must be nonzero, keep two significant digits, and keep the sign', () => {
-    const record = 'The grant is $499,999. A loss of ($6,299,776) was booked.'
+    // Round 7 (G2): parentheses are negative in a table row, so the loss is
+    // a row here.
+    const record = 'The grant is $499,999.\nNet loss ($6,299,776)'
     const figures = (text: string) =>
       unmatchedDollarFigures(
         cleanDraft({
@@ -946,7 +986,7 @@ describe('round 3: spans cover every word (T1)', () => {
         [
           {
             span: 'to repave Main Street',
-            passage: 'to repave Main Street from First to Fifth Avenue',
+            passage: 'to repave Main Street between First and Fifth Avenue',
           },
           { span: 'Parish pays $1.25 million' },
         ],
@@ -966,12 +1006,16 @@ describe('round 3: spans cover every word (T1)', () => {
     expect(
       spanCoverage('Paving and drainage', ['Paving', 'drainage']).uncovered,
     ).toEqual(['and'])
-    expect(
-      spanCoverage('A loss of -$5,000', ['A loss of', '$5,000']).uncovered,
-    ).toEqual(['-'])
-    expect(spanCoverage('Rates rise 5%', ['Rates rise 5']).uncovered).toEqual([
-      '%',
-    ])
+    // Round 7 (G4): "$5,000" is not on a boundary inside "-$5,000".
+    expect(spanCoverage('A loss of -$5,000', ['A loss of', '$5,000'])).toEqual({
+      missing: ['$5,000'],
+      uncovered: ['-$5,000'],
+    })
+    // Round 7 (G4): a span cannot end inside "5%".
+    expect(spanCoverage('Rates rise 5%', ['Rates rise 5'])).toEqual({
+      missing: ['Rates rise 5'],
+      uncovered: ['Rates rise 5%'],
+    })
     expect(spanCoverage('Fees ($5,000)', ['Fees', '$5,000']).uncovered).toEqual(
       ['(', ')'],
     )
@@ -1061,7 +1105,9 @@ describe('round 3: money parsing (T3)', () => {
     ['$3-million', 300_000_000],
     ['$3 mil', 300_000_000],
     ['-$1.25-million', -125_000_000],
-    ['($1.25 million)', -125_000_000],
+    // Round 7 (G2): in prose the sign of a parenthesized amount is unknown,
+    // so the figure is unknown at its written size.
+    ['($1.25 million)', 125_000_000],
     ['-$1.25 million', -125_000_000],
     ['5 million dollars', 500_000_000],
   ])('reads %s', (text, cents) => {
@@ -1221,12 +1267,14 @@ describe('round 3: heat signals (T4)', () => {
   })
 
   test('the exact record figure decides, both ways', () => {
+    // Round 7 (G3): the smallest of the draft figure and every record
+    // figure it could stand for, so $1.0 million counts as $1,000,000.
     expect(
       largestStatedUsd(
         taxBreakDraft('Acme gets a $1.0 million tax break'),
         'The board granted Acme a tax break worth $1,049,999.',
       ),
-    ).toBe(1_049_999)
+    ).toBe(1_000_000)
     expect(
       largestStatedUsd(
         taxBreakDraft('Acme gets a $100K contract'),
@@ -1459,7 +1507,9 @@ function generateMoney(random: () => number): { text: string; cents: number } {
   const negative = random() < 0.2
   const form = pick(['$', 'US$', 'USD ', 'suffix'] as const)
   let text = form === 'suffix' ? `${number} dollars` : `${form}${number}`
-  if (negative) text = random() < 0.5 ? `-${text}` : `(${text})`
+  // Round 7 (G2): parentheses in prose no longer give a sign, so the
+  // other negative form is the Unicode minus.
+  if (negative) text = random() < 0.5 ? `-${text}` : `\u2212${text}`
   // Exact cents, so a large value is not off by a float rounding.
   const decimalDigits = decimals.slice(1)
   const step = Math.round(Math.log10(scale)) + 2 - decimalDigits.length
@@ -1490,9 +1540,12 @@ describe('round 4: money is read whole or not at all (U2)', () => {
     // Signs
     ['-$0.49', [-49]],
     ['$-5', [-500]],
-    ['($5,000)', [-500_000]],
+    // Round 7 (G2): parentheses in prose leave the sign unknown.
+    ['($5,000)', [500_000]],
     ['-$1.25 million', [-1.25 * M]],
-    ['($1.25 million)', [-1.25 * M]],
+    ['($1.25 million)', [1.25 * M]],
+    ['Two Thousand ($2,000)', [200_000]],
+    ['($2,000) Dollars', [200_000]],
     // Scale words
     ['$1.25 million', [1.25 * M]],
     ['$1.25million', [1.25 * M]],
@@ -1518,9 +1571,10 @@ describe('round 4: money is read whole or not at all (U2)', () => {
     ['$5 million or more', [5 * M]],
     // Ranges: both ends, at the stated scale
     ['$5–10 million', [5 * M, 10 * M]],
-    ['$5-$10 million', [5 * M, 10 * M]],
-    ['$5 - $10 million', [5 * M, 10 * M]],
-    ['$5 to $10 million', [5 * M, 10 * M]],
+    // Round 7 (G1): two marks and one scale word are unreadable.
+    ['$5-$10 million', 'unreadable'],
+    ['$5 - $10 million', 'unreadable'],
+    ['$5 to $10 million', 'unreadable'],
     ['$5 million-$10 million', [5 * M, 10 * M]],
     ['$5 million to $10 million', [5 * M, 10 * M]],
     ['between $5 million and $10 million', [5 * M, 10 * M]],
@@ -2022,5 +2076,12 @@ describe('round 4: spans are exact copies (U5)', () => {
     expect(
       checkReview(review, draftStatements(cleanDraft()), record).problems,
     ).toEqual([])
+  })
+})
+
+describe('round 7: screens only subtract over every case in this file', () => {
+  test('no case passes with screens on and fails with them off', () => {
+    expect(CASES.length).toBeGreaterThan(100)
+    expect(CASES.flatMap(screenViolations)).toEqual([])
   })
 })

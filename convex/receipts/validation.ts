@@ -10,23 +10,27 @@ import { enforceHeatBand } from './heat'
 import type { ReviewResult } from './reviewPrompt'
 import type { Statement, StatementId } from './statements'
 import { formatUsd, signalOfStatement } from './statements'
-import type { DollarFigure, Exact, Qualifier } from './money'
+import type { DollarFigure, Exact, MoneyOptions, Qualifier } from './money'
 import {
+  amountExact,
   centsOf,
   combineQualifiers,
+  compareExact,
   labelQualifier,
-  moneyText,
-  readFoldedMoney,
+  minExact,
+  moneyLines,
   readMoney,
+  readMoneyText,
   roundsTo,
   sameValue,
+  SCREENS_OFF,
+  SCREENS_ON,
 } from './money'
 import {
   appearsVerbatim,
   boundaryMatches,
   codePointAt,
   codePointBefore,
-  foldForMatch,
   isWordCharacter,
   wordCount,
 } from './quotes'
@@ -65,23 +69,29 @@ export const LIMITS = {
 
 export const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
-// Dollar figures. The tokenizer and the qualifier list are in money.ts.
+// Dollar figures. The reader and both tiers are in money.ts.
 
-export type { DollarFigure, Qualifier } from './money'
+export type { DollarFigure, MoneyOptions, Qualifier } from './money'
+export { SCREENS_OFF, SCREENS_ON } from './money'
 
 // Every dollar figure the text writes: "$1,250,000", "-$1.25 million",
-// "($450K)", "USD 999", "1,250,000 dollars", both ends of "$5-10 million".
-export function dollarFigures(text: string): DollarFigure[] {
-  return readMoney(text).figures
+// "USD 999", "1,250,000 dollars", both ends of "$5-10 million".
+export function dollarFigures(
+  text: string,
+  options: MoneyOptions = SCREENS_ON,
+): DollarFigure[] {
+  return readMoney(text, options).figures
 }
 
+// For tests and messages only.
 export function dollarFiguresInCents(text: string): Set<number> {
   return new Set(dollarFigures(text).map((figure) => figure.cents))
 }
 
 // Money the parser could not read whole. Returns a short snippet for each.
+// Tier 1, so screens do not change it.
 export function unreadableMoney(text: string): string[] {
-  return readMoney(text).unreadable
+  return readMoney(text, SCREENS_OFF).unreadable
 }
 
 // Financial tables often put a dollar sign only on the first and total
@@ -91,106 +101,114 @@ export function unreadableMoney(text: string): string[] {
 //   Cash available for disbursement to taxing bodies 4,039,203
 //   Total cash available for settlements $ 7,242,199
 // An unprefixed number counts as dollars only when the arithmetic proves
-// it: in a column, the rows from a row with a dollar sign down to the row
-// before a "Total" row that also has a dollar sign must add up to that
-// total. The sum only supplies the currency for the unmarked cells in that
-// run; the "$" cells are read like any other money. Every cell in a row
-// keeps the qualifier of the row's label (labelQualifier in money.ts), so
-// "Paving (up to) 250,000" is a cap even when the table adds up. The rule
-// (round 6): a qualified total proves nothing about a component, so it
-// makes every unmarked cell it adds up unknown. A label that ends in a
-// number or a connector may hold one side of a pair or an identifier, so
-// it is not a table row. A block that does not add up adds nothing here.
-const TABLE_CELL = /^(\()?(-)?(\$)?(\d{1,3}(?:,\d{3})+)(\.\d{2})?(\))?$/
+// it (Tier 1): in a column, the rows from a row with a dollar sign down to
+// the row before a "Total" row that also has a dollar sign must add up to
+// that total. The sum only supplies the currency for the unmarked cells in
+// that run; the "$" cells are read like any other money. A cell is a
+// comma-grouped number with optional cents, an optional "$", and either a
+// leading "-" or matched parentheses, which make it negative (G2).
+// "Paving (250,000" is not a cell. A label that ends in a number or a
+// connector may hold one side of a pair or an identifier, so it is not a
+// table row. A block that does not add up adds nothing here.
+//
+// Screens (S7). Every cell in a row keeps the qualifier of the row's label
+// (labelQualifier in money.ts), so "Paving (up to) 250,000" is a cap even
+// when the table adds up. When the reader marks any figure on a block's
+// lines as anything other than exact, the total included, or the total
+// row's label is qualified, the block proves no inferred cells.
+const TABLE_CELL =
+  /^(?:\((\$)?(\d{1,3}(?:,\d{3})+)(\.\d{2})?\)|(-)?(\$)?(\d{1,3}(?:,\d{3})+)(\.\d{2})?)$/
 const PAIR_LABEL = /(?:\p{Nd}|-|(?<![\p{L}\p{N}])(?:to|through|thru|and))$/iu
 
 type TableRow = {
   label: string
-  qualifier: Qualifier | null
-  cells: Array<{ value: Exact; hasSign: boolean }>
+  // Where each cell starts in the folded line.
+  cells: Array<{ value: Exact; hasSign: boolean; start: number }>
 }
 
-function tableRow(rawLine: string): TableRow | null {
-  const tokens = foldForMatch(rawLine)
-    .replace(/\$\s+/g, '$')
-    .split(' ')
-    .filter((token) => token.length > 0)
+// A row read from one line already through moneyText.
+function tableRow(folded: string): TableRow | null {
+  const tokens: Array<{ text: string; start: number }> = []
+  for (const match of folded.matchAll(/\S+/g)) {
+    const last = tokens[tokens.length - 1] as
+      { text: string; start: number } | undefined
+    // "$ 2,859,000" is one cell.
+    if (last?.text === '$' && match.index === last.start + 2) {
+      last.text = `$${match[0]}`
+    } else {
+      tokens.push({ text: match[0], start: match.index })
+    }
+  }
   const cells: TableRow['cells'] = []
   while (tokens.length > 0) {
-    const match = TABLE_CELL.exec(tokens[tokens.length - 1])
+    const token = tokens[tokens.length - 1]
+    const match = TABLE_CELL.exec(token.text)
     if (!match) break
     tokens.pop()
     // Groups that did not match are undefined at runtime.
     const groups = match as unknown as Array<string | undefined>
-    const negative =
-      groups[2] !== undefined ||
-      (groups[1] !== undefined && groups[6] !== undefined)
+    const paren = groups[2] !== undefined
+    const digits = paren ? groups[2]! : groups[6]!
+    const cents = paren ? groups[3] : groups[7]
     const units = BigInt(
-      `${groups[4]!.replaceAll(',', '')}${(groups[5] ?? '').slice(1)}`,
+      `${digits.replaceAll(',', '')}${(cents ?? '').slice(1)}`,
     )
     cells.unshift({
       value: {
-        units: negative ? -units : units,
-        exp: groups[5] === undefined ? 2 : 0,
+        units: paren || groups[4] !== undefined ? -units : units,
+        exp: cents === undefined ? 2 : 0,
       },
-      hasSign: groups[3] !== undefined,
+      hasSign: (paren ? groups[1] : groups[5]) !== undefined,
+      start: token.start,
     })
   }
-  const label = tokens.join(' ')
+  const label = tokens.map((token) => token.text).join(' ')
   if (cells.length === 0 || !/\p{L}/u.test(label) || PAIR_LABEL.test(label)) {
     return null
   }
-  return { label, qualifier: labelQualifier(label), cells }
+  return { label, cells }
 }
 
 const isTotalRow = (row: TableRow) => /^total\b/i.test(row.label)
 
 type TableCell = { value: Exact; qualifier: Qualifier | null }
 
-function tableBlockCells(block: TableRow[]): TableCell[] {
+// Linear: totals are found first, and each column is summed once, upward
+// from its total, with a running sum.
+function tableBlockCells(
+  block: ReadonlyArray<{ row: TableRow; qualifier: Qualifier | null }>,
+): TableCell[] {
   const found: TableCell[] = []
-  block.forEach((first, start) => {
-    if (isTotalRow(first)) return
-    const width = first.cells.length
-    first.cells.forEach((cell, column) => {
-      if (!cell.hasSign) return
+  let segmentStart = 0
+  block.forEach(({ row: total }, end) => {
+    if (!isTotalRow(total)) return
+    const width = total.cells.length
+    total.cells.forEach((totalCell, column) => {
+      if (!totalCell.hasSign) return
+      const target = totalCell.value
       let sum = 0n
-      for (let end = start; end < block.length; end += 1) {
-        const row = block[end]
-        if (row.cells.length !== width) return
-        const total = row.cells[column]
-        if (end > start && isTotalRow(row)) {
-          if (total.hasSign && sameValue(total.value, { units: sum, exp: 0 })) {
-            for (let index = start; index <= end; index += 1) {
-              const added = block[index]
-              if (added.cells[column].hasSign) continue
-              found.push({
-                value: added.cells[column].value,
-                qualifier: row.qualifier === null ? added.qualifier : 'unknown',
-              })
-            }
-          }
-          return
+      let lowest: number | null = null
+      for (let start = end - 1; start >= segmentStart; start -= 1) {
+        const cells = block[start].row.cells
+        if (cells.length !== width) break
+        sum +=
+          cells[column].value.units * 10n ** BigInt(cells[column].value.exp)
+        if (
+          cells[column].hasSign &&
+          sameValue({ units: sum, exp: 0 }, target)
+        ) {
+          lowest = start
         }
-        sum += total.value.units * 10n ** BigInt(total.value.exp)
+      }
+      if (lowest === null) return
+      for (let index = lowest; index < end; index += 1) {
+        const cell = block[index].row.cells[column]
+        if (cell.hasSign) continue
+        found.push({ value: cell.value, qualifier: block[index].qualifier })
       }
     })
+    segmentStart = end + 1
   })
-  return found
-}
-
-function tableDollarCells(rows: ReadonlyArray<TableRow | null>): TableCell[] {
-  const found: TableCell[] = []
-  let block: TableRow[] = []
-  for (const row of rows) {
-    if (row !== null) {
-      block.push(row)
-      continue
-    }
-    if (block.length > 0) found.push(...tableBlockCells(block))
-    block = []
-  }
-  if (block.length > 0) found.push(...tableBlockCells(block))
   return found
 }
 
@@ -201,29 +219,41 @@ export type RecordFigure = Pick<
   'cents' | 'value' | 'qualifier' | 'pair'
 >
 
-// The last record read. A review reads the same record many times.
-let lastRecord: { text: string; figures: RecordFigure[] } | null = null
+// The last record read, per mode. A review reads the same record many
+// times.
+const lastRecord = new Map<boolean, { text: string; figures: RecordFigure[] }>()
 
 // Every dollar figure the record states. Money is read from the record with
 // its page and section marker lines taken out, so a page break cannot split
 // a figure from its qualifier. Each line is folded on its own and joined
-// with a space, which is what folding the whole text gives, so every figure
-// can be traced back to its line and that line's table row.
-export function recordFigures(documentText: string): RecordFigure[] {
-  if (lastRecord !== null && lastRecord.text === documentText) {
-    return lastRecord.figures
+// with a space, so every figure can be traced back to its line and that
+// line's table row.
+export function recordFigures(
+  documentText: string,
+  options: MoneyOptions = SCREENS_ON,
+): RecordFigure[] {
+  const cached = lastRecord.get(options.screens)
+  if (cached !== undefined && cached.text === documentText) {
+    return cached.figures
   }
-  const lines = parseRecord(documentText).withoutMarkers.split('\n')
-  const rows = lines.map(tableRow)
-  const lineSpans: Array<{ end: number; row: TableRow | null }> = []
-  let joined = ''
-  lines.forEach((line, index) => {
-    const folded = moneyText(line)
-    if (folded.length === 0) return
-    if (joined.length > 0) joined += ' '
-    joined += folded
-    lineSpans.push({ end: joined.length, row: rows[index] })
+  const { text, lines } = moneyLines(
+    parseRecord(documentText).withoutMarkers.split('\n'),
+  )
+  const rows = lines.map((line) => tableRow(text.slice(line.start, line.end)))
+  const cellStarts = new Set<number>()
+  rows.forEach((row, index) => {
+    for (const cell of row?.cells ?? []) {
+      cellStarts.add(lines[index].start + cell.start)
+    }
   })
+  const reading = readMoneyText(text, {
+    ...options,
+    lineStarts: lines.map((line) => line.start),
+    cellStarts,
+  })
+  const labels = rows.map((row) =>
+    options.screens && row !== null ? labelQualifier(row.label) : null,
+  )
   const found = new Map<string, RecordFigure>()
   const add = (figure: RecordFigure) => {
     const pair = figure.pair?.map((side) => `${side.units}e${side.exp}`)
@@ -231,15 +261,14 @@ export function recordFigures(documentText: string): RecordFigure[] {
     found.set(key, figure)
   }
   // Figures come in text order, so one pointer finds each one's line.
+  const inexactLine = new Array<boolean>(lines.length).fill(false)
   let line = 0
-  for (const figure of readFoldedMoney(joined).figures) {
-    while (line < lineSpans.length - 1 && figure.start >= lineSpans[line].end) {
+  for (const figure of reading.figures) {
+    while (line < lines.length - 1 && figure.start >= lines[line].end) {
       line += 1
     }
-    const qualifier = combineQualifiers(
-      figure.qualifier,
-      lineSpans[line]?.row?.qualifier ?? null,
-    )
+    const qualifier = combineQualifiers(figure.qualifier, labels[line] ?? null)
+    if (qualifier !== null || figure.pair !== null) inexactLine[line] = true
     add({
       cents: figure.cents,
       value: figure.value,
@@ -247,35 +276,59 @@ export function recordFigures(documentText: string): RecordFigure[] {
       pair: qualifier === null ? figure.pair : null,
     })
   }
-  for (const cell of tableDollarCells(rows)) {
-    add({
-      cents: centsOf(cell.value),
-      value: cell.value,
-      qualifier: cell.qualifier,
-      pair: null,
-    })
+  // Table blocks: runs of lines that are rows.
+  let block: Array<{ row: TableRow; qualifier: Qualifier | null }> = []
+  let inexact = false
+  const close = () => {
+    if (block.length > 0 && !inexact) {
+      for (const cell of tableBlockCells(block)) {
+        add({ ...cell, cents: centsOf(cell.value), pair: null })
+      }
+    }
+    block = []
+    inexact = false
   }
+  rows.forEach((row, index) => {
+    // A blank line ends a block too.
+    if (
+      row === null ||
+      lines[index].index !== (lines[index - 1]?.index ?? -2) + 1
+    ) {
+      close()
+    }
+    if (row === null) return
+    block.push({ row, qualifier: labels[index] })
+    if (inexactLine[index] || (isTotalRow(row) && labels[index] !== null)) {
+      inexact = true
+    }
+  })
+  close()
   const figures = [...found.values()]
-  lastRecord = { text: documentText, figures }
+  lastRecord.set(options.screens, { text: documentText, figures })
   return figures
 }
 
-// True when the amount is a whole number of cents: 1250000.5 is, and
-// 1250000.004 is not.
+// True when the amount is a whole number of cents read from its decimal
+// form: 1250000.5 is, and 1250000.004 is not.
 export function isWholeCents(amount: number): boolean {
-  return Number.isFinite(amount) && Number(amount.toFixed(2)) === amount
+  const read = amountExact(amount)
+  return 'value' in read || read.error === 'too large'
 }
 
 // True when the record states this exact amount (C2): a figure with no
 // qualifier that is not one of a pair.
-export function amountMatchesText(amountUsd: number, text: string): boolean {
-  if (!isWholeCents(amountUsd)) return false
-  const amount = { units: BigInt(Math.round(amountUsd * 100)), exp: 0 }
-  return recordFigures(text).some(
+export function amountMatchesText(
+  amountUsd: number,
+  text: string,
+  options: MoneyOptions = SCREENS_ON,
+): boolean {
+  const read = amountExact(amountUsd)
+  if (!('value' in read)) return false
+  return recordFigures(text, options).some(
     (figure) =>
       figure.qualifier === null &&
       figure.pair === null &&
-      sameValue(figure.value, amount),
+      sameValue(figure.value, read.value),
   )
 }
 
@@ -283,11 +336,11 @@ const significantDigits = (value: Exact) =>
   (value.units < 0n ? -value.units : value.units).toString().replace(/^0+/, '')
     .length
 
-// True when the draft value equals the record value, or is that value
+// G3. True when the draft value equals the record value, or is that value
 // correctly rounded to the step the draft writes it at, is not zero, keeps
 // at least two significant digits, and has the same sign. "$6.3 million"
 // passes for "$6,299,776". "$6 million" and "$0 million" do not.
-function sameAmount(draft: Exact, record: Exact): boolean {
+export function sameAmount(draft: Exact, record: Exact): boolean {
   if (sameValue(draft, record)) return true
   return significantDigits(draft) >= 2 && roundsTo(record, draft)
 }
@@ -295,13 +348,14 @@ function sameAmount(draft: Exact, record: Exact): boolean {
 const samePair = (a: readonly [Exact, Exact], b: readonly [Exact, Exact]) =>
   sameValue(a[0], b[0]) && sameValue(a[1], b[1])
 
-// The rule (round 6). Every record figure a draft figure could stand for.
+// Every record figure a draft figure could stand for. With screens off,
+// every qualifier is null except an unknown sign, so this is G3 alone.
 //   - A pair matches only a pair with the same two values in the same
-//     order (C4).
+//     order.
 //   - An exact record figure takes a plain draft figure, rounded or not, or
 //     an "about" one that rounds it. Nothing else.
 //   - A record figure with a qualifier class takes only the same class at
-//     the same value, with no rounding (C3).
+//     the same value, with no rounding.
 //   - An unknown qualifier, on either side, matches nothing.
 export function compatibleRecordFigures(
   figure: DollarFigure,
@@ -398,16 +452,18 @@ export function readerFacingTexts(
 export function unmatchedDollarFigures(
   draft: ReceiptDraft,
   documentText: string,
+  options: MoneyOptions = SCREENS_ON,
 ): string[] {
-  const record = recordFigures(documentText)
+  const record = recordFigures(documentText, options)
   const problems: string[] = []
   for (const { label, text } of readerFacingTexts(draft)) {
-    for (const snippet of unreadableMoney(text)) {
+    const reading = readMoney(text, options)
+    for (const snippet of reading.unreadable) {
       problems.push(
         `The ${label} has money the checker cannot read near "${snippet}".`,
       )
     }
-    for (const figure of dollarFigures(text)) {
+    for (const figure of reading.figures) {
       if (compatibleRecordFigures(figure, record).length > 0) continue
       problems.push(figureProblem(figure, label, record))
     }
@@ -463,6 +519,7 @@ export function normalizeDraft(draft: ReceiptDraft): ReceiptDraft {
 export function checkDraft(
   draft: ReceiptDraft,
   documentText: string,
+  options: MoneyOptions = SCREENS_ON,
 ): string[] {
   const problems: Array<string | null> = []
   problems.push(tooLong('Headline', draft.headline, LIMITS.headline))
@@ -488,17 +545,21 @@ export function checkDraft(
   )
   const amount = draft.moneyImpact.amountUsd
   if (amount !== null) {
-    // Signed like the record: a loss the record shows as ($5,000) is -5000.
-    if (!Number.isFinite(amount)) {
-      problems.push('moneyImpact.amountUsd is not a number.')
-    } else if (!isWholeCents(amount)) {
+    // Signed like the record: a loss a table shows as (5,000) is -5000.
+    const read = amountExact(amount)
+    if (!('value' in read)) {
       problems.push(
-        `moneyImpact.amountUsd ${amount} is not a whole number of cents.`,
+        read.error === 'not a number'
+          ? 'moneyImpact.amountUsd is not a number.'
+          : read.error === 'not whole cents'
+            ? `moneyImpact.amountUsd ${amount} is not a whole number of cents.`
+            : `moneyImpact.amountUsd ${amount} is too large to check to the cent.`,
       )
-    } else if (!amountMatchesText(amount, documentText)) {
-      const cents = Math.round(amount * 100)
+    } else if (!amountMatchesText(amount, documentText, options)) {
       problems.push(
-        recordFigures(documentText).some((figure) => figure.cents === cents)
+        recordFigures(documentText, options).some((figure) =>
+          sameValue(figure.value, read.value),
+        )
           ? `moneyImpact.amountUsd ${amount} is not an exact figure in the document. The record qualifies it or gives it as one of two amounts, so amountUsd must be null.`
           : `moneyImpact.amountUsd ${amount} does not match any dollar figure in the document.`,
       )
@@ -598,7 +659,7 @@ export function checkDraft(
   if (angle !== null) {
     problems.push(tooLong('Video angle', angle, LIMITS.angle))
   }
-  problems.push(...unmatchedDollarFigures(draft, documentText))
+  problems.push(...unmatchedDollarFigures(draft, documentText, options))
   return problems.filter((problem): problem is string => problem !== null)
 }
 
@@ -837,60 +898,91 @@ export function checkReview(
   }
 }
 
-// The rule (round 6). The largest amount the receipt itself states, in
-// dollars, measured by the record (C5). amountUsd must equal an exact
-// record figure. A figure in the text counts only when it proves a minimum
-// and every record figure it matched proves one too, and then only as much
-// as the smallest of them: "$1.00 million" with $999,999 and $1,000,000 in
-// the record counts as $999,999. An exact figure or a lower bound ("at
-// least", "more than") proves its stated value. A pair proves only its
-// smaller value. An estimate, an upper bound, or an unknown qualifier
-// proves nothing, on either side.
+// The largest amount the receipt itself states, measured by the record
+// (G3). amountUsd counts when it equals an exact record figure. A draft
+// figure counts at the smallest value among itself and every record figure
+// it could stand for by value alone, so "$1.00 million" with $999,999 and
+// $1,000,000 in the record counts as $999,999. With screens on, it also
+// needs a qualifier that proves a minimum ("at least", "more than", or
+// none), every record figure it matched must prove one too, and a pair
+// proves only its smaller value. An estimate, an upper bound, or an
+// unknown qualifier proves nothing, on either side. Exact decimals, no
+// floats. null when nothing counts.
 const provesMinimum = (qualifier: Qualifier | null) =>
   qualifier === null || qualifier === 'atLeast' || qualifier === 'moreThan'
 
-const minimumOf = (figure: RecordFigure) =>
-  figure.pair === null
-    ? figure.cents
-    : Math.min(centsOf(figure.pair[0]), centsOf(figure.pair[1]))
+const maxExact = (a: Exact | null, b: Exact) =>
+  a === null || compareExact(b, a) > 0 ? b : a
 
-export function largestStatedUsd(
+export function largestStated(
   draft: ReceiptDraft,
   documentText: string,
-): number {
-  const record = recordFigures(documentText)
-  let largestCents = 0
+  options: MoneyOptions = SCREENS_ON,
+): Exact | null {
+  const record = recordFigures(documentText, options)
+  const byValue = recordFigures(documentText, SCREENS_OFF)
+  let largest: Exact | null = null
   const amount = draft.moneyImpact.amountUsd
-  if (amount !== null && amountMatchesText(amount, documentText)) {
-    largestCents = Math.round(amount * 100)
+  if (amount !== null && amountMatchesText(amount, documentText, options)) {
+    const read = amountExact(amount)
+    if ('value' in read) largest = read.value
   }
   for (const { text } of readerFacingTexts(draft)) {
-    for (const figure of dollarFigures(text)) {
+    for (const figure of readMoney(text, options).figures) {
+      if (figure.qualifier === 'unknown') continue
       if (!provesMinimum(figure.qualifier)) continue
       const matches = compatibleRecordFigures(figure, record)
       if (matches.length === 0) continue
-      const proven = matches.map((match) =>
-        provesMinimum(match.qualifier) ? minimumOf(match) : -Infinity,
-      )
-      largestCents = Math.max(largestCents, Math.min(...proven))
+      if (matches.some((match) => !provesMinimum(match.qualifier))) continue
+      let proven = figure.value
+      for (const candidate of byValue) {
+        if (
+          candidate.qualifier === null &&
+          sameAmount(figure.value, candidate.value)
+        ) {
+          proven = minExact(proven, candidate.value)
+        }
+      }
+      for (const match of matches) {
+        proven = minExact(proven, match.value)
+        if (match.pair !== null) {
+          proven = minExact(proven, minExact(match.pair[0], match.pair[1]))
+        }
+      }
+      largest = maxExact(largest, proven)
     }
   }
-  return largestCents / 100
+  return largest
+}
+
+// For tests and messages: the same in dollars, 0 when nothing counts.
+export function largestStatedUsd(
+  draft: ReceiptDraft,
+  documentText: string,
+  options: MoneyOptions = SCREENS_ON,
+): number {
+  const largest = largestStated(draft, documentText, options)
+  return largest === null || largest.units < 0n ? 0 : centsOf(largest) / 100
 }
 
 // Drops a threshold signal, such as contract_over_100k, when the receipt
-// states no record amount at or over its threshold.
+// states no record amount at or over its threshold. Inclusive.
 export function applySignalMinimums(
   signals: readonly HeatSignal[],
   draft: ReceiptDraft,
   documentText: string,
+  options: MoneyOptions = SCREENS_ON,
 ): { signals: HeatSignal[]; notes: string[] } {
-  const largest = largestStatedUsd(draft, documentText)
+  const largest = largestStated(draft, documentText, options)
   const kept: HeatSignal[] = []
   const notes: string[] = []
   for (const signal of signals) {
     const minimum = HEAT_SIGNAL_MINIMUM_USD[signal]
-    if (minimum !== undefined && largest < minimum) {
+    if (
+      minimum !== undefined &&
+      (largest === null ||
+        compareExact(largest, { units: BigInt(minimum) * 100n, exp: 0 }) < 0)
+    ) {
       notes.push(
         `Dropped heat signal ${signal}: the receipt states no amount of ${formatUsd(minimum)} or more.`,
       )

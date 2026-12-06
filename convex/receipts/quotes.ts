@@ -57,31 +57,64 @@ export function isWordCharacter(character: string | undefined): boolean {
   return character !== undefined && /^[\p{L}\p{N}]$/u.test(character)
 }
 
-// Marks that attach to the front of a number: ".5", ",5", "-5", "$5", "'25".
-const NUMBER_FRONT = new Set(['.', ',', '-', '$', "'"])
+// The rule (round 7, G4). A match may not start or end inside a numeric
+// token. A numeric token is a run of digits with what is joined to it: an
+// attached sign ("-", or a minus folded to "-"), a currency symbol ("$",
+// "＄", "﹩"), "%" right after a digit, and ".", ",", "-", "/", or ":"
+// between two digits or right before a digit (".5", "'25" too). A "-"
+// right after a digit and right before a currency symbol joins the two
+// ("7-$5"). So ".5% of the price" is not in "1.5% of the price",
+// "$1,250,000" is not in "-$1,250,000", and nothing ends at the "7" of
+// "7-2". A hyphen between two letters is a boundary: "sharing agreement"
+// matches inside "cost-sharing agreement". Positions are code points, so
+// "𝟝" is one digit.
+const JOINERS = new Set(['.', ',', '-', '/', ':'])
+const CURRENCY_SYMBOLS = new Set(['$', '＄', '﹩'])
 
-// The rule (round 6). A match starts and ends on a token boundary: never
-// inside a word or a number, and never right after a mark attached to the
-// front of a number. "299,776" is not in "$6,299,776", "$6,299" is not
-// either, and "5% sales tax" is not in "A .5% sales tax".
+// True when the boundary at `at` falls inside one numeric token.
+function insideNumber(text: string, at: number): boolean {
+  const left = codePointBefore(text, at)
+  const right = codePointAt(text, at)
+  if (left === undefined || right === undefined) return false
+  const afterRight = codePointAt(text, at + right.length)
+  if (isDigit(left)) {
+    if (isDigit(right) || right === '%') return true
+    if (JOINERS.has(right) && isDigit(afterRight)) return true
+    return (
+      right === '-' &&
+      afterRight !== undefined &&
+      CURRENCY_SYMBOLS.has(afterRight)
+    )
+  }
+  if (isDigit(right)) {
+    return JOINERS.has(left) || left === "'" || CURRENCY_SYMBOLS.has(left)
+  }
+  if (left === '-') {
+    // A sign before a currency symbol or a leading decimal point.
+    return (
+      (CURRENCY_SYMBOLS.has(right) || right === '.') &&
+      (isDigit(afterRight) ||
+        (afterRight === ' ' &&
+          isDigit(codePointAt(text, at + right.length + 1))))
+    )
+  }
+  if (CURRENCY_SYMBOLS.has(left) && right === '-') return isDigit(afterRight)
+  return false
+}
+
 function startsOnBoundary(haystack: string, at: number): boolean {
   const first = codePointAt(haystack, at)
   const before = codePointBefore(haystack, at)
   if (isWordCharacter(first) && isWordCharacter(before)) return false
-  return !(isDigit(first) && before !== undefined && NUMBER_FRONT.has(before))
+  return !insideNumber(haystack, at)
 }
 
 function endsOnBoundary(haystack: string, end: number): boolean {
   const last = codePointBefore(haystack, end)
-  const after = haystack[end]
   if (isWordCharacter(last) && isWordCharacter(codePointAt(haystack, end))) {
     return false
   }
-  return !(
-    isDigit(last) &&
-    (after === ',' || after === '.') &&
-    isDigit(codePointAt(haystack, end + 1))
-  )
+  return !insideNumber(haystack, end)
 }
 
 // Every place the folded needle appears in the folded haystack, starting
