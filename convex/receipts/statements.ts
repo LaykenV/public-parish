@@ -17,7 +17,8 @@ export const STATEMENT_IDS = [
   'bullet_1',
   'bullet_2',
   'bullet_3',
-  'money',
+  'money_amount',
+  'money_summary',
   'who_affected',
   'deadline',
   'status',
@@ -61,14 +62,16 @@ export function draftStatements(draft: ReceiptDraft): Statement[] {
   draft.tldrBullets.slice(0, MAX_STATEMENT_BULLETS).forEach((bullet, index) => {
     statements.push({ id: `bullet_${index + 1}` as StatementId, text: bullet })
   })
+  // Money is two statements, so a reviewer cannot pass the pair on the
+  // strength of one half.
   const { amountUsd, summary } = draft.moneyImpact
-  statements.push({
-    id: 'money',
-    text:
-      amountUsd === null
-        ? summary
-        : `Amount: ${formatUsd(amountUsd)}. ${summary}`,
-  })
+  if (amountUsd !== null) {
+    statements.push({
+      id: 'money_amount',
+      text: `Amount: ${formatUsd(amountUsd)}.`,
+    })
+  }
+  statements.push({ id: 'money_summary', text: summary })
   if (draft.whoIsAffected !== null) {
     statements.push({ id: 'who_affected', text: draft.whoIsAffected })
   }

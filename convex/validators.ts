@@ -54,6 +54,7 @@ export const RECEIPT_STATUSES = [
   'proposed',
   'upcoming_vote',
   'approved',
+  'denied',
   'audit_finding',
   'ongoing',
 ] as const
@@ -61,11 +62,16 @@ export const receiptStatus = literals(...RECEIPT_STATUSES)
 export type ReceiptStatus = Infer<typeof receiptStatus>
 
 // What each status means. Residents see the status, so the extraction model
-// and the reviewer both read these same words.
+// and the reviewer both read these same words. A status describes the one
+// decision or finding the receipt is about. "approved" is only a yes; a no
+// lands on "denied".
 export const RECEIPT_STATUS_DEFINITIONS: Record<ReceiptStatus, string> = {
   proposed: 'not decided yet',
-  upcoming_vote: 'a vote is scheduled',
-  approved: 'decided or signed',
+  upcoming_vote: 'a vote is scheduled and has not happened yet',
+  approved:
+    'adopted or authorized: a body voted yes, an official signed it, or an agency or court granted it',
+  denied:
+    'turned down: a body voted no, or an official, agency, or court refused or denied it',
   audit_finding: "an auditor's finding",
   ongoing:
     'under way and not finished, such as construction, a running contract, or an open court case',
@@ -102,17 +108,24 @@ export const heatSignal = literals(...HEAT_SIGNALS)
 // the reviewer checks each one against the same words.
 export const HEAT_SIGNAL_DEFINITIONS: Record<HeatSignal, string> = {
   utility_rate_hike: 'a utility rate or bill increase',
-  tax_break_over_1m: 'ITEP or another tax break worth over $1 million',
+  tax_break_over_1m: 'ITEP or another tax break worth $1 million or more',
   auditor_finding: 'a state auditor finding of fraud, waste, or mismanagement',
   tax_or_millage_increase: 'a new or higher tax or millage',
   mega_industrial_deal: 'a huge industrial or data-center deal',
-  contract_over_100k: 'a contract worth over $100,000',
+  contract_over_100k: 'a contract worth $100,000 or more',
   budget: 'a government budget or a change to one',
   controversial_rezoning: 'a rezoning the record shows people dispute',
   infrastructure_project: 'drainage, roads, bridges, or coastal work',
   pay_raise: 'a pay raise for officials or public workers',
   routine:
     'routine business, such as plat approvals, proclamations, minor permits, or appointments',
+}
+
+// Signals with a dollar threshold. Code keeps one only when the receipt
+// states an amount at or over it.
+export const HEAT_SIGNAL_MINIMUM_USD: Partial<Record<HeatSignal, number>> = {
+  tax_break_over_1m: 1_000_000,
+  contract_over_100k: 100_000,
 }
 
 export const followTargetType = literals('jurisdiction', 'tracker')
@@ -173,9 +186,10 @@ export const sourceReportCategory = literals(
 // The receipt draft the extraction model returns. Strict JSON Schema needs
 // every key present, so values the document may not state are nullable here
 // and become optional fields when stored.
+// The model returns only the quote. Code finds its page or section in the
+// record (see receipts/locators.ts) and adds the URL.
 export const citationDraft = v.object({
   quote: v.string(),
-  pageOrSection: v.string(),
 })
 
 export const videoBeat = v.object({
@@ -211,8 +225,9 @@ export const receiptDraft = v.object({
 })
 export type ReceiptDraft = Infer<typeof receiptDraft>
 
-// Stored shapes. Optional instead of nullable, plus the citation URL, which
-// code fills from the stored document instead of trusting the model.
+// Stored shapes. Optional instead of nullable, plus the citation's page or
+// section and URL, which code fills from the stored document instead of
+// trusting the model.
 export const storedCitation = v.object({
   quote: v.string(),
   pageOrSection: v.string(),

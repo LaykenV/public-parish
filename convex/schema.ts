@@ -48,6 +48,8 @@ export default defineSchema({
 
   // Immutable snapshots. The raw file lives in storage. extractedText is
   // capped (see MAX_EXTRACTED_TEXT_BYTES) so a row stays under 1 MiB.
+  // Ingestion writes a [[Page 4]] or [[Section 3.2]] line wherever a page or
+  // section starts; receipts/locators.ts turns those into citation locators.
   sourceDocuments: defineTable({
     sourceId: v.id('sources'),
     url: v.string(),
@@ -114,6 +116,10 @@ export default defineSchema({
     }),
     publishedAt: v.optional(v.number()),
     searchText: v.string(),
+    // The review retry that holds a pending receipt. Same timeout as the
+    // document claim.
+    reviewAttemptId: v.optional(v.string()),
+    reviewClaimedAt: v.optional(v.number()),
   })
     .index('by_slug', ['slug'])
     .index('by_documentId', ['documentId'])

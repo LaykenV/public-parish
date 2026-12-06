@@ -2,7 +2,7 @@ import { literals } from 'convex-helpers/validators'
 import type { Infer } from 'convex/values'
 import { v } from 'convex/values'
 
-import { api, internal } from '../_generated/api'
+import { internal } from '../_generated/api'
 import type { Doc, Id } from '../_generated/dataModel'
 import {
   internalAction,
@@ -13,26 +13,23 @@ import { sha256HexOfText } from '../lib/hashing'
 import schema from '../schema'
 import type { ReceiptDraft } from '../validators'
 import { reviewState } from '../validators'
-import type { publicReceipt } from './public'
 import {
   draftFromReceipt,
   pipelineSummary,
   processDocumentWith,
-  receiptFields,
   reviewAndDecide,
 } from './pipeline'
 import { SMOKE_FIXTURE_KEYS, SMOKE_FIXTURES } from './smokeFixture'
-import { slugify } from './validation'
 
 // Dev smoke for the whole pipeline. Run from the CLI on dev only, never on a
 // schedule:
 //   npx convex run receipts/smoke:run '{"fixture":"lla_ebr_tax","effort":"low"}'
 //   npx convex run receipts/smoke:plantFalseClaim '{"receiptId":"...","variant":"dollar"}'
+//   npx convex run receipts/smoke:removePlantedReceipts
 //   npx convex run receipts/smoke:usageForDocument '{"documentId":"..."}'
 // Each run spends a few cents from the 'sources' allowance.
 
 const fixtureKey = literals(...SMOKE_FIXTURE_KEYS)
-type PublicReceipt = Infer<typeof publicReceipt>
 
 export const insertFixture = internalMutation({
   args: { fixture: fixtureKey },
@@ -95,34 +92,19 @@ export const receiptWithDocument = internalQuery({
   handler: async (ctx, args) => await ctx.db.get('receipts', args.receiptId),
 })
 
-const plantedReceipt = schema.tables.receipts.validator.omit(
-  'slug',
-  'publishedAt',
-  'trackerIds',
-  'filmedStatus',
-)
-
-export const savePlanted = internalMutation({
-  args: { slug: v.string(), receipt: plantedReceipt },
-  returns: v.id('receipts'),
-  handler: async (ctx, args) =>
-    await ctx.db.insert('receipts', {
-      ...args.receipt,
-      slug: args.slug,
-      trackerIds: [],
-      filmedStatus: 'unfilmed',
-      ...(args.receipt.reviewState === 'verified'
-        ? { publishedAt: Date.now() }
-        : {}),
-    }),
-})
-
-export const deletePlanted = internalMutation({
-  args: { receiptId: v.id('receipts') },
-  returns: v.null(),
-  handler: async (ctx, args) => {
-    await ctx.db.delete('receipts', args.receiptId)
-    return null
+// Removes rows the older plant smoke saved. Their slugs end in "-planted"
+// or hold "-planted-". Dev only; run once from the CLI.
+export const removePlantedReceipts = internalMutation({
+  args: {},
+  returns: v.array(v.string()),
+  handler: async (ctx) => {
+    const removed: string[] = []
+    for await (const receipt of ctx.db.query('receipts')) {
+      if (!/-planted(?:-|$)/.test(receipt.slug)) continue
+      await ctx.db.delete('receipts', receipt._id)
+      removed.push(receipt.slug)
+    }
+    return removed
   },
 })
 
@@ -147,20 +129,17 @@ function plant(draft: ReceiptDraft, variant: 'dollar' | 'claim') {
   }
 }
 
-// Plants a false statement into a copy of a real receipt and runs the
-// checks. 'dollar' plants a figure the record never states, which the code
-// backstop must catch before any reviewer runs. 'claim' plants a false
-// sentence with no dollar figure, which only the reviewer can catch. The
-// planted receipt is saved, checked against every public query, and deleted
-// in this same action.
+// Plants a false statement into a copy of a real receipt's draft and runs
+// the live gate on it, in memory. 'dollar' plants a figure the record never
+// states, which the code backstop must catch before any reviewer runs.
+// 'claim' plants a false sentence with no dollar figure, which only the
+// reviewer can catch. Nothing is written to receipts, so a planted draft
+// can never publish or be left behind. Public-query exclusion of flagged
+// and pending rows is proven in convex-test instead (pipeline.test.ts).
 const plantResult = v.object({
   reviewState,
   reviewNotes: v.string(),
   reviewerRan: v.boolean(),
-  shownBySlug: v.boolean(),
-  shownInFeed: v.boolean(),
-  shownInSearch: v.boolean(),
-  deleted: v.boolean(),
 })
 
 export const plantFalseClaim = internalAction({
@@ -181,47 +160,10 @@ export const plantFalseClaim = internalAction({
     if (!document) throw new Error('Document not found.')
     const draft = plant(draftFromReceipt(receipt), args.variant)
     const reviewed = await reviewAndDecide(ctx, document, draft)
-    const slug = `${slugify(draft.headline).slice(0, 70)}-planted-${Date.now()}`
-    const plantedId: Id<'receipts'> = await ctx.runMutation(
-      internal.receipts.smoke.savePlanted,
-      {
-        slug,
-        receipt: receiptFields(
-          document,
-          draft,
-          receipt.extractionModel,
-          reviewed,
-        ),
-      },
-    )
-    try {
-      const bySlug: PublicReceipt | null = await ctx.runQuery(
-        api.receipts.public.bySlug,
-        { slug },
-      )
-      const feed: { page: PublicReceipt[] } = await ctx.runQuery(
-        api.receipts.public.feed,
-        { minHeat: 1, paginationOpts: { numItems: 100, cursor: null } },
-      )
-      const search: PublicReceipt[] = await ctx.runQuery(
-        api.receipts.public.search,
-        {
-          text: args.variant === 'dollar' ? '9.4 million' : 'judge ordered',
-        },
-      )
-      return {
-        reviewState: reviewed.decision.reviewState,
-        reviewNotes: reviewed.decision.reviewNotes,
-        reviewerRan: reviewed.reviewModel !== null,
-        shownBySlug: bySlug !== null,
-        shownInFeed: feed.page.some((row) => row._id === plantedId),
-        shownInSearch: search.some((row) => row._id === plantedId),
-        deleted: true,
-      }
-    } finally {
-      await ctx.runMutation(internal.receipts.smoke.deletePlanted, {
-        receiptId: plantedId,
-      })
+    return {
+      reviewState: reviewed.decision.reviewState,
+      reviewNotes: reviewed.decision.reviewNotes,
+      reviewerRan: reviewed.reviewModel !== null,
     }
   },
 })

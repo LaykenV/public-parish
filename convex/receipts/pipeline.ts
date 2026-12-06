@@ -24,6 +24,7 @@ import {
   reviewResult,
 } from './reviewPrompt'
 import type { ReviewResult } from './reviewPrompt'
+import { locateQuote } from './locators'
 import { draftStatements } from './statements'
 import type { documentForPipeline } from './store'
 import {
@@ -333,9 +334,11 @@ export function receiptFields(
     heatSignals: decision.heat.signals,
     heatReason: draft.heatReason,
     heatModelScore: decision.heat.modelScore,
+    // Code finds the page or section from markers in the record. The model
+    // never supplies it.
     citations: draft.citations.map((citation) => ({
       quote: citation.quote,
-      pageOrSection: citation.pageOrSection,
+      pageOrSection: locateQuote(citation.quote, document.text),
       url: document.url,
     })),
     videoBrief: {
@@ -388,10 +391,7 @@ export function draftFromReceipt(receipt: Doc<'receipts'>): ReceiptDraft {
     citizenHeatScore: receipt.heatModelScore,
     heatSignals: receipt.heatSignals,
     heatReason: receipt.heatReason,
-    citations: receipt.citations.map(({ quote, pageOrSection }) => ({
-      quote,
-      pageOrSection,
-    })),
+    citations: receipt.citations.map(({ quote }) => ({ quote })),
     videoBrief: {
       hook: receipt.videoBrief.hook,
       beats: receipt.videoBrief.beats,
@@ -412,11 +412,10 @@ export const retryReview = internalAction({
   args: { receiptId: v.id('receipts') },
   returns: reviewRetrySummary,
   handler: async (ctx, args): Promise<Infer<typeof reviewRetrySummary>> => {
-    const found = await ctx.runQuery(
-      internal.receipts.store.loadPendingReview,
-      {
-        receiptId: args.receiptId,
-      },
+    const attemptId = randomCode()
+    const found = await ctx.runMutation(
+      internal.receipts.store.claimPendingReview,
+      { receiptId: args.receiptId, attemptId },
     )
     if (!found) return { status: 'skipped' }
     const draft = draftFromReceipt(found.receipt)
@@ -430,6 +429,7 @@ export const retryReview = internalAction({
       internal.receipts.store.applyRetriedReview,
       {
         receiptId: args.receiptId,
+        attemptId,
         reviewState: decision.reviewState,
         reviewNotes: decision.reviewNotes.slice(0, 4_000),
         ...(reviewed.reviewModel === null

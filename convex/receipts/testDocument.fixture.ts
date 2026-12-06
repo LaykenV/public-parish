@@ -39,19 +39,18 @@ export function cleanDraft(
       {
         quote:
           'approved a contract with Gulf Paving LLC in the amount of $1,250,000',
-        pageOrSection: 'Resolution 2026-114',
       },
       {
         quote:
           'A public hearing on the second phase is set for January 15, 2027',
-        pageOrSection: 'Resolution 2026-114',
       },
+      { quote: 'to repave Main Street between First and Fifth Avenue' },
     ],
     videoBrief: {
       hook: 'Your parish just signed a $1.25 million paving deal.',
       beats: [
         { text: 'Gulf Paving LLC got the contract.', citationIndex: 0 },
-        { text: 'It covers First to Fifth Avenue.', citationIndex: 0 },
+        { text: 'It covers First to Fifth Avenue.', citationIndex: 2 },
         { text: 'A hearing is set for January 15.', citationIndex: 1 },
       ],
       angle: 'What $1.25 million buys on one street.',
@@ -64,9 +63,7 @@ export function cleanDraft(
 // reviewer can answer for every ID with text that is really there.
 const PASSAGES: Partial<Record<StatementId, string>> = {
   deadline: 'A public hearing on the second phase is set for January 15, 2027',
-  beat_3: 'A public hearing on the second phase is set for January 15, 2027',
   bullet_2: 'to repave Main Street between First and Fifth Avenue',
-  beat_2: 'to repave Main Street between First and Fifth Avenue',
   who_affected: 'to repave Main Street between First and Fifth Avenue',
   signal_infrastructure_project:
     'to repave Main Street between First and Fifth Avenue',
@@ -74,8 +71,9 @@ const PASSAGES: Partial<Record<StatementId, string>> = {
 const DEFAULT_PASSAGE =
   'approved a contract with Gulf Paving LLC in the amount of $1,250,000'
 
-// What a careful reviewer returns for a draft: one supported claim for every
-// statement, each with a passage copied from the record.
+// What a careful reviewer returns for a draft: one supported claim and a
+// supported verdict for every statement, each with a passage copied from
+// the record. A beat's passage is its own cited quote.
 export function supportedReview(
   draft: ReceiptDraft = cleanDraft(),
 ): ReviewResult {
@@ -86,10 +84,13 @@ export function supportedReview(
         {
           claim: statement.text,
           status: 'supported' as const,
-          supportingPassage: PASSAGES[statement.id] ?? DEFAULT_PASSAGE,
+          supportingPassage:
+            statement.citedPassage ?? PASSAGES[statement.id] ?? DEFAULT_PASSAGE,
           note: null,
         },
       ],
+      verdict: 'supported' as const,
+      verdictNote: null,
     })),
     missedSignals: [],
   }

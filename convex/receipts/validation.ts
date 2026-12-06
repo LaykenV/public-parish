@@ -1,5 +1,6 @@
 import {
   HEAT_SIGNAL_BANDS,
+  HEAT_SIGNAL_MINIMUM_USD,
   HEAT_SIGNALS,
   RECEIPT_CATEGORIES,
   RECEIPT_STATUSES,
@@ -9,7 +10,11 @@ import type { HeatDecision } from './heat'
 import { enforceHeatBand } from './heat'
 import type { ReviewResult } from './reviewPrompt'
 import type { Statement, StatementId } from './statements'
-import { signalOfStatement } from './statements'
+import { formatUsd, signalOfStatement } from './statements'
+import { appearsVerbatim, foldForMatch, wordCount } from './quotes'
+import { containsMarker } from './locators'
+
+export { appearsVerbatim, foldForMatch } from './quotes'
 
 // Deterministic checks that run before and after the reviewer. All pure.
 
@@ -25,7 +30,6 @@ export const LIMITS = {
   maxCitations: 6,
   minQuote: 8,
   maxQuote: 600,
-  pageOrSection: 80,
   hookWords: 20,
   hook: 140,
   minBeats: 1,
@@ -38,106 +42,15 @@ export const LIMITS = {
 
 export const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
-// Quote matching
-
-// Targeted folds for text copied out of PDFs and web pages. Each one changes
-// only spacing or punctuation, never a letter or a digit, so a quote that
-// matches is still the document's own words. Superscripts and fraction glyphs
-// are left alone on purpose: "10²" is not "102".
-const FOLDS: Array<[RegExp, string]> = [
-  // Soft hyphens and zero-width characters.
-  [/\u00AD|\u200B|\u200C|\u200D|\u2060|\uFEFF/g, ''],
-  // Curly and straight single quotes and apostrophes, and the prime.
-  [/[\u2018\u2019\u201A\u201B\u2032]/g, "'"],
-  // Curly and straight double quotes, and the double prime.
-  [/[\u201C\u201D\u201E\u201F\u2033]/g, '"'],
-  // Hyphen and dash variants, and the minus sign.
-  [/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, '-'],
-  // PDF ligatures.
-  [/\uFB00/g, 'ff'],
-  [/\uFB01/g, 'fi'],
-  [/\uFB02/g, 'fl'],
-  [/\uFB03/g, 'ffi'],
-  [/\uFB04/g, 'ffl'],
-  [/\uFB05|\uFB06/g, 'st'],
-  // Every whitespace run, non-breaking spaces included, becomes one space.
-  [/\s+/g, ' '],
-]
-
-export function foldForMatch(text: string): string {
-  let folded = text
-  for (const [pattern, replacement] of FOLDS) {
-    folded = folded.replace(pattern, replacement)
-  }
-  return folded.trim()
-}
-
-const WORD_CHARACTER = /[\p{L}\p{N}]/u
-
-function isWordCharacter(character: string | undefined): boolean {
-  return character !== undefined && WORD_CHARACTER.test(character)
-}
-
-function isDigit(character: string | undefined): boolean {
-  return character !== undefined && character >= '0' && character <= '9'
-}
-
-// A match must not start or end inside a word or a number. "299,776" is not
-// in "$6,299,776", and "$6,299" is not either.
-function startsOnBoundary(haystack: string, at: number): boolean {
-  const first = haystack[at]
-  const before = haystack[at - 1]
-  if (isWordCharacter(first) && isWordCharacter(before)) return false
-  if (
-    isDigit(first) &&
-    (before === ',' || before === '.') &&
-    isDigit(haystack[at - 2])
-  ) {
-    return false
-  }
-  return true
-}
-
-function endsOnBoundary(haystack: string, end: number): boolean {
-  const last = haystack[end - 1]
-  const after = haystack[end]
-  if (isWordCharacter(last) && isWordCharacter(after)) return false
-  if (
-    isDigit(last) &&
-    (after === ',' || after === '.') &&
-    isDigit(haystack[end + 1])
-  ) {
-    return false
-  }
-  return true
-}
-
-export function appearsVerbatim(quote: string, documentText: string): boolean {
-  const needle = foldForMatch(quote)
-  if (needle.length === 0) return false
-  const haystack = foldForMatch(documentText)
-  let from = 0
-  for (;;) {
-    const at = haystack.indexOf(needle, from)
-    if (at === -1) return false
-    if (
-      startsOnBoundary(haystack, at) &&
-      endsOnBoundary(haystack, at + needle.length)
-    ) {
-      return true
-    }
-    from = at + 1
-  }
-}
-
 // Dollar figures
 
-const SCALE: Record<string, number> = {
+const SCALE: Partial<Record<string, number>> = {
   thousand: 1e3,
   k: 1e3,
   million: 1e6,
   m: 1e6,
   mm: 1e6,
+  mn: 1e6,
   billion: 1e9,
   b: 1e9,
   bn: 1e9,
@@ -145,35 +58,62 @@ const SCALE: Record<string, number> = {
 
 export type DollarFigure = {
   text: string
+  // Signed. A leading minus or accounting parentheses make it negative.
   cents: number
   // The rounding step the writing implies, in cents. "$6.3 million" is
   // written to the nearest $100,000; "$6,299,776" to the nearest dollar.
   stepCents: number
+  // Where the figure sits in the folded text.
+  start: number
+  end: number
 }
 
-// Every dollar figure the text writes with a dollar sign or the word
-// "dollars": "$1,250,000", "$1.25 million", "$450K", "1,250,000 dollars".
+const NUMBER = String.raw`(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?`
+const SCALE_WORD = String.raw`(?:\s?(thousand|million|billion|bn|mm|mn|k|m|b)\b)?`
+// One pattern, so a figure is never read twice. Groups:
+// 1 "(", 2 leading minus, 3 minus after the currency, 4-6 a prefixed
+// amount, 7-9 an amount followed by "dollars" or "USD", 10 ")".
+const MONEY = new RegExp(
+  String.raw`(\()?((?<![\w.,])-)?\s?(?:(?:US\$|\$|\bUSD\b)\s?(-)?\s?${NUMBER}${SCALE_WORD}|(?<![\w.,$])${NUMBER}${SCALE_WORD}\s?(?:dollars|USD)\b)(\))?`,
+  'gi',
+)
+// Anything that marks money. Each one must sit inside a figure the parser
+// read, or the text has money the checker cannot read.
+const MONEY_MARK = /US\$|\$|\bUSD\b/gi
+
+function readFigure(match: RegExpMatchArray): DollarFigure | null {
+  // Groups that did not match are undefined at runtime.
+  const groups = match as unknown as Array<string | undefined>
+  const open = groups[1] !== undefined
+  const close = groups[10] !== undefined
+  const minus = groups[2] !== undefined || groups[3] !== undefined
+  const digits = groups[4] ?? groups[7]
+  const fraction = groups[5] ?? groups[8] ?? ''
+  const unit = groups[6] ?? groups[9] ?? ''
+  if (digits === undefined) return null
+  const value = Number(`${digits.replaceAll(',', '')}${fraction}`)
+  const scale = unit ? SCALE[unit.toLowerCase()] : 1
+  if (!Number.isFinite(value) || scale === undefined) return null
+  const negative = minus || (open && close)
+  const decimals = Math.max(fraction.length - 1, 0)
+  const cents = Math.round(value * scale * 100)
+  const start = match.index ?? 0
+  return {
+    text: match[0].trim(),
+    cents: negative && cents !== 0 ? -cents : cents,
+    stepCents: Math.max(Math.round((scale * 100) / 10 ** decimals), 1),
+    start,
+    end: start + match[0].length,
+  }
+}
+
+// Every dollar figure the text writes: "$1,250,000", "-$1.25 million",
+// "($450K)", "USD 999", "1,250,000 dollars".
 export function dollarFigures(text: string): DollarFigure[] {
   const figures: DollarFigure[] = []
-  const normalized = foldForMatch(text)
-  const withSign =
-    /\$\s?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(?:\s?(thousand|million|billion|bn|mm|k|m|b)\b)?/gi
-  const withWord =
-    /\b(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(?:\s?(thousand|million|billion))?\s+dollars\b/gi
-  for (const pattern of [withSign, withWord]) {
-    for (const match of normalized.matchAll(pattern)) {
-      // A group that did not match is undefined at runtime.
-      const [found, digits, fraction = '', unit = ''] = match
-      const value = Number(`${digits.replaceAll(',', '')}${fraction}`)
-      const scale = unit ? SCALE[unit.toLowerCase()] : 1
-      if (!Number.isFinite(value)) continue
-      const decimals = Math.max(fraction.length - 1, 0)
-      figures.push({
-        text: found.trim(),
-        cents: Math.round(value * scale * 100),
-        stepCents: Math.max(Math.round((scale * 100) / 10 ** decimals), 1),
-      })
-    }
+  for (const match of foldForMatch(text).matchAll(MONEY)) {
+    const figure = readFigure(match)
+    if (figure !== null) figures.push(figure)
   }
   return figures
 }
@@ -182,44 +122,100 @@ export function dollarFiguresInCents(text: string): Set<number> {
   return new Set(dollarFigures(text).map((figure) => figure.cents))
 }
 
-// Financial tables often put a dollar sign only on the first and total rows:
-//   Cash held for protested taxes $ 2,859,000
-//   Cash held in escrow-overpaid taxes 343,996
-// A run of labeled rows that each end in a comma-grouped amount counts as
-// dollars when at least one row in the run carries a dollar sign.
-const TABLE_ROW = /(\$\s?)?\(?(\d{1,3}(?:,\d{3})+)(\.\d{2})?\)?$/
-
-function tableDollarCents(text: string): number[] {
-  const found: number[] = []
-  let run: Array<{ cents: number; hasSign: boolean }> = []
-  const flush = () => {
-    if (run.some((row) => row.hasSign)) {
-      found.push(...run.map((row) => row.cents))
-    }
-    run = []
+// Money marks the parser could not turn into a figure, such as a bare "$"
+// or "USD" with no number after it. Returns a short snippet for each.
+export function unreadableMoney(text: string): string[] {
+  const folded = foldForMatch(text)
+  const spans = dollarFigures(text)
+  const found: string[] = []
+  for (const mark of folded.matchAll(MONEY_MARK)) {
+    const at = mark.index
+    if (spans.some((span) => at >= span.start && at < span.end)) continue
+    found.push(folded.slice(at, at + 16).trim())
   }
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = foldForMatch(rawLine)
-    const match = TABLE_ROW.exec(line)
-    const label = match ? line.slice(0, match.index) : ''
-    if (match && /\p{L}/u.test(label)) {
-      // A group that did not match is undefined at runtime.
-      const [, sign = '', digits, fraction = ''] = match
-      run.push({
-        cents: Math.round(
-          Number(`${digits.replaceAll(',', '')}${fraction}`) * 100,
-        ),
-        hasSign: sign.length > 0,
-      })
-    } else {
-      flush()
-    }
-  }
-  flush()
   return found
 }
 
-// The dollar amounts a record states, in whole cents.
+// Financial tables often put a dollar sign only on the first and total
+// rows:
+//   Cash held for protested taxes $ 2,859,000
+//   Cash held in escrow-overpaid taxes 343,996
+//   Total cash available for settlements $ 7,242,199
+// An unprefixed number counts as dollars only inside such a table: a block
+// of labeled rows with the same number of amount cells, one of them a
+// "Total" row, where the first row or the total row has a dollar sign in
+// the same column. A count or an ordinance number next to one dollar row
+// does not count.
+const TABLE_CELL = /^(\()?(-)?(\$)?(\d{1,3}(?:,\d{3})+)(\.\d{2})?(\))?$/
+
+type TableRow = {
+  label: string
+  cells: Array<{ cents: number; hasSign: boolean }>
+}
+
+function tableRow(rawLine: string): TableRow | null {
+  const tokens = foldForMatch(rawLine)
+    .replace(/\$\s+/g, '$')
+    .split(' ')
+    .filter((token) => token.length > 0)
+  const cells: TableRow['cells'] = []
+  while (tokens.length > 0) {
+    const match = TABLE_CELL.exec(tokens[tokens.length - 1])
+    if (!match) break
+    tokens.pop()
+    // Groups that did not match are undefined at runtime.
+    const groups = match as unknown as Array<string | undefined>
+    const negative =
+      groups[2] !== undefined ||
+      (groups[1] !== undefined && groups[6] !== undefined)
+    const cents = Math.round(
+      Number(`${groups[4]!.replaceAll(',', '')}${groups[5] ?? ''}`) * 100,
+    )
+    cells.unshift({
+      cents: negative ? -cents : cents,
+      hasSign: groups[3] !== undefined,
+    })
+  }
+  const label = tokens.join(' ')
+  return cells.length > 0 && /\p{L}/u.test(label) ? { label, cells } : null
+}
+
+function tableBlockCents(block: TableRow[]): number[] {
+  const width = block[0].cells.length
+  const total = block.find((row) => /^total\b/i.test(row.label))
+  if (
+    block.length < 2 ||
+    total === undefined ||
+    block.some((row) => row.cells.length !== width)
+  ) {
+    return []
+  }
+  const found: number[] = []
+  for (let column = 0; column < width; column += 1) {
+    if (block[0].cells[column].hasSign || total.cells[column].hasSign) {
+      found.push(...block.map((row) => row.cells[column].cents))
+    }
+  }
+  return found
+}
+
+function tableDollarCents(text: string): number[] {
+  const found: number[] = []
+  let block: TableRow[] = []
+  for (const line of text.split(/\r?\n/)) {
+    const row = tableRow(line)
+    if (row !== null) {
+      block.push(row)
+      continue
+    }
+    if (block.length > 0) found.push(...tableBlockCents(block))
+    block = []
+  }
+  if (block.length > 0) found.push(...tableBlockCents(block))
+  return found
+}
+
+// The signed dollar amounts a record states, in whole cents.
 export function recordDollarCents(text: string): Set<number> {
   return new Set([...dollarFiguresInCents(text), ...tableDollarCents(text)])
 }
@@ -228,20 +224,25 @@ export function amountMatchesText(amountUsd: number, text: string): boolean {
   return recordDollarCents(text).has(Math.round(amountUsd * 100))
 }
 
-// A draft figure matches when it equals a record figure, or is that figure
-// rounded to the step the draft writes it at: "$6.3 million" for
-// "$6,299,776", "$2,052,240" for "$2,052,240.28".
+// A draft figure matches a record figure when it equals it, or when it is
+// that figure correctly rounded to the step the draft writes it at, is not
+// zero, keeps at least two significant digits, and has the same sign.
+// "$6.3 million" passes for "$6,299,776". "$6 million" and "$0 million" do
+// not.
 export function figureMatchesRecord(
   figure: DollarFigure,
   recordCents: ReadonlySet<number>,
 ): boolean {
+  if (recordCents.has(figure.cents)) return true
+  const size = Math.abs(figure.cents)
+  if (size === 0) return false
+  const significantDigits = Math.floor(Math.log10(size / figure.stepCents)) + 1
+  if (significantDigits < 2) return false
   for (const cents of recordCents) {
-    if (cents === figure.cents) return true
-    if (
-      Math.round(cents / figure.stepCents) * figure.stepCents ===
-      figure.cents
-    )
-      return true
+    if (Math.sign(cents) !== Math.sign(figure.cents)) continue
+    const rounded =
+      Math.round(Math.abs(cents) / figure.stepCents) * figure.stepCents
+    if (rounded === size) return true
   }
   return false
 }
@@ -272,7 +273,8 @@ export function readerFacingTexts(
 }
 
 // The money backstop. It does not depend on the reviewer: a dollar figure a
-// resident reads must be one the record states, or a plain rounding of one.
+// resident reads must be one the record states, or a correct rounding of
+// one, and any money the checker cannot read flags the draft.
 export function unmatchedDollarFigures(
   draft: ReceiptDraft,
   documentText: string,
@@ -280,6 +282,11 @@ export function unmatchedDollarFigures(
   const recordCents = recordDollarCents(documentText)
   const problems: string[] = []
   for (const { label, text } of readerFacingTexts(draft)) {
+    for (const snippet of unreadableMoney(text)) {
+      problems.push(
+        `The ${label} has money the checker cannot read near "${snippet}".`,
+      )
+    }
     for (const figure of dollarFigures(text)) {
       if (!figureMatchesRecord(figure, recordCents)) {
         problems.push(
@@ -431,18 +438,13 @@ export function checkDraft(
       problems.push(
         `${label} quote must be ${LIMITS.minQuote} to ${LIMITS.maxQuote} characters.`,
       )
+    } else if (containsMarker(citation.quote)) {
+      problems.push(`${label} quote includes a page or section marker.`)
     } else if (!appearsVerbatim(citation.quote, documentText)) {
       problems.push(
         `${label} quote does not appear word for word in the document.`,
       )
     }
-    problems.push(
-      tooLong(
-        `${label} page or section`,
-        citation.pageOrSection,
-        LIMITS.pageOrSection,
-      ),
-    )
   })
   const { hook, beats, angle } = draft.videoBrief
   problems.push(tooLong('Video hook', hook, LIMITS.hook))
@@ -485,54 +487,121 @@ export type ReviewCheck = {
   statementsChecked: number
 }
 
-function claimProblem(
-  id: StatementId,
-  claim: ReviewResult['results'][number]['claims'][number],
+// A supporting passage needs real content: enough characters and at least
+// two runs of letters or digits. "$1,250,000" passes. "." does not.
+export const MIN_PASSAGE_CHARACTERS = 8
+export const MIN_PASSAGE_WORDS = 2
+// A claim must say something.
+export const MIN_CLAIM_WORDS = 2
+
+type ReviewEntry = ReviewResult['results'][number]
+type ReviewClaim = ReviewEntry['claims'][number]
+
+function passageProblem(
+  statement: Statement,
+  claim: ReviewClaim,
   documentText: string,
 ): string | null {
-  if (claim.status !== 'supported') {
-    return `${claim.status === 'contradicted' ? 'Contradicted' : 'Unsupported'} (${id}): ${claim.claim}${claim.note ? `. ${claim.note}` : ''}`
-  }
+  const passage = claim.supportingPassage ?? ''
+  const where = `"${claim.claim}" (${statement.id})`
   if (
-    claim.supportingPassage === null ||
-    !appearsVerbatim(claim.supportingPassage, documentText)
+    passage.trim().length < MIN_PASSAGE_CHARACTERS ||
+    wordCount(passage) < MIN_PASSAGE_WORDS
   ) {
-    return `The reviewer's passage for "${claim.claim}" (${id}) is not in the document.`
+    return `The reviewer's passage for ${where} is too short to support anything.`
+  }
+  if (!appearsVerbatim(passage, documentText)) {
+    return `The reviewer's passage for ${where} is not in the document.`
+  }
+  // A beat is checked against its own citation, not the whole record.
+  if (
+    statement.citedPassage !== undefined &&
+    !appearsVerbatim(passage, statement.citedPassage)
+  ) {
+    return `The reviewer's passage for ${where} is not inside the beat's cited passage.`
   }
   return null
 }
 
-// Code owns coverage. Every statement needs at least one checked claim, and
-// every claim needs a supporting passage that is really in the record.
+function claimProblems(
+  statement: Statement,
+  claim: ReviewClaim,
+  documentText: string,
+): string[] {
+  const problems: string[] = []
+  if (wordCount(claim.claim) < MIN_CLAIM_WORDS) {
+    problems.push(
+      `The reviewer gave a claim with no words for ${statement.id}.`,
+    )
+  }
+  if (claim.status !== 'supported') {
+    problems.push(
+      `${claim.status === 'contradicted' ? 'Contradicted' : 'Unsupported'} (${statement.id}): ${claim.claim}${claim.note ? `. ${claim.note}` : ''}`,
+    )
+    return problems
+  }
+  const passage = passageProblem(statement, claim, documentText)
+  if (passage !== null) problems.push(passage)
+  return problems
+}
+
+// A statement is supported only when the verdict on its full text is
+// supported and every claim under it is supported by a real passage.
+function statementProblems(
+  statement: Statement,
+  entry: ReviewEntry,
+  documentText: string,
+): string[] {
+  if (entry.claims.length === 0) {
+    return [`The reviewer did not check ${statement.id}.`]
+  }
+  const problems = entry.claims.flatMap((claim) =>
+    claimProblems(statement, claim, documentText),
+  )
+  if (entry.verdict !== 'supported') {
+    problems.push(
+      `${entry.verdict === 'contradicted' ? 'Contradicted' : 'Unsupported'} (${statement.id}): the statement as written.${entry.verdictNote ? ` ${entry.verdictNote}` : ''}`,
+    )
+  }
+  return problems
+}
+
+// Code owns coverage. The reviewer must answer exactly once for every
+// statement it was sent and for nothing else.
 export function checkReview(
   review: ReviewResult,
   statements: readonly Statement[],
   documentText: string,
 ): ReviewCheck {
-  const claimsById = new Map<
-    StatementId,
-    ReviewResult['results'][number]['claims']
-  >()
-  for (const result of review.results) {
-    claimsById.set(result.id, [
-      ...(claimsById.get(result.id) ?? []),
-      ...result.claims,
-    ])
-  }
+  const sent = new Set(statements.map((statement) => statement.id))
+  const answers = new Map<StatementId, ReviewEntry[]>()
   const problems: string[] = []
   const signalNotes: string[] = []
   const signals: HeatSignal[] = []
+  for (const entry of review.results) {
+    const seen = answers.get(entry.id)
+    if (seen === undefined) answers.set(entry.id, [entry])
+    else seen.push(entry)
+  }
+  for (const [id, entries] of answers) {
+    if (!sent.has(id)) {
+      problems.push(`The reviewer answered ${id}, which was not sent.`)
+    } else if (entries.length > 1) {
+      problems.push(`The reviewer answered ${id} more than once.`)
+    }
+  }
   for (const statement of statements) {
-    const claims = claimsById.get(statement.id) ?? []
+    const entries = answers.get(statement.id) ?? []
     const signal = signalOfStatement(statement.id)
-    if (claims.length === 0) {
-      problems.push(`The reviewer did not check ${statement.id}.`)
+    if (entries.length !== 1) {
+      if (entries.length === 0) {
+        problems.push(`The reviewer did not check ${statement.id}.`)
+      }
+      // Coverage problems block the receipt, so the signal is moot.
       if (signal !== null) signals.push(signal)
       continue
     }
-    const failures = claims
-      .map((claim) => claimProblem(statement.id, claim, documentText))
-      .filter((problem): problem is string => problem !== null)
+    const failures = statementProblems(statement, entries[0], documentText)
     if (signal === null) {
       problems.push(...failures)
     } else if (failures.length > 0) {
@@ -548,7 +617,11 @@ export function checkReview(
       // The draft listed it and the reviewer rejected it. Keep it dropped.
       continue
     }
-    if (appearsVerbatim(missed.supportingPassage, documentText)) {
+    if (
+      wordCount(missed.supportingPassage) >= MIN_PASSAGE_WORDS &&
+      missed.supportingPassage.trim().length >= MIN_PASSAGE_CHARACTERS &&
+      appearsVerbatim(missed.supportingPassage, documentText)
+    ) {
       signals.push(missed.signal)
       signalNotes.push(`Added heat signal ${missed.signal} the draft missed.`)
     } else {
@@ -563,6 +636,41 @@ export function checkReview(
     signalNotes,
     statementsChecked: statements.length,
   }
+}
+
+// The largest amount the receipt itself states, in dollars: amountUsd and
+// every figure in its reader-facing text. Those figures already passed the
+// money backstop.
+export function largestStatedUsd(draft: ReceiptDraft): number {
+  let largest = draft.moneyImpact.amountUsd ?? 0
+  for (const { text } of readerFacingTexts(draft)) {
+    for (const figure of dollarFigures(text)) {
+      largest = Math.max(largest, figure.cents / 100)
+    }
+  }
+  return largest
+}
+
+// Drops a threshold signal, such as contract_over_100k, when the receipt
+// states no amount at or over its threshold.
+export function applySignalMinimums(
+  signals: readonly HeatSignal[],
+  draft: ReceiptDraft,
+): { signals: HeatSignal[]; notes: string[] } {
+  const largest = largestStatedUsd(draft)
+  const kept: HeatSignal[] = []
+  const notes: string[] = []
+  for (const signal of signals) {
+    const minimum = HEAT_SIGNAL_MINIMUM_USD[signal]
+    if (minimum !== undefined && largest < minimum) {
+      notes.push(
+        `Dropped heat signal ${signal}: the receipt states no amount of ${formatUsd(minimum)} or more.`,
+      )
+    } else {
+      kept.push(signal)
+    }
+  }
+  return { signals: kept, notes }
 }
 
 export type ReviewDecision = {
@@ -591,9 +699,10 @@ export function decideReviewState(input: {
   review: ReviewInput
   documentText: string
 }): ReviewDecision {
+  const draftSignals = applySignalMinimums(input.draft.heatSignals, input.draft)
   const draftHeat = enforceHeatBand(
     input.draft.citizenHeatScore,
-    input.draft.heatSignals,
+    draftSignals.signals,
   )
   const join = (parts: Array<string | null>) =>
     parts.filter((part): part is string => part !== null).join(' ')
@@ -602,6 +711,7 @@ export function decideReviewState(input: {
       reviewState: 'flagged',
       reviewNotes: join([
         `Failed checks before review: ${input.draftProblems.join(' ')}`,
+        ...draftSignals.notes,
         heatNote(draftHeat),
       ]),
       heat: draftHeat,
@@ -610,7 +720,11 @@ export function decideReviewState(input: {
   if (input.review.kind === 'skipped') {
     return {
       reviewState: 'pending',
-      reviewNotes: join(['Review has not run yet.', heatNote(draftHeat)]),
+      reviewNotes: join([
+        'Review has not run yet.',
+        ...draftSignals.notes,
+        heatNote(draftHeat),
+      ]),
       heat: draftHeat,
     }
   }
@@ -619,6 +733,7 @@ export function decideReviewState(input: {
       reviewState: 'pending',
       reviewNotes: join([
         `Review did not finish: ${input.review.detail}`,
+        ...draftSignals.notes,
         heatNote(draftHeat),
       ]),
       heat: draftHeat,
@@ -629,8 +744,9 @@ export function decideReviewState(input: {
     input.statements,
     input.documentText,
   )
-  const heat = enforceHeatBand(input.draft.citizenHeatScore, checked.signals)
-  const tail = [...checked.signalNotes, heatNote(heat)]
+  const minimums = applySignalMinimums(checked.signals, input.draft)
+  const heat = enforceHeatBand(input.draft.citizenHeatScore, minimums.signals)
+  const tail = [...checked.signalNotes, ...minimums.notes, heatNote(heat)]
   if (checked.problems.length > 0) {
     return {
       reviewState: 'flagged',

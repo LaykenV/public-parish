@@ -13,7 +13,7 @@ import {
 } from '../validators'
 import { LIMITS } from './validation'
 
-export const EXTRACTION_PROMPT_VERSION = 'extraction-2026-12-06.4'
+export const EXTRACTION_PROMPT_VERSION = 'extraction-2026-12-06.5'
 export const MAX_RECEIPTS_PER_DOCUMENT = 3
 
 export const extractionResult = v.object({
@@ -51,7 +51,7 @@ export const EXTRACTION_JSON_SCHEMA = toStrictJsonSchema(extractionResult, {
       'Groups the record names, each with the effect the record gives it, or null.',
     'receipts[].nextDeadline.date': 'YYYY-MM-DD stated in the record, or null.',
     'receipts[].citations[].quote':
-      'Copied character for character from the record.',
+      'Copied character for character from the record, with no [[Page]] or [[Section]] marker in it.',
     'receipts[].videoBrief.beats[].citationIndex':
       '0-based index into citations.',
     'receipts[].videoBrief.angle':
@@ -80,12 +80,18 @@ Rules for every receipt
 2. Plain words. Say what actually happens. Do not use "ordinance", "resolution", "introduced", "second reading", "motion", "adopted", or "agenda item" unless the same sentence says what it means for a resident. Write "The council votes on March 3 on a $2 million drainage contract", not "second reading of the ordinance".
 3. Short sentences. One idea each. No sentence over 20 words.
 4. Blunt, never slanted. Say what happened and what it costs. No blame words such as "shady", "wasteful", "reckless", or "sweetheart deal". No guesses about motives. No advice on how to vote or what to think. Public Parish is nonpartisan.
-5. Only what the record says. Every dollar figure, date, name, and number must appear in the record. If the record does not say it, the receipt does not say it. Writing "$1.25 million" for "$1,250,000" is fine. Do not add a year, a total, or a percent the record does not give. Do not add up figures.
-6. Money. moneyImpact.amountUsd is a plain number, like 1250000, and only when the record states that exact dollar figure. Otherwise null. moneyImpact.summary says what the amount is and its status as of the date the record gives, such as "As of June 30, 2026, $6.3 million in tax money sat in a court account." Name a payer or a recipient only when the record ties that party to this exact amount in that role. Never list who might get the money.
-7. citations: 1 to ${LIMITS.maxCitations} quotes copied character for character from the record, including its spelling and punctuation. Keep each quote short, one sentence or one table row, but long enough to prove the claim. pageOrSection says where it sits, such as "Page 4", "Item 12", or "Section 3.2". Use "Not stated" when the record has no page or section marks.
+5. Only what the record says. Every dollar figure, date, name, and number must appear in the record. If the record does not say it, the receipt does not say it. Writing "$1.25 million" for "$1,250,000" is fine, and so is "$6.3 million" for "$6,299,776". Keep at least two digits when you round: "$6.3 million", never "$6 million". Do not add a year, a total, or a percent the record does not give. Do not add up figures.
+6. Money. Write every amount with a dollar sign, like "$1,250,000" or "$1.25 million". Never put an amount in parentheses, since parentheses mean a negative number in a budget. Say "a loss of $5,000" instead of "-$5,000". moneyImpact.amountUsd is a plain number, like 1250000, and only when the record states that exact dollar figure. Otherwise null. moneyImpact.summary says what the amount is and its status as of the date the record gives, such as "As of June 30, 2026, $6.3 million in tax money sat in a court account." Name a payer or a recipient only when the record ties that party to this exact amount in that role. Never list who might get the money.
+7. citations: 1 to ${LIMITS.maxCitations} quotes copied character for character from the record, including its spelling and punctuation. Keep each quote short, one sentence or one table row, but long enough to prove the claim. The record may contain marker lines such as [[Page 4]] or [[Section 3.2]]. They show where a page or section starts. They are not part of the text: never copy a marker into a quote, and never let a quote run across one. Code finds each quote's page or section from these markers.
 8. Back every claim in the headline, bullets, moneyImpact, whoIsAffected, nextDeadline, and videoBrief with at least one citation.
 9. nextDeadline: the next date something happens, such as a vote, a hearing, or a comment deadline, written YYYY-MM-DD, only if the record states it. Otherwise date is null. action says what happens that day in plain words, or null.
-10. status is one of: ${statusLines}. Pick the one the record supports.
+10. status is one of: ${statusLines}. The status, like every heat signal, is about the one decision or finding this receipt describes, not about the record as a whole. Pick the one the record supports for that decision. A vote that said yes is approved. A vote, ruling, or agency that said no is denied.
+    Agendas list a meeting time, items set for a vote, and sometimes vote results. Keep them apart. Example agenda:
+      TUESDAY, MARCH 3, 2026
+      5:30 p.m.
+      ORDINANCES FOR FINAL ADOPTION
+      4. An ordinance amending the budget by $2,000,000 for drainage.
+    Here 5:30 p.m. is when the meeting starts, not when item 4 is voted on. Item 4 is up for a vote at the March 3 meeting, so its status is upcoming_vote. It has not amended the budget yet. Only minutes or a result line such as "Item 4 adopted 7-0" show an actual vote, and only then is it approved or denied.
 11. Dates, not "now". State facts as of the dates the record gives: "As of June 30, 2026, the court held $6.3 million." Never write "now", "right now", "currently", or "still" unless the record uses that word. Never say how long something will last or when it will end unless the record says so. Never work out a date the record does not write out, such as the day before a dateline.
 12. Name who did what only as the record does. If the record says a filing or a party argues something, say exactly that party. If the record is unclear about who argues it, say "a court filing argues" instead of guessing. Keep a proposal a proposal, an allegation an allegation, and a decision a decision.
 13. whoIsAffected: for each group the record names as paying, receiving, or affected, state the effect the record gives that group. Do not add groups such as "taxpayers" or "residents" unless the record names them. If the record names no affected group, whoIsAffected is null.
@@ -98,7 +104,7 @@ videoBrief (Layken films short videos from these)
 - angle: one sentence on why it matters, built only on a consequence the record itself states. No predictions. If the record states no consequence, angle is null.
 
 citizenHeatScore (1 to 100) and heatSignals
-List every signal whose definition the record fits, then score inside the band of the strongest one.
+List every signal whose definition fits the decision or finding this receipt describes, then score inside the band of the strongest one. A signal about some other item in the same record does not count. contract_over_100k and tax_break_over_1m need the receipt itself to state an amount at or over the threshold.
 - 80 to 100: ${signalLines(80)}.
 - 50 to 79: ${signalLines(50)}.
 - 1 to 49: ${signalLines(1)}.

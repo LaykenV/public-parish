@@ -49,8 +49,14 @@ export const loadDocument = internalQuery({
 })
 
 // A claim older than this can be taken over. Convex stops an action after
-// 10 minutes, so a run that holds a claim this old has died.
-export const CLAIM_TIMEOUT_MS = 15 * 60 * 1000
+// 10 minutes, so a run that holds a claim this old has died. Completion
+// also checks the claim's age, so even a run that somehow outlived it
+// cannot save.
+export const CLAIM_TIMEOUT_MS = 30 * 60 * 1000
+
+function claimExpired(claimedAt: number | undefined, now: number): boolean {
+  return claimedAt === undefined || claimedAt + CLAIM_TIMEOUT_MS <= now
+}
 
 // Only a fresh or failed document, or one whose claim expired, can start a
 // run. A document that already has receipts never runs again.
@@ -62,9 +68,7 @@ export const claimDocument = internalMutation({
     if (!document) return false
     const now = Date.now()
     const expired =
-      document.status === 'extracting' &&
-      (document.claimedAt === undefined ||
-        document.claimedAt + CLAIM_TIMEOUT_MS <= now)
+      document.status === 'extracting' && claimExpired(document.claimedAt, now)
     if (
       document.status !== 'fetched' &&
       document.status !== 'failed' &&
@@ -94,11 +98,14 @@ const newReceipt = schema.tables.receipts.validator.omit(
   'publishedAt',
   'trackerIds',
   'filmedStatus',
+  'reviewAttemptId',
+  'reviewClaimedAt',
 )
 
 // Saves every receipt for a document and its final status in one
 // transaction, so a failure cannot leave half the receipts saved. Returns
-// null, and saves nothing, when this attempt no longer holds the claim.
+// null, and saves nothing, when this attempt no longer holds the claim or
+// the claim has expired.
 export const completeDocument = internalMutation({
   args: {
     documentId: v.id('sourceDocuments'),
@@ -120,7 +127,8 @@ export const completeDocument = internalMutation({
     if (
       !document ||
       document.status !== 'extracting' ||
-      document.attemptId !== args.attemptId
+      document.attemptId !== args.attemptId ||
+      claimExpired(document.claimedAt, Date.now())
     ) {
       return null
     }
@@ -166,8 +174,11 @@ export const pendingReviews = internalQuery({
   },
 })
 
-export const loadPendingReview = internalQuery({
-  args: { receiptId: v.id('receipts') },
+// Claims a pending receipt for one review retry, before any model call, so
+// two retries of the same receipt cannot both spend. Returns null when the
+// receipt is not pending or another retry holds a live claim.
+export const claimPendingReview = internalMutation({
+  args: { receiptId: v.id('receipts'), attemptId: v.string() },
   returns: v.union(
     v.null(),
     v.object({ receipt: schema.doc('receipts'), documentText: v.string() }),
@@ -175,17 +186,30 @@ export const loadPendingReview = internalQuery({
   handler: async (ctx, args) => {
     const receipt = await ctx.db.get('receipts', args.receiptId)
     if (!receipt || receipt.reviewState !== 'pending') return null
+    const now = Date.now()
+    if (
+      receipt.reviewAttemptId !== undefined &&
+      !claimExpired(receipt.reviewClaimedAt, now)
+    ) {
+      return null
+    }
     const document = await ctx.db.get('sourceDocuments', receipt.documentId)
     if (!document) return null
-    return { receipt, documentText: document.extractedText }
+    await ctx.db.patch('receipts', receipt._id, {
+      reviewAttemptId: args.attemptId,
+      reviewClaimedAt: now,
+    })
+    const claimed = (await ctx.db.get('receipts', receipt._id))!
+    return { receipt: claimed, documentText: document.extractedText }
   },
 })
 
-// Applies a retried review. Only a receipt that is still pending changes,
-// so two retries cannot both publish.
+// Applies a retried review. Only the retry that holds a live claim on a
+// still-pending receipt can save, so two retries cannot both publish.
 export const applyRetriedReview = internalMutation({
   args: {
     receiptId: v.id('receipts'),
+    attemptId: v.string(),
     reviewState,
     reviewNotes: v.string(),
     reviewModel: v.optional(v.string()),
@@ -196,7 +220,15 @@ export const applyRetriedReview = internalMutation({
   returns: v.boolean(),
   handler: async (ctx, args) => {
     const receipt = await ctx.db.get('receipts', args.receiptId)
-    if (!receipt || receipt.reviewState !== 'pending') return false
+    const now = Date.now()
+    if (
+      !receipt ||
+      receipt.reviewState !== 'pending' ||
+      receipt.reviewAttemptId !== args.attemptId ||
+      claimExpired(receipt.reviewClaimedAt, now)
+    ) {
+      return false
+    }
     await ctx.db.patch('receipts', receipt._id, {
       reviewState: args.reviewState,
       reviewNotes: args.reviewNotes,
@@ -209,7 +241,9 @@ export const applyRetriedReview = internalMutation({
         ...receipt.promptVersions,
         review: args.reviewPromptVersion,
       },
-      ...(args.reviewState === 'verified' ? { publishedAt: Date.now() } : {}),
+      reviewAttemptId: undefined,
+      reviewClaimedAt: undefined,
+      ...(args.reviewState === 'verified' ? { publishedAt: now } : {}),
     })
     return true
   },

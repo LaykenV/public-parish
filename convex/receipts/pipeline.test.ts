@@ -10,7 +10,10 @@ import {
 import schema from '../schema'
 import { modules } from '../test.setup'
 import type { ReceiptDraft } from '../validators'
-import { EXTRACTION_SYSTEM_PROMPT } from './extractionPrompt'
+import {
+  EXTRACTION_JSON_SCHEMA,
+  EXTRACTION_SYSTEM_PROMPT,
+} from './extractionPrompt'
 import { CLAIM_TIMEOUT_MS } from './store'
 import { draftStatements } from './statements'
 import type { ReviewResult } from './reviewPrompt'
@@ -704,5 +707,299 @@ describe('review retry', () => {
     expect(
       await t.query(internal.receipts.store.pendingReviews, { limit: 10 }),
     ).toEqual([])
+  })
+})
+
+describe('round 2: locators come from the record (R2)', () => {
+  test('the model cannot supply a page, and code reads markers', async () => {
+    const extractionSchema = EXTRACTION_JSON_SCHEMA as {
+      properties: {
+        receipts: {
+          items: {
+            properties: { citations: { items: { required: string[] } } }
+          }
+        }
+      }
+    }
+    expect(
+      extractionSchema.properties.receipts.items.properties.citations.items
+        .required,
+    ).toEqual(['quote'])
+
+    stubModels({
+      google: extractionReply([cleanDraft()]),
+      openai: reviewReply(supportedReview()),
+    })
+    const { t, documentId, run, rows } = await setup()
+    await t.run(async (ctx) => {
+      await ctx.db.patch('sourceDocuments', documentId, {
+        extractedText: TEST_DOCUMENT_TEXT.replace(
+          'A public hearing',
+          '[[Page 2]]\nA public hearing',
+        ),
+      })
+    })
+    expect((await run()).receipts[0].reviewState).toBe('verified')
+    const [receipt] = (await rows()).receipts
+    expect(receipt.citations.map((c) => c.pageOrSection)).toEqual([
+      'Not stated',
+      'Page 2',
+      'Not stated',
+    ])
+  })
+
+  test('a page the model invents never reaches the database', async () => {
+    const draft = cleanDraft()
+    stubModels({
+      google: extractionReply([
+        {
+          ...draft,
+          citations: draft.citations.map((c) => ({
+            ...c,
+            pageOrSection: 'Page 99',
+          })),
+        },
+      ]),
+      openai: reviewReply(supportedReview()),
+    })
+    const { run, rows } = await setup()
+    expect((await run()).receipts[0].reviewState).toBe('verified')
+    const [receipt] = (await rows()).receipts
+    expect(receipt.citations.map((c) => c.pageOrSection)).toEqual([
+      'Not stated',
+      'Not stated',
+      'Not stated',
+    ])
+  })
+})
+
+describe('round 2: claims and retries (R5)', () => {
+  test('completion refuses an expired claim even before another run takes over', async () => {
+    const { t, documentId } = await setup()
+    await t.mutation(internal.receipts.store.claimDocument, {
+      documentId,
+      attemptId: 'slow',
+    })
+    await t.run(async (ctx) => {
+      await ctx.db.patch('sourceDocuments', documentId, {
+        claimedAt: Date.now() - CLAIM_TIMEOUT_MS - 1,
+      })
+    })
+    expect(
+      await t.mutation(internal.receipts.store.completeDocument, {
+        documentId,
+        attemptId: 'slow',
+        status: 'no_receipts',
+        detail: 'late',
+        receipts: [],
+      }),
+    ).toBeNull()
+  })
+
+  test('the claim outlasts the longest action', () => {
+    // Convex stops an action after 10 minutes.
+    expect(CLAIM_TIMEOUT_MS).toBeGreaterThanOrEqual(2 * 10 * 60 * 1000)
+  })
+
+  test('two retries of one pending receipt spend once', async () => {
+    stubModels({
+      google: extractionReply([cleanDraft()]),
+      openai: () =>
+        Response.json(
+          { error: { message: 'Upstream timeout' } },
+          { status: 500 },
+        ),
+    })
+    const { t, run } = await setup()
+    const receiptId = (await run()).receipts[0].receiptId
+    vi.unstubAllGlobals()
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const calls = stubModels({
+      google: () => {
+        throw new Error('Extraction must not run again.')
+      },
+      openai: reviewReply(supportedReview()),
+    })
+    // Hold the first review call open while the second retry starts.
+    const fetchStub = globalThis.fetch
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        await gate
+        return await fetchStub(input, init)
+      }),
+    )
+    const first = t.action(internal.receipts.pipeline.retryReview, {
+      receiptId,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const second = await t.action(internal.receipts.pipeline.retryReview, {
+      receiptId,
+    })
+    release()
+    expect(second).toEqual({ status: 'skipped' })
+    expect(await first).toMatchObject({ status: 'reviewed' })
+    expect(calls).toHaveLength(1)
+  })
+})
+
+describe('round 2: planted claims stay in memory (R4)', () => {
+  test('a planted draft is never written, even when the gate would verify it', async () => {
+    stubModels({
+      google: extractionReply([cleanDraft()]),
+      openai: reviewReply(supportedReview()),
+    })
+    const { t, run, rows } = await setup()
+    const receiptId = (await run()).receipts[0].receiptId
+    vi.unstubAllGlobals()
+    // A reviewer that approves anything, so the planted sentence passes.
+    stubModels({
+      google: () => {
+        throw new Error('No extraction in a plant run.')
+      },
+      openai: (call) => {
+        const user = (call.body.messages as Array<{ content: string }>)[1]
+          .content
+        const statements = JSON.parse(
+          user.slice(
+            user.indexOf('[', user.indexOf('BEGIN STATEMENTS')),
+            user.lastIndexOf(']') + 1,
+          ),
+        ) as Array<{ id: ReviewResult['results'][number]['id'] }>
+        const review = supportedReview()
+        review.results = statements.map(
+          (s) =>
+            review.results.find((r) => r.id === s.id) ?? {
+              ...review.results[1],
+              id: s.id,
+            },
+        )
+        return reviewReply(review)(call)
+      },
+    })
+    const before = (await rows()).receipts.map((r) => r._id)
+    const result = await t.action(internal.receipts.smoke.plantFalseClaim, {
+      receiptId,
+      variant: 'claim',
+    })
+    expect(result).toMatchObject({ reviewState: 'verified', reviewerRan: true })
+    expect((await rows()).receipts.map((r) => r._id)).toEqual(before)
+    const smoke = await import('./smoke')
+    expect('savePlanted' in smoke).toBe(false)
+  })
+
+  test('a planted dollar figure is caught by code before any review', async () => {
+    stubModels({
+      google: extractionReply([cleanDraft()]),
+      openai: reviewReply(supportedReview()),
+    })
+    const { t, run, rows } = await setup()
+    const receiptId = (await run()).receipts[0].receiptId
+    const calls = stubModels({
+      google: () => {
+        throw new Error('No extraction in a plant run.')
+      },
+      openai: () => {
+        throw new Error('The reviewer must not run.')
+      },
+    })
+    const result = await t.action(internal.receipts.smoke.plantFalseClaim, {
+      receiptId,
+      variant: 'dollar',
+    })
+    expect(result).toMatchObject({ reviewState: 'flagged', reviewerRan: false })
+    expect(result.reviewNotes).toContain('"$9.4 million"')
+    expect(calls).toHaveLength(0)
+    expect((await rows()).receipts).toHaveLength(1)
+  })
+})
+
+describe('public reads show verified receipts only', () => {
+  test('flagged and pending receipts never reach a public query', async () => {
+    const { t, documentId } = await setup()
+    const document = (await t.query(internal.receipts.store.loadDocument, {
+      documentId,
+    }))!
+    const { receiptFields } = await import('./pipeline')
+    const { decideReviewState } = await import('./validation')
+    const draft = cleanDraft()
+    const fields = receiptFields(document, draft, 'google/gemini-4-neon', {
+      reviewModel: null,
+      decision: decideReviewState({
+        draft,
+        draftProblems: [],
+        statements: draftStatements(draft),
+        review: { kind: 'skipped' },
+        documentText: document.text,
+      }),
+    })
+    const trackerId = await t.run(async (ctx) => {
+      const id = await ctx.db.insert('trackers', {
+        slug: 'main-street',
+        title: 'Main Street',
+        jurisdictionSlug: 'rapides-parish',
+        category: 'contracts_spending',
+        summaryPlainEnglish: 'Paving on Main Street.',
+        totalDollarsLabel: '$1.25 million',
+        statusLabel: 'Approved',
+        updatedAt: 0,
+      })
+      for (const state of ['verified', 'flagged', 'pending'] as const) {
+        const receiptId = await ctx.db.insert('receipts', {
+          ...fields,
+          reviewState: state,
+          slug: `receipt-${state}`,
+          trackerIds: [id],
+          filmedStatus: 'unfilmed',
+          // Even a stray publishedAt must not leak a flagged or pending row.
+          publishedAt: 1,
+          citizenHeatScore: 70,
+        })
+        await ctx.db.insert('trackerReceipts', {
+          trackerId: id,
+          receiptId,
+          publishedAt: 1,
+        })
+      }
+      return id
+    })
+    expect(trackerId).toBeTruthy()
+    const slugs = (rows: Array<{ slug: string }>) => rows.map((r) => r.slug)
+    for (const state of ['flagged', 'pending']) {
+      expect(
+        await t.query(api.receipts.public.bySlug, { slug: `receipt-${state}` }),
+      ).toBeNull()
+    }
+    expect(
+      slugs(
+        (
+          await t.query(api.receipts.public.feed, {
+            minHeat: 1,
+            paginationOpts: { numItems: 10, cursor: null },
+          })
+        ).page,
+      ),
+    ).toEqual(['receipt-verified'])
+    expect(
+      slugs(await t.query(api.receipts.public.search, { text: 'Main Street' })),
+    ).toEqual(['receipt-verified'])
+    expect(
+      slugs(
+        await t.query(api.receipts.public.byTracker, {
+          trackerSlug: 'main-street',
+        }),
+      ),
+    ).toEqual(['receipt-verified'])
+    expect(
+      slugs(
+        await t.query(api.receipts.public.latestInJurisdiction, {
+          jurisdictionSlug: 'rapides-parish',
+          publishedSince: 0,
+        }),
+      ),
+    ).toEqual(['receipt-verified'])
   })
 })
