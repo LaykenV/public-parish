@@ -15,6 +15,7 @@ import type * as ai_provider from "../ai/provider.js";
 import type * as ai_spending from "../ai/spending.js";
 import type * as ai_spendingLedger from "../ai/spendingLedger.js";
 import type * as ai_types from "../ai/types.js";
+import type * as ask from "../ask.js";
 import type * as auth from "../auth.js";
 import type * as auth_authorization from "../auth/authorization.js";
 import type * as auth_users from "../auth/users.js";
@@ -66,6 +67,7 @@ declare const fullApi: ApiFromModules<{
   "ai/spending": typeof ai_spending;
   "ai/spendingLedger": typeof ai_spendingLedger;
   "ai/types": typeof ai_types;
+  ask: typeof ask;
   auth: typeof auth;
   "auth/authorization": typeof auth_authorization;
   "auth/users": typeof auth_users;
