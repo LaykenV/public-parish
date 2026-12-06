@@ -337,8 +337,11 @@ describe('receipt pipeline', () => {
     expect(statements.map((s) => s.id)).toEqual(
       draftStatements(cleanDraft()).map((s) => s.id),
     )
-    expect(user).not.toContain('heatReason')
-    expect(user).not.toContain('65')
+    // The fence is a random code that can contain "65" by chance.
+    const fence = /^BEGIN RECORD (\S+)$/m.exec(user)![1]
+    const withoutFence = user.replaceAll(fence, '')
+    expect(withoutFence).not.toContain('heatReason')
+    expect(withoutFence).not.toContain('65')
   })
 
   test('a reviewer failure leaves the receipt pending', async () => {
