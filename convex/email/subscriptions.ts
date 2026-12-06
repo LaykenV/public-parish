@@ -72,7 +72,7 @@ const verifyResult = v.union(
   }),
 )
 
-type FollowTarget = {
+export type FollowTarget = {
   targetType: 'jurisdiction' | 'tracker'
   targetKey: string
 }
@@ -354,7 +354,7 @@ export const consumeVerification = internalMutation({
   },
 })
 
-async function upsertFollow(
+export async function upsertFollow(
   ctx: MutationCtx,
   subscriberId: Id<'emailSubscribers'>,
   target: FollowTarget & { cadence: 'instant' | 'weekly' },

@@ -1,6 +1,7 @@
 import { convexTest } from 'convex-test'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
+import { api } from './_generated/api'
 import schema from './schema'
 import { modules } from './test.setup'
 
@@ -116,5 +117,59 @@ describe('studio radar API', () => {
       pdfUrl: 'https://coastal.la.gov/agenda.pdf',
       videoBrief: { hook: 'Hook', beats: [] },
     })
+  })
+})
+
+describe('video radar for the owner', () => {
+  async function asOwner(t: Awaited<ReturnType<typeof setup>>) {
+    vi.stubEnv('ADMIN_EMAIL', 'owner@example.com')
+    const userId = await t.run(
+      async (ctx) =>
+        await ctx.db.insert('users', {
+          googleAccountId: 'g-owner',
+          email: 'owner@example.com',
+          emailVerified: true,
+          createdAt: 0,
+          updatedAt: 0,
+          lastSignedInAt: 0,
+        }),
+    )
+    return t.withIdentity({ subject: userId })
+  }
+
+  test('lists unfilmed by default, filters by status, and names the source', async () => {
+    const t = await setup()
+    const owner = await asOwner(t)
+    const unfilmed = await owner.query(api.receipts.public.videoRadar, {})
+    expect(unfilmed.map((item) => item.receipt.slug)).toEqual([
+      'a',
+      'c',
+      'd',
+      'e',
+    ])
+    expect(unfilmed[0].receipt.sourceName).toBe('CPRA')
+    const filmed = await owner.query(api.receipts.public.videoRadar, {
+      filmedStatus: 'filmed',
+    })
+    expect(filmed.map((item) => item.receipt.slug)).toEqual(['b'])
+  })
+
+  test('moving an item back puts it on the unfilmed list again', async () => {
+    const t = await setup()
+    const owner = await asOwner(t)
+    const [filmed] = await owner.query(api.receipts.public.videoRadar, {
+      filmedStatus: 'filmed',
+    })
+    await owner.mutation(api.studio.setFilmedStatus, {
+      receiptId: filmed.receipt._id,
+      filmedStatus: 'unfilmed',
+    })
+    const unfilmed = await owner.query(api.receipts.public.videoRadar, {})
+    expect(unfilmed.map((item) => item.receipt.slug)).toContain('b')
+  })
+
+  test('refuses a visitor who is not signed in', async () => {
+    const t = await setup()
+    await expect(t.query(api.receipts.public.videoRadar, {})).rejects.toThrow()
   })
 })

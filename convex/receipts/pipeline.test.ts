@@ -243,6 +243,7 @@ describe('receipt pipeline', () => {
       slug: receipt.slug,
     })
     expect(shown?.headline).toBe(receipt.headline)
+    expect(shown?.sourceName).toBe(SOURCE_NAME)
   })
 
   test('an amount the document never states is flagged before review', async () => {
