@@ -13,7 +13,7 @@ import {
 import type { Statement } from './statements'
 import { STATEMENT_IDS } from './statements'
 
-export const REVIEW_PROMPT_VERSION = 'review-2026-12-06.4'
+export const REVIEW_PROMPT_VERSION = 'review-2026-12-06.5'
 
 export const claimStatus = literals('supported', 'unsupported', 'contradicted')
 
@@ -77,7 +77,7 @@ The standard
 
 How to answer
 Return exactly one result for every statement id you were given, and no other ids.
-1. Split the statement text into spans, in order. Copy each span exactly from the statement text, character for character. Together the spans must cover every word of the text, labels such as "Amount:" or "Date:" included. A short statement can be one span. Code checks the coverage: any word outside every span fails the statement. Give each span a status:
+1. Split the statement text into spans, in order. Copy each span exactly from the statement text, character for character, including curly quotes, apostrophes, dashes, and spaces. Code compares spans to the statement without any cleanup, so "won't" does not match "won’t". Together the spans must cover every word of the text, labels such as "Amount:" or "Date:" included. A short statement can be one span. Code checks the coverage: any word outside every span fails the statement. Give each span a status:
    - supported: copy the shortest exact passage from the record that proves everything in that span into supportingPassage, character for character. Do not fix typos, spacing, or punctuation. note is null.
    - contradicted: the record says something different, such as another amount, date, or name. supportingPassage is null. note says what the record says.
    - unsupported: the record does not say it. supportingPassage is null. note says why.

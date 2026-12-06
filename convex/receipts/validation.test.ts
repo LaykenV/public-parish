@@ -20,10 +20,12 @@ import { REVIEW_JSON_SCHEMA, REVIEW_SYSTEM_PROMPT } from './reviewPrompt'
 import { draftStatements } from './statements'
 import {
   amountMatchesText,
+  applySignalMinimums,
   appearsVerbatim,
   checkDraft,
   checkReview,
   decideReviewState,
+  dollarFigures,
   dollarFiguresInCents,
   isCalendarDate,
   isValidSlug,
@@ -32,6 +34,7 @@ import {
   slugify,
   spanCoverage,
   unmatchedDollarFigures,
+  unreadableMoney,
 } from './validation'
 
 const LLA_TEXT = SMOKE_FIXTURES.lla_ebr_tax.text
@@ -1301,5 +1304,562 @@ describe('round 3: heat signals (T4)', () => {
       documentText: TEST_DOCUMENT_TEXT,
     })
     expect(confirmed.heat).toMatchObject({ score: 20, signals: ['routine'] })
+  })
+})
+
+// Round 4. Each block starts with the reviewer's own case, then tests the
+// rule from other sides.
+
+describe('round 4: a citation sits inside one page or section (U1)', () => {
+  const PAGED = [
+    'Cover note.',
+    '[[Page 4]]',
+    'The fund paid the first half in March',
+    '[[Page\t5]]',
+    'and the second half in May.',
+    'The fund paid the first half in March',
+  ].join('\n')
+
+  test("Sol's case: a quote across a tab-written marker is flagged", () => {
+    const draft = cleanDraft()
+    draft.citations[0] = {
+      quote: 'paid the first half in March [[Page\t5]] and the second half',
+    }
+    expect(checkDraft(draft, `${TEST_DOCUMENT_TEXT}\n${PAGED}`)).toContain(
+      'Citation 1 quote includes a page or section marker.',
+    )
+  })
+
+  test('the tab-written marker is a real page break', () => {
+    expect(locateQuote('the second half in May', PAGED)).toBe('Page 5')
+    expect(locateQuote('Cover note', PAGED)).toBe('Not stated')
+  })
+
+  test('a quote that only matches across a marker is flagged', () => {
+    const draft = cleanDraft()
+    draft.citations[0] = { quote: 'first half in March and the second half' }
+    expect(checkDraft(draft, `${TEST_DOCUMENT_TEXT}\n${PAGED}`)).toEqual([
+      'Citation 1 quote runs across a page or section break.',
+    ])
+  })
+
+  test('a quote inside one segment passes and gets that locator', () => {
+    const draft = cleanDraft()
+    const record = `${TEST_DOCUMENT_TEXT}\n${PAGED}`
+    draft.citations[0] = { quote: 'and the second half in May' }
+    expect(checkDraft(draft, record)).toEqual([])
+    expect(locateQuote('and the second half in May', record)).toBe('Page 5')
+  })
+
+  test('a quote in two segments takes the first one', () => {
+    // "The fund paid the first half in March" is on Page 4 and again on
+    // Page 5. The citation points at the first place it appears.
+    expect(locateQuote('The fund paid the first half in March', PAGED)).toBe(
+      'Page 4',
+    )
+  })
+
+  test.each([
+    'see [[Page 99]] here',
+    'see [[page 99]] here',
+    'see [[Page\t99]] here',
+    'see [[Section  2.1]] here',
+  ])('marker-shaped text %j inside a quote is flagged', (inline) => {
+    const record = `${TEST_DOCUMENT_TEXT}\nPlease ${inline} for details.`
+    const draft = cleanDraft()
+    draft.citations[0] = { quote: `Please ${inline} for details` }
+    expect(checkDraft(draft, record)).toEqual([
+      'Citation 1 quote includes a page or section marker.',
+    ])
+  })
+
+  test.each([
+    ['tab', '[[Page\t5]]'],
+    ['two spaces', '[[Page  5]]'],
+    ['lower case', '[[page 5]]'],
+    ['carriage returns', '[[Page 5]]'],
+  ])('a marker written with %s splits the record', (_label, marker) => {
+    const separator = _label === 'carriage returns' ? '\r' : '\n'
+    const record = ['Before the break', marker, 'after the break'].join(
+      separator,
+    )
+    expect(locateQuote('after the break', record)).toBe('Page 5')
+    const draft = cleanDraft()
+    draft.citations[0] = { quote: 'Before the break after the break' }
+    expect(checkDraft(draft, `${TEST_DOCUMENT_TEXT}\n${record}`)).toEqual([
+      'Citation 1 quote runs across a page or section break.',
+    ])
+  })
+
+  test('a reviewer passage across a marker does not count', () => {
+    const record = `${TEST_DOCUMENT_TEXT}\n${PAGED}`
+    const review = supportedReview()
+    review.results[0].claims[0].supportingPassage =
+      'first half in March and the second half in May'
+    expect(
+      checkReview(review, draftStatements(cleanDraft()), record).problems,
+    ).toEqual([
+      `The reviewer's passage for "${cleanDraft().headline}" (headline) is not in the document.`,
+    ])
+  })
+})
+
+// What the tokenizer reads from one money string: every figure in cents, or
+// "unreadable" when it finds money it cannot read and no figure.
+function readMoney(text: string): number[] | 'unreadable' {
+  const unreadable = unreadableMoney(text)
+  const figures = dollarFigures(text)
+  if (unreadable.length > 0) {
+    expect(figures).toEqual([])
+    return 'unreadable'
+  }
+  return figures.map((figure) => figure.cents)
+}
+
+describe('round 4: money is read whole or not at all (U2)', () => {
+  const M = 100_000_000 // $1 million in cents
+  test.each<[string, number[] | 'unreadable']>([
+    // Plain forms
+    ['$5', [500]],
+    ['$0.49', [49]],
+    ['$1,250,000', [(125 * M) / 100]],
+    ['$1,250,000.50', [125_000_050]],
+    ['$ 2,859,000', [285_900_000]],
+    ['US$5', [500]],
+    ['USD 999', [99_900]],
+    ['USD999', [99_900]],
+    ['5 dollars', [500]],
+    ['1,250,000 dollars', [125_000_000]],
+    ['5-dollar', [500]],
+    // Signs
+    ['-$0.49', [-49]],
+    ['$-5', [-500]],
+    ['($5,000)', [-500_000]],
+    ['-$1.25 million', [-1.25 * M]],
+    ['($1.25 million)', [-1.25 * M]],
+    // Scale words
+    ['$1.25 million', [1.25 * M]],
+    ['$1.25million', [1.25 * M]],
+    ['$1.25-million', [1.25 * M]],
+    ['$1 trillion', [1_000_000 * M]],
+    ['$2.5 bn', [2_500 * M]],
+    ['$3 mil', [3 * M]],
+    ['$5 mn', [5 * M]],
+    ['$1.25mn', [1.25 * M]],
+    ['$5m', [5 * M]],
+    ['$5mm', [5 * M]],
+    ['$450K', [45_000_000]],
+    ['$5k', [500_000]],
+    ['5 million dollars', [5 * M]],
+    // Boundaries that end a figure
+    ['$5.', [500]],
+    ['$5,', [500]],
+    ['$5;', [500]],
+    ['$5)', [500]],
+    ['$5/hour', [500]],
+    ['"$5"', [500]],
+    ['$5 million—more than planned', [5 * M]],
+    ['$5 million or more', [5 * M]],
+    // Ranges: both ends, at the stated scale
+    ['$5–10 million', [5 * M, 10 * M]],
+    ['$5-$10 million', [5 * M, 10 * M]],
+    ['$5 - $10 million', [5 * M, 10 * M]],
+    ['$5 to $10 million', [5 * M, 10 * M]],
+    ['$5 million-$10 million', [5 * M, 10 * M]],
+    ['$5 million to $10 million', [5 * M, 10 * M]],
+    ['between $5 million and $10 million', [5 * M, 10 * M]],
+    ['$5,000 to $10,000', [500_000, 1_000_000]],
+    // Ranges that cannot be read safely
+    ['$10-$5', 'unreadable'],
+    ['$500 to $1 million', 'unreadable'],
+    ['$5 to 10 parishes', 'unreadable'],
+    ['$5 million to 10 parishes', [5 * M]],
+    ['between $5 and 10 parishes', 'unreadable'],
+    ['$5 million-10', 'unreadable'],
+    ['($5-10 million)', 'unreadable'],
+    ['-$5-10 million', 'unreadable'],
+    // Malformed numbers
+    ['$12,50', 'unreadable'],
+    ['$1,25', 'unreadable'],
+    ['$1,2500', 'unreadable'],
+    ['$12.5.0', 'unreadable'],
+    ['1,25 dollars', 'unreadable'],
+    // Trailing junk
+    ['$5mil2', 'unreadable'],
+    ['$1.25-million2', 'unreadable'],
+    ['$5 millions', 'unreadable'],
+    ['$5 milliona', 'unreadable'],
+    ['$5 mill', 'unreadable'],
+    ['$5 m', 'unreadable'],
+    ['$5 k.', 'unreadable'],
+    ['$5x', 'unreadable'],
+    ['$5%', 'unreadable'],
+    ['$5-', 'unreadable'],
+    ['$5$', 'unreadable'],
+    ['$5_', 'unreadable'],
+    ['$5 billion-dollar', 'unreadable'],
+    ['5 dollarss', 'unreadable'],
+    ['$', 'unreadable'],
+    ['USD', 'unreadable'],
+  ])('%j reads as %j', (text, expected) => {
+    expect(readMoney(text)).toEqual(expected)
+  })
+
+  test("Sol's cases do not read a prefix", () => {
+    expect(readMoney('$5–10 million')).not.toEqual([500])
+    expect(readMoney('$1.25-million2')).toBe('unreadable')
+    const record = `${TEST_DOCUMENT_TEXT}\nThe project costs $5–10 million.`
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({ tldrBullets: ['The project costs $5.'] }),
+        record,
+      ),
+    ).toEqual([
+      'Dollar figure "$5" in the bullet 1 does not match any dollar figure in the record.',
+    ])
+  })
+
+  test('unreadable money in a record is simply not there to match', () => {
+    const record = `${TEST_DOCUMENT_TEXT}\nA fee of $1.25-million2 applies.`
+    expect(amountMatchesText(1.25, record)).toBe(false)
+    expect(amountMatchesText(1_250_000, record)).toBe(true)
+  })
+
+  test('unreadable money in a draft flags it', () => {
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({ tldrBullets: ['A fee of $1.25-million2 applies.'] }),
+        TEST_DOCUMENT_TEXT,
+      ),
+    ).toEqual([expect.stringContaining('has money the checker cannot read')])
+  })
+
+  // Builds money strings from the grammar, then appends one character. The
+  // tokenizer must read the full value or call it unreadable, and never
+  // stop early and return a figure that ends before the added character.
+  test('fuzz: one more character never yields a prefix value', () => {
+    let seed = 20261206
+    const random = () => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31
+      return seed / 2 ** 31
+    }
+    const pick = <T>(items: readonly T[]): T =>
+      items[Math.floor(random() * items.length)]
+    const SCALES: Array<[string, number, 'joined' | 'any']> = [
+      ['', 1, 'any'],
+      ['k', 1e3, 'joined'],
+      ['K', 1e3, 'joined'],
+      ['m', 1e6, 'joined'],
+      ['M', 1e6, 'joined'],
+      ['b', 1e9, 'joined'],
+      ['mm', 1e6, 'any'],
+      ['mn', 1e6, 'any'],
+      ['bn', 1e9, 'any'],
+      ['mil', 1e6, 'any'],
+      ['mln', 1e6, 'any'],
+      ['bln', 1e9, 'any'],
+      ['tn', 1e12, 'any'],
+      ['thousand', 1e3, 'any'],
+      ['million', 1e6, 'any'],
+      ['Million', 1e6, 'any'],
+      ['billion', 1e9, 'any'],
+      ['trillion', 1e12, 'any'],
+    ]
+    const BOUNDARY = [' ', '.', ',', ';', ':', '!', '?', ')', ']', '"', "'"]
+    const OTHER = [
+      ...'abcdefghijklmnopqrstuvwxyzKMB0123456789',
+      ...'-$%_&*+#@=<>~^|[{}(',
+    ]
+    for (let round = 0; round < 3_000; round += 1) {
+      const whole = Math.floor(random() * 2_000_000)
+      const grouped = random() < 0.5
+      const digits = grouped ? whole.toLocaleString('en-US') : String(whole)
+      const decimals = random() < 0.3 ? `.${Math.floor(random() * 100)}` : ''
+      const [word, scale, join] = pick(SCALES)
+      const separator =
+        word === '' ? '' : join === 'joined' ? '' : pick(['', ' ', '-'])
+      const number = `${digits}${decimals}${separator}${word}`
+      const negative = random() < 0.2
+      const form = pick(['$', 'US$', 'USD ', 'suffix'] as const)
+      let text = form === 'suffix' ? `${number} dollars` : `${form}${number}`
+      if (negative) text = random() < 0.5 ? `-${text}` : `(${text})`
+      const value = Number(`${whole}${decimals}`) * scale
+      const cents = Math.round(value * 100) * (negative ? -1 : 1)
+      expect([text, readMoney(text)]).toEqual([text, [cents === 0 ? 0 : cents]])
+
+      const boundary = random() < 0.4
+      const extra = boundary ? pick(BOUNDARY) : pick(OTHER)
+      const longer = `${text}${extra}`
+      const figures = dollarFigures(longer)
+      const unreadable = unreadableMoney(longer)
+      if (boundary) {
+        expect([longer, figures.map((f) => f.cents), unreadable]).toEqual([
+          longer,
+          [cents === 0 ? 0 : cents],
+          [],
+        ])
+        continue
+      }
+      // Never a figure that stops before the added character.
+      for (const figure of figures) {
+        expect([longer, figure.end]).toEqual([longer, longer.length])
+      }
+      if (figures.length === 0) {
+        expect([longer, unreadable.length > 0]).toEqual([longer, true])
+      }
+    }
+  })
+})
+
+describe('round 4: qualified figures stay qualified (U3)', () => {
+  const LPSC = `${TEST_DOCUMENT_TEXT}\nRatepayers will receive a total of approximately $265 million in rate credits.`
+
+  test("Sol's case: approximately $265 million is not an exact amountUsd", () => {
+    expect(amountMatchesText(265_000_000, LPSC)).toBe(false)
+    expect(
+      checkDraft(
+        cleanDraft({
+          moneyImpact: {
+            amountUsd: 265_000_000,
+            summary: 'Ratepayers get about $265 million in credits.',
+          },
+        }),
+        LPSC,
+      ),
+    ).toEqual([
+      'moneyImpact.amountUsd 265000000 is not an exact figure in the document. The record qualifies it, so amountUsd must be null.',
+    ])
+  })
+
+  test.each([
+    ['approximately', 'about'],
+    ['about', 'approximately'],
+    ['around', 'roughly'],
+    ['roughly', 'about'],
+    ['an estimated', 'about'],
+    ['estimated at', 'an estimated'],
+    ['some', 'about'],
+    ['approx.', 'about'],
+    ['nearly', 'almost'],
+    ['almost', 'nearly'],
+    ['up to', 'as much as'],
+    ['as much as', 'up to'],
+    ['no more than', 'up to'],
+    ['not to exceed', 'no more than'],
+    ['less than', 'under'],
+    ['under', 'less than'],
+    ['at least', 'more than'],
+    ['more than', 'over'],
+    ['over', 'more than'],
+    ['in excess of', 'at least'],
+  ])(
+    'a record figure after "%s" needs a qualifier like "%s"',
+    (recordWord, draftWord) => {
+      const record = `${TEST_DOCUMENT_TEXT}\nThe credits total ${recordWord} $265 million.`
+      expect(amountMatchesText(265_000_000, record)).toBe(false)
+      const check = (text: string) =>
+        unmatchedDollarFigures(cleanDraft({ tldrBullets: [text] }), record)
+      expect(check(`Credits total ${draftWord} $265 million.`)).toEqual([])
+      expect(check('Credits total $265 million.')).toEqual([
+        'Dollar figure "$265 million" in the bullet 1 does not keep the record\'s qualifier. Use a word like "about", "up to", or "at least" that matches the record.',
+      ])
+    },
+  )
+
+  test('a qualifier after the figure counts too', () => {
+    const record = `${TEST_DOCUMENT_TEXT}\nGrants of $5 million or more need a vote.`
+    expect(amountMatchesText(5_000_000, record)).toBe(false)
+    const check = (text: string) =>
+      unmatchedDollarFigures(cleanDraft({ tldrBullets: [text] }), record)
+    expect(check('Grants of at least $5 million need a vote.')).toEqual([])
+    expect(check('Grants of $5 million or more need a vote.')).toEqual([])
+    expect(check('Grants of up to $5 million need a vote.')).toHaveLength(1)
+  })
+
+  test('the direction must match', () => {
+    const record = `${TEST_DOCUMENT_TEXT}\nThe fund holds nearly $265 million.`
+    const check = (text: string) =>
+      unmatchedDollarFigures(cleanDraft({ tldrBullets: [text] }), record)
+    expect(check('The fund holds almost $265 million.')).toEqual([])
+    expect(check('The fund holds about $265 million.')).toHaveLength(1)
+    expect(check('The fund holds more than $265 million.')).toHaveLength(1)
+  })
+
+  test('an exact statement elsewhere in the record still counts', () => {
+    const record = `${LPSC}\nThe order lists $265,000,000 in credits.`
+    expect(amountMatchesText(265_000_000, record)).toBe(true)
+  })
+
+  test('an unrelated "about" does not qualify a figure', () => {
+    for (const sentence of [
+      'Residents asked about the $5,000,000 contract.',
+      'They talked about it. $5,000,000 was paid.',
+      'The council paid $5,000,000 about two weeks later.',
+      'Over the year the parish paid $5,000,000.',
+    ]) {
+      expect([
+        sentence,
+        amountMatchesText(5_000_000, `${TEST_DOCUMENT_TEXT}\n${sentence}`),
+      ]).toEqual([sentence, true])
+    }
+  })
+
+  test('a range is a qualified pair, not two exact amounts', () => {
+    const record = `${TEST_DOCUMENT_TEXT}\nThe work costs $5–10 million.`
+    expect(amountMatchesText(5_000_000, record)).toBe(false)
+    expect(amountMatchesText(10_000_000, record)).toBe(false)
+    const check = (text: string) =>
+      unmatchedDollarFigures(cleanDraft({ tldrBullets: [text] }), record)
+    expect(check('The work costs $5 million to $10 million.')).toEqual([])
+    expect(check('The work costs up to $10 million.')).toEqual([])
+    expect(check('The work costs $10 million.')).toHaveLength(1)
+  })
+
+  test('thresholds count a qualified figure only when it proves the minimum', () => {
+    const largest = (recordLine: string, draftText: string) =>
+      largestStatedUsd(
+        cleanDraft({
+          headline: draftText,
+          tldrBullets: [draftText],
+          moneyImpact: { amountUsd: null, summary: draftText },
+          videoBrief: {
+            hook: 'A tax break.',
+            beats: [{ text: 'A tax break.', citationIndex: 0 }],
+            angle: null,
+          },
+        }),
+        recordLine,
+      )
+    expect(
+      largest(
+        'A break of more than $1 million.',
+        'A break of more than $1 million.',
+      ),
+    ).toBe(1_000_000)
+    expect(
+      largest(
+        'A break of nearly $1.2 million.',
+        'A break of nearly $1.2 million.',
+      ),
+    ).toBe(0)
+    // "about $1.2 million" is good to its last written digit: at least
+    // $1.1 million.
+    expect(
+      largest(
+        'A break of about $1.2 million.',
+        'A break of about $1.2 million.',
+      ),
+    ).toBe(1_100_000)
+    expect(
+      largest('A break of about $1 million.', 'A break of about $1 million.'),
+    ).toBe(0)
+  })
+
+  test('the prompt keeps the record qualifier', () => {
+    expect(EXTRACTION_SYSTEM_PROMPT).toContain("keeps the record's qualifier")
+  })
+})
+
+describe('round 4: thresholds with more than one matching figure (U7)', () => {
+  function taxBreak(headline: string, amountUsd: number | null = null) {
+    return cleanDraft({
+      headline,
+      heatSignals: ['tax_break_over_1m'],
+      citizenHeatScore: 85,
+      moneyImpact: { amountUsd, summary: 'A tax break.' },
+      tldrBullets: ['A tax break.'],
+      videoBrief: {
+        hook: 'A tax break.',
+        beats: [{ text: 'A tax break.', citationIndex: 0 }],
+        angle: null,
+      },
+    })
+  }
+  const ACME_LOW =
+    'The board gave Acme a tax break of $999,999. It gave Beta a tax break of $1,000,000.'
+  const ACME_HIGH =
+    'The board gave Acme a tax break of $1,000,000. It gave Beta a tax break of $999,999.'
+
+  test("Sol's case: an exact match on another item does not win", () => {
+    const draft = taxBreak('Acme gets a $1.00 million tax break')
+    expect(largestStatedUsd(draft, ACME_LOW)).toBe(999_999)
+    expect(
+      applySignalMinimums(['tax_break_over_1m'], draft, ACME_LOW).signals,
+    ).toEqual([])
+  })
+
+  test('the mirror: the rounding still cannot tell which item it means', () => {
+    const draft = taxBreak('Acme gets a $1.00 million tax break')
+    expect(largestStatedUsd(draft, ACME_HIGH)).toBe(999_999)
+  })
+
+  test('a figure written exactly matches only its own amount', () => {
+    for (const record of [ACME_LOW, ACME_HIGH]) {
+      expect(
+        largestStatedUsd(taxBreak('Acme gets a $1,000,000 tax break'), record),
+      ).toBe(1_000_000)
+    }
+  })
+
+  test('every compatible figure must meet the threshold', () => {
+    const record = 'Breaks of $1,040,000 and $1,000,000 were granted.'
+    expect(largestStatedUsd(taxBreak('A $1.0 million tax break'), record)).toBe(
+      1_000_000,
+    )
+  })
+})
+
+describe('round 4: spans are exact copies (U5)', () => {
+  test("Sol's case: a straight apostrophe does not cover a curly one", () => {
+    expect(
+      spanCoverage('The parish won’t pay.', ["The parish won't pay."]),
+    ).toEqual({
+      missing: ["The parish won't pay."],
+      uncovered: ['The parish won’t pay'],
+    })
+  })
+
+  test('curly quotes left out of every span are not allowed gaps', () => {
+    expect(
+      spanCoverage('The mayor said “no.”', ['The mayor said', 'no.']).uncovered,
+    ).toEqual(['“', '”'])
+  })
+
+  test('an apostrophe inside a word must be covered', () => {
+    expect(
+      spanCoverage("The parish won't pay.", ['The parish won', 't pay.'])
+        .uncovered,
+    ).toEqual(["'"])
+  })
+
+  test('exact spans still pass, with plain gaps between them', () => {
+    expect(
+      spanCoverage('The parish won’t pay. The mayor said “no.”', [
+        'The parish won’t pay',
+        'The mayor said “no.”',
+      ]),
+    ).toEqual({ missing: [], uncovered: [] })
+    expect(
+      spanCoverage('He said "no," then left.', ['He said', 'no', 'then left']),
+    ).toEqual({ missing: [], uncovered: [] })
+  })
+
+  test('spacing and dashes must match too', () => {
+    expect(spanCoverage('A 3–2 vote.', ['A 3-2 vote.']).missing).toEqual([
+      'A 3-2 vote.',
+    ])
+    expect(
+      spanCoverage('The council voted.', ['The  council voted.']).missing,
+    ).toEqual(['The  council voted.'])
+  })
+
+  test('passages are still matched against the record with folding', () => {
+    const record = `${TEST_DOCUMENT_TEXT}\nThe parish won’t pay the fee.`
+    const review = supportedReview()
+    review.results[0].claims[0].supportingPassage =
+      "The parish won't pay the fee"
+    expect(
+      checkReview(review, draftStatements(cleanDraft()), record).problems,
+    ).toEqual([])
   })
 })

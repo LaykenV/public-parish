@@ -10,13 +10,20 @@ import { enforceHeatBand } from './heat'
 import type { ReviewResult } from './reviewPrompt'
 import type { Statement, StatementId } from './statements'
 import { formatUsd, signalOfStatement } from './statements'
+import type { DollarFigure, Qualifier } from './money'
+import { readMoney } from './money'
 import {
   appearsVerbatim,
   boundaryMatches,
   foldForMatch,
   wordCount,
 } from './quotes'
-import { containsMarker } from './locators'
+import {
+  appearsInRecord,
+  containsMarker,
+  parseRecord,
+  runsAcrossBreak,
+} from './locators'
 
 export { appearsVerbatim, foldForMatch } from './quotes'
 
@@ -46,112 +53,23 @@ export const LIMITS = {
 
 export const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 
-// Dollar figures
+// Dollar figures. The tokenizer and the qualifier list are in money.ts.
 
-const SCALE: Partial<Record<string, number>> = {
-  thousand: 1e3,
-  k: 1e3,
-  million: 1e6,
-  mil: 1e6,
-  mln: 1e6,
-  m: 1e6,
-  mm: 1e6,
-  mn: 1e6,
-  billion: 1e9,
-  bln: 1e9,
-  b: 1e9,
-  bn: 1e9,
-  trillion: 1e12,
-  tn: 1e12,
-}
-
-export type DollarFigure = {
-  text: string
-  // Signed. A leading minus or accounting parentheses make it negative.
-  cents: number
-  // The rounding step the writing implies, in cents. "$6.3 million" is
-  // written to the nearest $100,000; "$6,299,776" to the nearest dollar.
-  stepCents: number
-  // Where the figure sits in the folded text.
-  start: number
-  end: number
-}
-
-const NUMBER = String.raw`(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?`
-// A space or a hyphen may sit between the number and its scale word:
-// "$1.25 million", "$1.25million", "$1.25-million".
-const SCALE_WORD = String.raw`(?:[\s-]?(thousand|trillion|million|billion|mln|mil|bln|bn|mm|mn|tn|k|m|b)\b)?`
-// A money token is read whole or not at all. A digit, a letter, or a comma
-// or period followed by a digit right after it means the token is malformed,
-// such as "$12,50" or "$1,2500", so no figure is read and the money mark is
-// reported as unreadable.
-const CLEAN_END = String.raw`(?![,.]?\d|[a-z])`
-// One pattern, so a figure is never read twice. Groups:
-// 1 "(", 2 leading minus, 3 minus after the currency, 4-6 a prefixed
-// amount, 7-9 an amount followed by "dollars" or "USD", 10 ")".
-const MONEY = new RegExp(
-  String.raw`(\()?((?<![\w.,])-)?\s?(?:(?:US\$|\$|\bUSD\b)\s?(-)?\s?${NUMBER}${SCALE_WORD}${CLEAN_END}|(?<![\w.,$])${NUMBER}${SCALE_WORD}${CLEAN_END}\s?(?:dollars|USD)\b)(\))?`,
-  'gi',
-)
-// Anything that marks money: a currency sign, "USD", or a number followed
-// by "dollars". Each one must sit inside a figure the parser read, or the
-// text has money the checker cannot read.
-const MONEY_MARK =
-  /US\$|\$|\bUSD\b|\d[\d,.]*[\s-]?(?:(?:thousand|million|billion)[\s-]?)?dollars\b/gi
-
-function readFigure(match: RegExpMatchArray): DollarFigure | null {
-  // Groups that did not match are undefined at runtime.
-  const groups = match as unknown as Array<string | undefined>
-  const open = groups[1] !== undefined
-  const close = groups[10] !== undefined
-  const minus = groups[2] !== undefined || groups[3] !== undefined
-  const digits = groups[4] ?? groups[7]
-  const fraction = groups[5] ?? groups[8] ?? ''
-  const unit = groups[6] ?? groups[9] ?? ''
-  if (digits === undefined) return null
-  const value = Number(`${digits.replaceAll(',', '')}${fraction}`)
-  const scale = unit ? SCALE[unit.toLowerCase()] : 1
-  if (!Number.isFinite(value) || scale === undefined) return null
-  const negative = minus || (open && close)
-  const decimals = Math.max(fraction.length - 1, 0)
-  const cents = Math.round(value * scale * 100)
-  const start = match.index ?? 0
-  return {
-    text: match[0].trim(),
-    cents: negative && cents !== 0 ? -cents : cents,
-    stepCents: Math.max(Math.round((scale * 100) / 10 ** decimals), 1),
-    start,
-    end: start + match[0].length,
-  }
-}
+export type { DollarFigure, Qualifier } from './money'
 
 // Every dollar figure the text writes: "$1,250,000", "-$1.25 million",
-// "($450K)", "USD 999", "1,250,000 dollars".
+// "($450K)", "USD 999", "1,250,000 dollars", both ends of "$5-10 million".
 export function dollarFigures(text: string): DollarFigure[] {
-  const figures: DollarFigure[] = []
-  for (const match of foldForMatch(text).matchAll(MONEY)) {
-    const figure = readFigure(match)
-    if (figure !== null) figures.push(figure)
-  }
-  return figures
+  return readMoney(text).figures
 }
 
 export function dollarFiguresInCents(text: string): Set<number> {
   return new Set(dollarFigures(text).map((figure) => figure.cents))
 }
 
-// Money marks the parser could not turn into a figure, such as a bare "$"
-// or "USD" with no number after it. Returns a short snippet for each.
+// Money the parser could not read whole. Returns a short snippet for each.
 export function unreadableMoney(text: string): string[] {
-  const folded = foldForMatch(text)
-  const spans = dollarFigures(text)
-  const found: string[] = []
-  for (const mark of folded.matchAll(MONEY_MARK)) {
-    const at = mark.index
-    if (spans.some((span) => at >= span.start && at < span.end)) continue
-    found.push(folded.slice(at, at + 16).trim())
-  }
-  return found
+  return readMoney(text).unreadable
 }
 
 // Financial tables often put a dollar sign only on the first and total
@@ -245,44 +163,81 @@ function tableDollarCents(text: string): number[] {
   return found
 }
 
-// The signed dollar amounts a record states, in whole cents.
+// A dollar figure the record states. qualifier is null for an exact
+// amount. stepCents is the precision the record writes it at.
+export type RecordFigure = {
+  cents: number
+  stepCents: number
+  qualifier: Qualifier | null
+}
+
+// Every dollar figure the record states. Money is read from the record with
+// its page and section marker lines taken out, so a page break cannot split
+// a figure from its qualifier. Table rows that add up count as exact.
+export function recordFigures(documentText: string): RecordFigure[] {
+  const text = parseRecord(documentText).withoutMarkers
+  const found = new Map<string, RecordFigure>()
+  const add = (figure: RecordFigure) =>
+    found.set(`${figure.cents}|${figure.stepCents}|${figure.qualifier}`, figure)
+  for (const figure of dollarFigures(text)) {
+    add({
+      cents: figure.cents,
+      stepCents: figure.stepCents,
+      qualifier: figure.qualifier,
+    })
+  }
+  for (const cents of tableDollarCents(text)) {
+    add({ cents, stepCents: 1, qualifier: null })
+  }
+  return [...found.values()]
+}
+
+// The signed dollar amounts a record states exactly, in whole cents. A
+// qualified figure such as "approximately $265 million" is not here.
 export function recordDollarCents(text: string): Set<number> {
-  return new Set([...dollarFiguresInCents(text), ...tableDollarCents(text)])
+  return new Set(
+    recordFigures(text)
+      .filter((figure) => figure.qualifier === null)
+      .map((figure) => figure.cents),
+  )
 }
 
 export function amountMatchesText(amountUsd: number, text: string): boolean {
   return recordDollarCents(text).has(Math.round(amountUsd * 100))
 }
 
-// A draft figure matches a record figure when it equals it, or when it is
-// that figure correctly rounded to the step the draft writes it at, is not
-// zero, keeps at least two significant digits, and has the same sign.
+// True when the draft figure has the same value as the record figure, or
+// is that figure correctly rounded to the step the draft writes it at, is
+// not zero, keeps at least two significant digits, and has the same sign.
 // "$6.3 million" passes for "$6,299,776". "$6 million" and "$0 million" do
-// not. Returns the record figures it matches.
-export function matchingRecordCents(
-  figure: DollarFigure,
-  recordCents: ReadonlySet<number>,
-): number[] {
-  if (recordCents.has(figure.cents)) return [figure.cents]
+// not.
+function sameAmount(figure: DollarFigure, recordCents: number): boolean {
+  if (recordCents === figure.cents) return true
   const size = Math.abs(figure.cents)
-  if (size === 0) return []
-  const significantDigits = Math.floor(Math.log10(size / figure.stepCents)) + 1
-  if (significantDigits < 2) return []
-  const found: number[] = []
-  for (const cents of recordCents) {
-    if (Math.sign(cents) !== Math.sign(figure.cents)) continue
-    const rounded =
-      Math.round(Math.abs(cents) / figure.stepCents) * figure.stepCents
-    if (rounded === size) found.push(cents)
+  if (size === 0 || Math.sign(recordCents) !== Math.sign(figure.cents)) {
+    return false
   }
-  return found
+  const significantDigits = Math.floor(Math.log10(size / figure.stepCents)) + 1
+  if (significantDigits < 2) return false
+  const rounded =
+    Math.round(Math.abs(recordCents) / figure.stepCents) * figure.stepCents
+  return rounded === size
 }
 
-export function figureMatchesRecord(
+// Every record figure a draft figure could stand for. An exact record
+// figure takes any draft wording. A qualified one needs a draft qualifier
+// of the same direction: "about" for "approximately", "up to" for
+// "nearly", "at least" for "more than".
+export function compatibleRecordFigures(
   figure: DollarFigure,
-  recordCents: ReadonlySet<number>,
-): boolean {
-  return matchingRecordCents(figure, recordCents).length > 0
+  record: readonly RecordFigure[],
+): RecordFigure[] {
+  return record.filter(
+    (candidate) =>
+      (candidate.qualifier === null ||
+        candidate.qualifier === figure.qualifier) &&
+      sameAmount(figure, candidate.cents),
+  )
 }
 
 // Every place a resident or a viewer reads words from the draft.
@@ -317,7 +272,7 @@ export function unmatchedDollarFigures(
   draft: ReceiptDraft,
   documentText: string,
 ): string[] {
-  const recordCents = recordDollarCents(documentText)
+  const record = recordFigures(documentText)
   const problems: string[] = []
   for (const { label, text } of readerFacingTexts(draft)) {
     for (const snippet of unreadableMoney(text)) {
@@ -326,11 +281,15 @@ export function unmatchedDollarFigures(
       )
     }
     for (const figure of dollarFigures(text)) {
-      if (!figureMatchesRecord(figure, recordCents)) {
-        problems.push(
-          `Dollar figure "${figure.text}" in the ${label} does not match any dollar figure in the record.`,
-        )
-      }
+      if (compatibleRecordFigures(figure, record).length > 0) continue
+      const unqualified = record.some((candidate) =>
+        sameAmount(figure, candidate.cents),
+      )
+      problems.push(
+        unqualified
+          ? `Dollar figure "${figure.text}" in the ${label} does not keep the record's qualifier. Use a word like "about", "up to", or "at least" that matches the record.`
+          : `Dollar figure "${figure.text}" in the ${label} does not match any dollar figure in the record.`,
+      )
     }
   }
   return problems
@@ -413,8 +372,11 @@ export function checkDraft(
     if (!Number.isFinite(amount)) {
       problems.push('moneyImpact.amountUsd is not a number.')
     } else if (!amountMatchesText(amount, documentText)) {
+      const cents = Math.round(amount * 100)
       problems.push(
-        `moneyImpact.amountUsd ${amount} does not match any dollar figure in the document.`,
+        recordFigures(documentText).some((figure) => figure.cents === cents)
+          ? `moneyImpact.amountUsd ${amount} is not an exact figure in the document. The record qualifies it, so amountUsd must be null.`
+          : `moneyImpact.amountUsd ${amount} does not match any dollar figure in the document.`,
       )
     }
   }
@@ -479,7 +441,9 @@ export function checkDraft(
       )
     } else if (containsMarker(citation.quote)) {
       problems.push(`${label} quote includes a page or section marker.`)
-    } else if (!appearsVerbatim(citation.quote, documentText)) {
+    } else if (runsAcrossBreak(citation.quote, documentText)) {
+      problems.push(`${label} quote runs across a page or section break.`)
+    } else if (!appearsInRecord(citation.quote, documentText)) {
       problems.push(
         `${label} quote does not appear word for word in the document.`,
       )
@@ -547,49 +511,58 @@ export type SpanCoverage = {
   uncovered: string[]
 }
 
-// Code, not the reviewer, checks that the spans cover the statement. Each
-// span must appear in the statement, matched the same way quotes are
-// matched in the record. A span that appears more than once covers its
-// first occurrence that no identical span has taken yet. Spans may overlap
-// and may come in any order. Every character outside all spans must be
-// whitespace or an allowed punctuation mark.
+// Code, not the reviewer, checks that the spans cover the statement.
+//
+// The rule (round 4). A span is an exact copy of part of the statement:
+// spans are matched and gaps are measured against the original statement
+// text, with no folding of quotes, dashes, or spaces, on word boundaries.
+// Folding is only for matching passages against the record. A span that
+// appears more than once covers its first occurrence that no identical
+// span has taken yet. Spans may overlap and may come in any order. Every
+// character outside all spans must be whitespace or one of
+// UNCOVERED_ALLOWED, and a gap with no whitespace in it that sits between
+// two letters or digits is inside a word ("won't") and must be covered.
 export function spanCoverage(
   statementText: string,
   spans: readonly string[],
 ): SpanCoverage {
-  const text = foldForMatch(statementText)
+  const text = statementText
   const covered = new Array<boolean>(text.length).fill(false)
   const taken = new Map<string, Set<number>>()
   const missing: string[] = []
   for (const span of spans) {
-    const needle = foldForMatch(span)
-    const matches = boundaryMatches(text, needle)
-    if (wordCount(needle) === 0 || matches.length === 0) {
+    const matches = boundaryMatches(text, span)
+    if (wordCount(span) === 0 || matches.length === 0) {
       missing.push(span)
       continue
     }
-    const used = taken.get(needle) ?? new Set<number>()
+    const used = taken.get(span) ?? new Set<number>()
     const at = matches.find((index) => !used.has(index)) ?? matches[0]
     used.add(at)
-    taken.set(needle, used)
-    covered.fill(true, at, at + needle.length)
+    taken.set(span, used)
+    covered.fill(true, at, at + span.length)
   }
+  const isWordCharacter = (character: string | undefined) =>
+    character !== undefined && /[\p{L}\p{N}]/u.test(character)
   const uncovered: string[] = []
-  let gap = ''
-  const flush = () => {
-    if (!UNCOVERED_ALLOWED.test(gap)) {
-      uncovered.push(gap.replace(/^[\s.,;:!?"']+|[\s.,;:!?"']+$/g, ''))
-    }
-    gap = ''
-  }
-  for (let index = 0; index < text.length; index += 1) {
+  for (let index = 0; index < text.length;) {
     if (covered[index]) {
-      if (gap.length > 0) flush()
-    } else {
-      gap += text[index]
+      index += 1
+      continue
     }
+    let end = index
+    while (end < text.length && !covered[end]) end += 1
+    const gap = text.slice(index, end)
+    const insideWord =
+      !/\s/.test(gap) &&
+      isWordCharacter(text[index - 1]) &&
+      isWordCharacter(text[end])
+    if (!UNCOVERED_ALLOWED.test(gap) || insideWord) {
+      const trimmed = gap.replace(/^[\s.,;:!?"']+|[\s.,;:!?"']+$/g, '')
+      uncovered.push(trimmed.length > 0 ? trimmed : gap)
+    }
+    index = end
   }
-  if (gap.length > 0) flush()
   return { missing, uncovered }
 }
 
@@ -606,7 +579,7 @@ function passageProblem(
   ) {
     return `The reviewer's passage for ${where} is too short to support anything.`
   }
-  if (!appearsVerbatim(passage, documentText)) {
+  if (!appearsInRecord(passage, documentText)) {
     return `The reviewer's passage for ${where} is not in the document.`
   }
   // A beat is checked against its own citation, not the whole record.
@@ -725,26 +698,37 @@ export function checkReview(
   }
 }
 
-// The largest amount the receipt itself states, in dollars, measured by the
-// record. amountUsd must equal a record figure. A figure in the text counts
-// as the record figure it matched, never as the draft's rounding of it: a
-// headline "$1.00 million" for a record "$999,999" counts as $999,999. When
-// a rounding matches more than one record figure, the smallest counts.
+// The rule (round 4). The largest amount the receipt itself states, in
+// dollars, measured by the record. amountUsd must equal an exact record
+// figure. A figure in the text counts as the record figures it could stand
+// for, never as the draft's own rounding, and it counts only as much as the
+// smallest of them: "$1.00 million" with $999,999 and $1,000,000 in the
+// record counts as $999,999, even though one figure matches exactly. A
+// qualified record figure counts only for what it proves: "more than $1
+// million" proves $1 million, "about $1.2 million" proves $1.1 million (one
+// step of its written precision less), and "nearly" or "up to" proves
+// nothing.
 export function largestStatedUsd(
   draft: ReceiptDraft,
   documentText: string,
 ): number {
-  const recordCents = recordDollarCents(documentText)
+  const record = recordFigures(documentText)
   let largestCents = 0
   const amount = draft.moneyImpact.amountUsd
-  if (amount !== null && recordCents.has(Math.round(amount * 100))) {
+  if (amount !== null && amountMatchesText(amount, documentText)) {
     largestCents = Math.round(amount * 100)
   }
+  const proves = (figure: RecordFigure) =>
+    figure.qualifier === null || figure.qualifier === 'atLeast'
+      ? figure.cents
+      : figure.qualifier === 'approx'
+        ? figure.cents - figure.stepCents
+        : -Infinity
   for (const { text } of readerFacingTexts(draft)) {
     for (const figure of dollarFigures(text)) {
-      const matches = matchingRecordCents(figure, recordCents)
+      const matches = compatibleRecordFigures(figure, record)
       if (matches.length === 0) continue
-      largestCents = Math.max(largestCents, Math.min(...matches))
+      largestCents = Math.max(largestCents, Math.min(...matches.map(proves)))
     }
   }
   return largestCents / 100

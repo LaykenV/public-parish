@@ -1,4 +1,4 @@
-import { verbatimIndex } from './quotes'
+import { boundaryMatches, foldForMatch } from './quotes'
 
 // Page and section markers in sourceDocuments.extractedText.
 //
@@ -6,27 +6,36 @@ import { verbatimIndex } from './quotes'
 // page or section starts:
 //   [[Page 4]]
 //   [[Section 3.2]]
-// The kind is "Page" or "Section", then a space, then a label of 1 to 40
-// characters with no square brackets. Spaces or tabs around it on the line
-// are allowed; any other text on the line means it is not a marker. Text
-// before the first marker has no locator. Code, not the model, turns a quote
-// into a locator: the last marker line before the quote names its page or
-// section. A quote with no marker line before it gets NOT_STATED.
+// markerLine() writes them. neutralizeMarkers() must run on the source text
+// first, so only ingestion can ever write a marker.
 //
-// A source document can contain marker-shaped text of its own. Ingestion
-// must pass the source text through neutralizeMarkers() before it adds its
-// own marker lines, so only ingestion can ever write a marker.
+// The rule (round 4). The record is parsed once, by parseRecord(), into
+// segments split at marker lines. Every check that matches a quote or a
+// passage against the record matches it inside one segment, and the
+// segment it first matches in gives its locator. A quote that would only
+// match across a marker matches nothing. Text before the first marker has
+// no locator (NOT_STATED). A quote that appears in more than one segment
+// takes the first one.
+//
+// A marker line is read generously, so that nothing that looks like a
+// break can be stepped over: any line break (\n, \r, \v, \f, U+0085,
+// U+2028, U+2029) ends a line, the kind is "Page" or "Section" in any
+// case, spaces or tabs may sit inside the brackets and between the kind
+// and the label, and spaces or tabs may surround the marker. The label is 1 to 40
+// characters with no square brackets. Any other text on the line means it
+// is not a marker.
 
 export const NOT_STATED = 'Not stated'
 
 export type MarkerKind = 'Page' | 'Section'
 
-// Anything marker-shaped, anywhere. A citation quote that holds one is
-// flagged.
-const MARKER = /\[\[(Page|Section) ([^[\]\n]{1,40})\]\]/
-// A real marker: the whole line, read from the raw text before any
-// whitespace folding.
-const MARKER_LINE = /^[ \t]*\[\[(Page|Section) ([^[\]\n]{1,40})\]\][ \t]*$/
+const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/
+const MARKER_LINE =
+  /^[ \t]*\[\[[ \t]*(page|section)[ \t]+([^[\]\n]*?)[ \t]*\]\][ \t]*$/i
+// Anything marker-shaped, anywhere, after folding. A citation quote that
+// holds one is flagged: a real marker line is never inside a segment, so a
+// quote that copies one cannot be the record's own words.
+const MARKER_SHAPED = /\[\[\s*(?:page|section)\b[^\]]*\]\]/i
 
 // The line ingestion writes for a page or section break.
 export function markerLine(kind: MarkerKind, label: string): string {
@@ -46,38 +55,94 @@ export function neutralizeMarkers(sourceText: string): string {
 }
 
 export function containsMarker(text: string): boolean {
-  return MARKER.test(text)
+  return MARKER_SHAPED.test(foldForMatch(text))
 }
 
-type Segment = { locator: string; text: string }
+function readMarker(line: string): string | null {
+  const match = MARKER_LINE.exec(line)
+  if (match === null) return null
+  const label = match[2].replace(/[ \t]+/g, ' ')
+  if (label.length === 0 || label.length > 40) return null
+  const kind = match[1].toLowerCase() === 'page' ? 'Page' : 'Section'
+  return `${kind} ${label}`
+}
 
-// Splits the raw record at its marker lines.
-function segments(documentText: string): Segment[] {
-  const found: Segment[] = []
+export type RecordSegment = {
+  locator: string
+  text: string
+  folded: string
+}
+
+export type ParsedRecord = {
+  segments: RecordSegment[]
+  // The record with its marker lines taken out. Money is read from this,
+  // so a page break in the middle of "approximately $265 million" cannot
+  // hide the qualifier.
+  withoutMarkers: string
+}
+
+// One parse per record text. The checks call this many times for the same
+// record, so the last result is kept.
+let lastParsed: { text: string; parsed: ParsedRecord } | null = null
+
+export function parseRecord(documentText: string): ParsedRecord {
+  if (lastParsed !== null && lastParsed.text === documentText) {
+    return lastParsed.parsed
+  }
+  const segments: RecordSegment[] = []
+  const kept: string[] = []
   let locator = NOT_STATED
   let lines: string[] = []
-  for (const line of documentText.split(/\r?\n/)) {
-    const marker = MARKER_LINE.exec(line)
+  const close = () => {
+    const text = lines.join('\n')
+    segments.push({ locator, text, folded: foldForMatch(text) })
+  }
+  for (const line of documentText.split(LINE_BREAK)) {
+    const marker = readMarker(line)
     if (marker === null) {
       lines.push(line)
+      kept.push(line)
       continue
     }
-    found.push({ locator, text: lines.join('\n') })
-    locator = `${marker[1]} ${marker[2].trim()}`
+    close()
+    locator = marker
     lines = []
   }
-  found.push({ locator, text: lines.join('\n') })
-  return found
+  close()
+  const parsed = { segments, withoutMarkers: kept.join('\n') }
+  lastParsed = { text: documentText, parsed }
+  return parsed
 }
 
-// The page or section of the first place the quote appears. A quote that
-// runs across a marker line would have to copy the marker, and checkDraft
-// flags that, so each quote sits inside one segment.
-export function locateQuote(quote: string, documentText: string): string {
-  for (const segment of segments(documentText)) {
-    if (verbatimIndex(quote, segment.text) !== -1) return segment.locator
+// The first segment the quote appears in, matched on folded text and on
+// word boundaries, or null.
+export function findInRecord(
+  quote: string,
+  documentText: string,
+): RecordSegment | null {
+  const needle = foldForMatch(quote)
+  if (needle.length === 0) return null
+  for (const segment of parseRecord(documentText).segments) {
+    if (boundaryMatches(segment.folded, needle).length > 0) return segment
   }
-  return NOT_STATED
+  return null
+}
+
+export function appearsInRecord(quote: string, documentText: string): boolean {
+  return findInRecord(quote, documentText) !== null
+}
+
+// True when the quote is in the record only if a page or section break is
+// ignored. checkDraft uses it to say why a quote failed.
+export function runsAcrossBreak(quote: string, documentText: string): boolean {
+  if (appearsInRecord(quote, documentText)) return false
+  const joined = foldForMatch(parseRecord(documentText).withoutMarkers)
+  return boundaryMatches(joined, foldForMatch(quote)).length > 0
+}
+
+// The page or section of the first segment the quote appears in.
+export function locateQuote(quote: string, documentText: string): string {
+  return findInRecord(quote, documentText)?.locator ?? NOT_STATED
 }
 
 // Every stored citation's page or section and URL come from the record,
