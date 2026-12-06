@@ -64,19 +64,17 @@ export const SOURCES: SourceConfig[] = [
     ],
   },
   {
-    // Pineville's item pages redirect to Municode, which needs a browser.
-    // The listing itself is plain HTML. Documents go through Firecrawl.
+    // Pineville City Council is a known gap. Its notice list is plain HTML
+    // (pineville.net document center, id=99), but every notice redirects to
+    // library.municode.com, which answered "Access blocked" (403) on
+    // 2026-12-06 to plain fetch and to Firecrawl's basic and stealth
+    // proxies.
     slug: 'rapides-parish',
     name: 'Rapides Parish governments',
     jurisdictionSlug: 'rapides-parish',
     category: 'parish',
     rootUrl: 'https://rppj.com',
-    allowedHosts: [
-      'www.cityofalexandriala.com',
-      'rppj.com',
-      'www.pineville.net',
-      'library.municode.com',
-    ],
+    allowedHosts: ['www.cityofalexandriala.com', 'rppj.com'],
     cadenceHours: 24,
     maxDocsPerRun: 3,
     listings: [
@@ -91,12 +89,6 @@ export const SOURCES: SourceConfig[] = [
         label: 'Rapides Parish Police Jury',
         url: 'https://rppj.com/{year}-police-jury-meetings/',
         match: /\/wp-content\/uploads\/.+\.pdf .*(?:Jury Agenda|Minutes)/i,
-      },
-      {
-        kind: 'html',
-        label: 'Pineville public notices',
-        url: 'https://www.pineville.net/egov/apps/document/center.egov?id=99&view=detail',
-        match: /view=item&id=\d+ .*Public Notice/i,
       },
     ],
   },
