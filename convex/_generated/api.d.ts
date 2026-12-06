@@ -20,6 +20,8 @@ import type * as auth_authorization from "../auth/authorization.js";
 import type * as auth_users from "../auth/users.js";
 import type * as crons from "../crons.js";
 import type * as email_agentmail from "../email/agentmail.js";
+import type * as email_alertEmails from "../email/alertEmails.js";
+import type * as email_alerts from "../email/alerts.js";
 import type * as email_management from "../email/management.js";
 import type * as email_retention from "../email/retention.js";
 import type * as email_secrets from "../email/secrets.js";
@@ -68,6 +70,8 @@ declare const fullApi: ApiFromModules<{
   "auth/users": typeof auth_users;
   crons: typeof crons;
   "email/agentmail": typeof email_agentmail;
+  "email/alertEmails": typeof email_alertEmails;
+  "email/alerts": typeof email_alerts;
   "email/management": typeof email_management;
   "email/retention": typeof email_retention;
   "email/secrets": typeof email_secrets;

@@ -1,0 +1,98 @@
+import { renderEmail } from './templates'
+
+// Copy for the two alert emails. Plain words, dollars first.
+
+export type AlertReceipt = {
+  slug: string
+  headline: string
+  moneySummary: string
+  tldrBullets: string[]
+  sourceUrl: string
+}
+
+export type BuiltEmail = { subject: string; text: string; html: string }
+
+export function siteBase(siteUrl: string): string {
+  return siteUrl.trim().replace(/\/$/, '')
+}
+
+export function receiptUrl(siteUrl: string, slug: string): string {
+  return `${siteBase(siteUrl)}/receipt/${encodeURIComponent(slug)}`
+}
+
+export function manageUrl(siteUrl: string, token: string): string {
+  return `${siteBase(siteUrl)}/email/manage/${encodeURIComponent(token)}`
+}
+
+export function instantEmail(
+  siteUrl: string,
+  receipt: AlertReceipt,
+  managementToken: string,
+): BuiltEmail {
+  const link = receiptUrl(siteUrl, receipt.slug)
+  const manage = manageUrl(siteUrl, managementToken)
+  const why =
+    'You get this because you asked for instant alerts on big news for something you follow.'
+  return {
+    subject: `New receipt: ${receipt.headline}`.slice(0, 150),
+    text: [
+      receipt.headline,
+      '',
+      receipt.moneySummary,
+      ...receipt.tldrBullets.map((bullet) => `- ${bullet}`),
+      '',
+      `Read the receipt: ${link}`,
+      `Official record: ${receipt.sourceUrl}`,
+      '',
+      why,
+      `Change or stop these emails: ${manage}`,
+    ].join('\n'),
+    html: renderEmail({
+      siteUrl,
+      eyebrow: 'Public Parish alert',
+      title: receipt.headline,
+      preview: receipt.moneySummary,
+      paragraphs: [receipt.moneySummary, ...receipt.tldrBullets],
+      action: { label: 'Read the receipt', href: link },
+      details: [`Official record: ${receipt.sourceUrl}`, why],
+      managementUrl: manage,
+      unsubscribeUrl: manage,
+    }),
+  }
+}
+
+export function weeklyEmail(
+  siteUrl: string,
+  receipts: AlertReceipt[],
+  managementToken: string,
+): BuiltEmail {
+  const manage = manageUrl(siteUrl, managementToken)
+  const count =
+    receipts.length === 1 ? '1 new receipt' : `${receipts.length} new receipts`
+  const items = receipts.map(
+    (receipt) =>
+      `${receipt.headline}\n${receipt.moneySummary}\n${receiptUrl(siteUrl, receipt.slug)}`,
+  )
+  const why =
+    'These are the newest receipts for the places and trackers you follow, biggest first.'
+  return {
+    subject: `Your Public Parish week: ${count}`,
+    text: [
+      `This week: ${count}.`,
+      '',
+      ...items.flatMap((item) => [item, '']),
+      why,
+      `Change or stop these emails: ${manage}`,
+    ].join('\n'),
+    html: renderEmail({
+      siteUrl,
+      eyebrow: 'Weekly roundup',
+      title: `This week: ${count}`,
+      preview: receipts[0]?.headline ?? count,
+      paragraphs: items,
+      details: [why],
+      managementUrl: manage,
+      unsubscribeUrl: manage,
+    }),
+  }
+}
