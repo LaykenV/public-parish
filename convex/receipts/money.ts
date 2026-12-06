@@ -1,268 +1,278 @@
-import { foldForMatch } from './quotes'
+import {
+  codePointAt,
+  codePointBefore,
+  foldForMatch,
+  isDigit,
+  isWordCharacter,
+} from './quotes'
 
 // Reading dollar figures out of text. All pure.
 //
-// The rule (round 5). Code calls a figure exact only when it is sure.
-// Whenever it is unsure what a figure means, the figure is qualified or
-// unreadable, never plain. Being unsure can flag a draft. It can never
-// pass one. A figure is plain only when it is not part of a range in any
-// form below, no qualifier touches it, and it was read from money the
-// grammar marks ("$", "US$", "USD", or "dollars"). validation.ts adds table
-// cells whose row carries no qualifier.
+// What the money check guarantees (round 6). Code cannot read English, so
+// it promises only these lines and keeps them. Everything else is the
+// reviewer model's job.
+//   C1 Value. Every dollar figure in reader-facing text, and amountUsd,
+//      equals a figure written in the record, or is that figure rounded by
+//      the stated rule (validation.ts), with the same sign. Money-like text
+//      code cannot read whole flags the draft.
+//   C2 Exact amounts. amountUsd comes only from an exact record figure:
+//      marked as money (or a table cell its column total proves), in whole
+//      cents, not one of a pair, with no qualifier and no risk word in its
+//      zone.
+//   C3 Qualifiers kept. A record figure with a qualifier code knows matches
+//      draft text only when the draft uses a qualifier of the same class at
+//      the same value. No rounding. A figure with a qualifier code cannot
+//      classify is "unknown" and matches nothing.
+//   C4 Pairs kept. Two figures joined by a connector, a range or a change
+//      over time, match draft text only as the same two values in the same
+//      order.
+//   C5 Thresholds. A threshold signal stays only when the draft figure and
+//      the record figure it matched both prove the minimum.
+//   C6 Evidence. A quote or supporting passage matches the record inside
+//      one segment and on token boundaries (quotes.ts, locators.ts).
+// Left to the reviewer: who paid whom, whether a figure is a rate or a
+// total, a qualifier outside the zone, a misspelled qualifier word, and a
+// non-dollar table row that completes a column sum.
 //
-// The grammar of one money expression, in order:
-//   1. optional "(" for an accounting negative, or a "-" right before it
-//   2. a currency mark: "$", "US$", or "USD"
-//   3. optional "-" after the mark ("$-5")
-//   4. digits: "1,250,000" (groups of three) or "1250000", then optional
-//      decimals ".50". One to three digits, a space, and three more digits
-//      ("$1 250 000") is unreadable.
-//   5. optional scale word (see readAmount for the words after a space)
-//   6. a closing ")" when step 1 opened one
-//   7. a boundary: the end of the text, whitespace, a rate suffix such as
-//      "-a-year" (RATE_SUFFIX), or ". , ; : ! ? ) " ' ] … (an ellipsis)",
-//      where "." and "," and "/" must not be followed by a digit
-// The suffix form is the same number and scale followed by "dollars",
-// "dollar", or "USD" ("5 million dollars", "5-dollar"), then a boundary.
+// When code is unsure, a figure is "unknown" or unreadable. That can flag a
+// draft. It can never pass one.
 //
-// Anything that starts like money and does not end on a boundary is
-// unreadable: "$12,50", "$1.25-million2", "$5 millions", "$5 m", "$5%". An
-// unreadable expression gives no figure at all, never a figure for the part
-// that did parse. A draft with unreadable money is flagged. In a record,
-// unreadable money is simply not there to match.
-//
-// Ranges. Connectors are "-" (with or without spaces, and "--"), "to",
-// "through", "thru", and "and" after "between", in any letter case. Prefix
-// and suffix forms read the same way: "$5-10 million", "$5 TO $10 MILLION",
-// "5 to 10 million dollars", "between $5 and $10 million". A low end without
-// a scale takes the high end's scale. A range is unreadable when the high
-// end has no scale but the low end does ("$5 million-10"), when the low end
-// is bigger than the high end, when it is signed or in parentheses, when
-// "between" has no readable high end, or when a low end with no scale is
-// followed by "to" and a bare number ("$5 to 10 parishes" could be money or
-// a count). After a figure with a scale, "to" and a bare number then a word
-// is prose: "$5 million to 10 parishes". The two ends of a range are
-// bounds: the low end is "at least" and the high end "at most".
-//
-// Ranges the grammar cannot read whole still make a figure unsure. Its
-// qualifier is "unknown" when:
-//   - a loose end and a range connector come right before it ("5 to $10
-//     million", "between 5 and $10 million", "($5) to $10"), or a range
-//     connector and money come right after it ("($5) to $10"). The second
-//     end of such a pair is unknown too.
-//   - it has no scale and a list or range connector leads to a figure with
-//     a scale ("$5 or $10 million", "$5, $10 and $15 million"). It may mean
-//     millions.
-// "USD" right before a number is that number's mark, never a suffix for
-// the number before it: "262-USD 1,000" is not "262 USD".
-//
-// Changes over time. "increased from $31 million to $55 million" is two
-// observations, not a range, when change wording (CHANGE_WORDS) comes right
-// before the first amount. Both ends are plain. The first must carry its
-// own scale when the second has one. In a sentence with change wording, a
-// bare number before "to" is not a range low end either, so "increased
-// from $31 million in 2023 to $55 million" reads both amounts. Without
-// change wording, "from X to Y" is a range.
+// One money expression, in order: an optional "(" or "-", a currency mark
+// ("$", "US$", "USD"), an optional "-", digits ("1,250,000" or "1250000")
+// with optional decimals, an optional scale word, an optional "dollars" or
+// "USD" suffix (the only mark a number without a prefix can have), an
+// optional rate ("-a-year", " per month"), the ")" that closes the "(",
+// then a boundary. Anything that starts like money and does not end on a
+// boundary is unreadable, and gives no figure at all.
 
-// "unknown": the record qualifies the figure, but code cannot tell how. It
-// never matches amountUsd, no draft wording can use it, and it proves no
-// minimum.
-export type Qualifier = 'approx' | 'atMost' | 'atLeast' | 'unknown'
-type Direction = Exclude<Qualifier, 'unknown'>
+export type QualifierClass =
+  'about' | 'nearly' | 'atLeast' | 'moreThan' | 'atMost' | 'lessThan'
+export type Qualifier = QualifierClass | 'unknown'
 
-// The rule (round 5). One list. A figure with a "before" phrase right
-// before it (only spaces between), or an "after" phrase right after it, is
-// qualified. An "after" phrase may also be set off by a comma or a dash, or
-// open a parenthesis, right after the figure: "$265 million (estimated)",
-// "$265 million, estimated". The longest phrase wins, so "no less than" is
-// at least, never "less than". "not" or "no" right before a phrase that
-// does not start with it ("not about") makes the qualifier unknown, and so
-// do two qualifiers of different directions ("up to about").
-const QUALIFIER_WORDS: Record<
-  Direction,
-  { before: readonly string[]; after: readonly string[] }
-> = {
-  approx: {
-    before: [
-      'approximately',
-      'approximate',
-      'an approximate',
-      'approx.',
-      'approx',
-      'about',
-      'around',
-      'roughly',
-      'an estimated',
-      'estimated at',
-      'estimated',
-      'est.',
-      'est',
-      'projected',
-      'a projected',
-      'some',
-      'close to',
-      'circa',
-      'in the neighborhood of',
-      'on the order of',
-      '~',
-      '≈',
-      '±',
-      '+/-',
-    ],
-    after: [
-      'or so',
-      'or thereabouts',
-      'more or less',
-      'give or take',
-      'estimated',
-      'estimate',
-      'est.',
-      'est',
-      'approximately',
-      'approximate',
-      'approx.',
-      'approx',
-      'roughly',
-      'projected',
-    ],
-  },
-  atMost: {
-    before: [
-      'nearly',
-      'almost',
-      'up to',
-      'as much as',
-      'no more than',
-      'not more than',
-      'not to exceed',
-      'not exceeding',
-      'not exceed',
-      'less than',
-      'fewer than',
-      'lower than',
-      'no greater than',
-      'not greater than',
-      'no higher than',
-      'not higher than',
-      'under',
-      'just under',
-      'well under',
-      'not over',
-      'below',
-      'just below',
-      'well below',
-      'not above',
-      'at most',
-      'a maximum of',
-      'maximum of',
-      'maximum',
-      'max.',
-      'max',
-      'capped at',
-      'limited to',
-      'a cap of',
-      'a ceiling of',
-      'shy of',
-      'just shy of',
-      '<',
-      '<=',
-      '≤',
-    ],
-    after: [
-      'or less',
-      'or lower',
-      'or under',
-      'or below',
-      'and under',
-      'and below',
-      'at most',
-      'maximum',
-      'max.',
-      'max',
-      'not to exceed',
-    ],
-  },
-  atLeast: {
-    before: [
-      'at least',
-      'more than',
-      'over',
-      'just over',
-      'well over',
-      'not under',
-      'above',
-      'just above',
-      'well above',
-      'not below',
-      'in excess of',
-      'upwards of',
-      'upward of',
-      'exceeding',
-      'exceeds',
-      'exceeded',
-      'exceed',
-      'no less than',
-      'not less than',
-      'a minimum of',
-      'minimum of',
-      'minimum',
-      'min.',
-      'greater than',
-      'higher than',
-      'starting at',
-      'north of',
-      '>',
-      '>=',
-      '≥',
-    ],
-    after: [
-      'or more',
-      'or greater',
-      'or higher',
-      'or above',
-      'or over',
-      'and up',
-      'and upward',
-      'and upwards',
-      'or upward',
-      'and above',
-      'and over',
-      'at least',
-      'minimum',
-      'min.',
-      'min',
-    ],
-  },
+// A written value: units × 10^exp cents. exp is the step the writing
+// rounds to, so "$6.3 million" is 63 × 10^7 and "$0.016" is 16 × 10^-1.
+// Values compare exactly, at their written precision.
+export type Exact = { units: bigint; exp: number }
+
+export type DollarFigure = {
+  text: string
+  // Signed, for sizes and messages. Compare with `value`.
+  cents: number
+  value: Exact
+  qualifier: Qualifier | null
+  // Both values of a pair, in the order written, or null.
+  pair: readonly [Exact, Exact] | null
+  // Where the figure sits in moneyText(text).
+  start: number
+  end: number
 }
 
-const DIRECTIONS = Object.keys(QUALIFIER_WORDS) as Direction[]
+const pow10 = (exp: number) => 10n ** BigInt(exp)
 
-const escape = (word: string) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+export function sameValue(a: Exact, b: Exact): boolean {
+  const exp = Math.min(a.exp, b.exp)
+  return a.units * pow10(a.exp - exp) === b.units * pow10(b.exp - exp)
+}
 
-function phraseTable(side: 'before' | 'after') {
-  const table = new Map<string, Direction>()
-  for (const direction of DIRECTIONS) {
-    for (const phrase of QUALIFIER_WORDS[direction][side]) {
-      table.set(phrase.toLowerCase(), direction)
-    }
+// True when `record` rounded half away from zero to the step `draft` is
+// written at gives `draft`.
+export function roundsTo(record: Exact, draft: Exact): boolean {
+  if (record.exp >= draft.exp) return sameValue(record, draft)
+  const divisor = pow10(draft.exp - record.exp)
+  const size = record.units < 0n ? -record.units : record.units
+  const rounded = (size * 2n + divisor) / (2n * divisor)
+  return (record.units < 0n ? -rounded : rounded) === draft.units
+}
+
+export const centsOf = (value: Exact) => Number(`${value.units}e${value.exp}`)
+
+// Listed phrases, in one table. Each has a class, or "unknown" when the
+// words qualify a figure in a way code will not classify. A space in a
+// phrase also matches a hyphen ("not-to-exceed"), and the longest phrase
+// wins, so "no less than" is at least, never "less than". A before phrase
+// may be followed by "a", "an", or "the" and by parentheses: "nearly a $5
+// million cost", "Paving (up to) 250,000".
+const BEFORE_PHRASES: Record<Qualifier, readonly string[]> = {
+  about: [
+    'about',
+    'approximately',
+    'approx',
+    'approx.',
+    'around',
+    'roughly',
+    'an estimated',
+    'estimated',
+    'estimated at',
+    'est',
+    'est.',
+    'circa',
+    '~',
+    '≈',
+  ],
+  nearly: ['nearly', 'almost', 'just under', 'just below'],
+  atLeast: [
+    'at least',
+    'no less than',
+    'not less than',
+    'no fewer than',
+    'a minimum of',
+    'minimum of',
+    'not under',
+    'not below',
+    '≥',
+    '>=',
+  ],
+  moreThan: [
+    'more than',
+    'over',
+    'above',
+    'in excess of',
+    'exceeding',
+    'exceeds',
+    'exceeded',
+    'greater than',
+    'higher than',
+    '>',
+  ],
+  atMost: [
+    'up to',
+    'as much as',
+    'no more than',
+    'not more than',
+    'not to exceed',
+    'not exceeding',
+    'not exceed',
+    'a maximum of',
+    'maximum of',
+    'at most',
+    'not over',
+    'not above',
+    'no greater than',
+    'not greater than',
+    '≤',
+    '<=',
+  ],
+  lessThan: ['less than', 'under', 'below', 'fewer than', 'lower than', '<'],
+  unknown: [
+    'some',
+    'close to',
+    'upwards of',
+    'upward of',
+    'north of',
+    'shy of',
+    'projected',
+    'a projected',
+    'in the neighborhood of',
+    'on the order of',
+    'starting at',
+    'limited to',
+    '±',
+    '+/-',
+  ],
+}
+const AFTER_PHRASES: Partial<Record<Qualifier, readonly string[]>> = {
+  about: ['or so'],
+  atLeast: [
+    'or more',
+    'or greater',
+    'or higher',
+    'or above',
+    'or over',
+    'and up',
+    'and upward',
+    'and upwards',
+    'and above',
+    'and over',
+  ],
+  atMost: [
+    'or less',
+    'or lower',
+    'or under',
+    'or below',
+    'and under',
+    'and below',
+  ],
+  unknown: ['more or less', 'give or take', 'or thereabouts', 'plus'],
+}
+
+// The zone rule (round 6), the general backstop. A figure's zone is up to
+// six words each way, stopping at the previous and next money figure,
+// across line breaks. A strong risk word there that no listed phrase or
+// pair claimed makes the figure unknown. Ambiguous words (over, under, up,
+// about, around, more, less, above, below) count only inside a listed
+// phrase, so "a $2 million contract approved over objections" stays exact.
+const RISK_WORDS = new Set([
+  'approximately',
+  'approx',
+  'roughly',
+  'estimated',
+  'estimate',
+  'est',
+  'nearly',
+  'almost',
+  'minimum',
+  'maximum',
+  'min',
+  'max',
+  'least',
+  'most',
+  'exceed',
+  'exceeds',
+  'exceeding',
+  'excess',
+  'cap',
+  'capped',
+  'ceiling',
+  'limit',
+  'nte',
+  'between',
+  'range',
+  'ranges',
+  'ranged',
+  'ranging',
+  'average',
+  'averaging',
+  'circa',
+  // Other forms of the same words.
+  'approximate',
+  'approximated',
+  'approximation',
+  'estimates',
+  'estimating',
+  'projected',
+  'projection',
+  'minimums',
+  'maximums',
+  'limits',
+  'caps',
+  'averages',
+  'averaged',
+])
+const ZONE_WORDS = 6
+
+const escape = (word: string) =>
+  word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '[ -]')
+const phraseKey = (phrase: string) => phrase.toLowerCase().replace(/-/g, ' ')
+
+function phraseTable(lists: Partial<Record<Qualifier, readonly string[]>>) {
+  const table = new Map<string, Qualifier>()
+  for (const [qualifier, phrases] of Object.entries(lists)) {
+    for (const phrase of phrases) table.set(phrase, qualifier as Qualifier)
   }
-  // Longest first, so a regex alternation tries "no less than" first.
   const phrases = [...table.keys()].sort((a, b) => b.length - a.length)
   return { table, alternation: phrases.map(escape).join('|') }
 }
 
-const BEFORE = phraseTable('before')
-const AFTER = phraseTable('after')
-
-// A phrase must start after a non-letter, so "turnover $5" is not "over".
+const BEFORE = phraseTable(BEFORE_PHRASES)
+const AFTER = phraseTable(AFTER_PHRASES)
 // The engine tries the earliest start first, which is the longest phrase.
 const BEFORE_PATTERN = new RegExp(
-  `(?:^|[^\\p{L}\\p{N}])(${BEFORE.alternation}) ?$`,
+  `(?<![\\p{L}\\p{N}])(${BEFORE.alternation})[ ()]*(?:(?:a|an|the)[ ()]+)?$`,
   'iu',
 )
-const NEGATION_BEFORE = /(?:^|[^\p{L}\p{N}])(?:not|no|never|nor) $/iu
+const NEGATION_BEFORE = /(?<![\p{L}\p{N}])(?:not|no|never|nor)[ -]$/iu
 const AFTER_PATTERN = new RegExp(
-  `^(?: ?\\( ?| ?, ?| ?- ?| )?(${AFTER.alternation})(?![\\p{L}\\p{N}])`,
+  `^(?: ?[,(-] ?| )(${AFTER.alternation})(?![\\p{L}\\p{N}])`,
   'iu',
 )
 
@@ -275,645 +285,462 @@ export function combineQualifiers(
   return 'unknown'
 }
 
-// The qualifier a phrase right before `end` gives, or null. Exported for
-// table labels.
-export function qualifierBefore(text: string, end: number): Qualifier | null {
-  let window = text.slice(Math.max(0, end - 60), end)
+// The listed phrases right before `end`, and where the first one starts.
+// "not" before a phrase that does not start with it ("not about"), and two
+// phrases of different classes ("up to about"), make it unknown.
+function phraseBefore(text: string, end: number) {
+  let start = end
   let found: Qualifier | null = null
-  // A second qualifier right before the first one: "up to about $5".
-  for (let step = 0; step < 3; step += 1) {
-    const match = BEFORE_PATTERN.exec(window)
-    if (match === null) return found
-    const phrase = match[1].toLowerCase()
-    const start =
-      window.length - (match[0].endsWith(' ') ? 1 : 0) - match[1].length
-    const before = window.slice(0, start)
-    let qualifier: Qualifier = BEFORE.table.get(phrase) ?? 'unknown'
-    if (!/^(?:not|no) /.test(phrase) && NEGATION_BEFORE.test(before)) {
+  for (let step = 0; step < 2; step += 1) {
+    const from = Math.max(0, start - 60)
+    const match = BEFORE_PATTERN.exec(text.slice(from, start))
+    if (match === null) break
+    // A phrase cut out of a longer word by the window does not count.
+    if (match.index === 0 && cutsWord(text, from)) break
+    const key = phraseKey(match[1])
+    let qualifier = BEFORE.table.get(key) ?? 'unknown'
+    start = from + match.index
+    const negation = NEGATION_BEFORE.exec(
+      text.slice(Math.max(0, start - 7), start),
+    )
+    if (negation !== null && !/^(?:not|no) /.test(key)) {
       qualifier = 'unknown'
+      start -= negation[0].length
     }
     found = combineQualifiers(found, qualifier)
-    window = before
   }
-  return found
+  return { qualifier: found, start }
 }
 
-const PARENTHESIS_AFTER = /^ ?\(([^()]{1,60})\)/
-
-// An "after" phrase, or a parenthesis right after the figure with one of
-// LABEL_WORDS anywhere inside: "$265 million (2025 estimate)".
-function qualifierAfter(text: string, start: number): Qualifier | null {
-  const after = text.slice(start, start + 70)
-  const match = AFTER_PATTERN.exec(after)
-  let found: Qualifier | null =
-    match === null
-      ? null
-      : (AFTER.table.get(match[1].toLowerCase()) ?? 'unknown')
-  const parenthesis = PARENTHESIS_AFTER.exec(after)
-  if (parenthesis !== null) {
-    found = combineQualifiers(found, labelWordQualifier(parenthesis[1]))
+function phraseAfter(text: string, start: number) {
+  const match = AFTER_PATTERN.exec(text.slice(start, start + 40))
+  if (match === null) return { qualifier: null, end: start }
+  return {
+    qualifier: AFTER.table.get(phraseKey(match[1])) ?? 'unknown',
+    end: start + match[0].length,
   }
-  return found
 }
 
-// Words that qualify a table row anywhere in its label. Short words such as
-// "under" or "about" count only right before the cells, since a label like
-// "Taxes paid under protest" is not a cap.
-const LABEL_WORDS: Array<[RegExp, Direction]> = [
-  [
-    /(?<![\p{L}\p{N}])(?:estimated|estimate|est\.|approximate|approximately|approx\.?|projected)(?![\p{L}\p{N}])/iu,
-    'approx',
-  ],
-  [
-    /(?<![\p{L}\p{N}])(?:maximum|max\.|not to exceed|not-to-exceed)(?![\p{L}\p{N}])/iu,
-    'atMost',
-  ],
-  [/(?<![\p{L}\p{N}])(?:minimum|min\.)(?![\p{L}\p{N}])/iu, 'atLeast'],
-]
+const TOKENS = /[\p{L}\p{N}]+/gu
+const cutsWord = (text: string, at: number) =>
+  isWordCharacter(codePointBefore(text, at)) &&
+  isWordCharacter(codePointAt(text, at))
 
-function labelWordQualifier(text: string): Qualifier | null {
-  let found: Qualifier | null = null
-  for (const [pattern, direction] of LABEL_WORDS) {
-    if (pattern.test(text)) found = combineQualifiers(found, direction)
+function zoneHasRisk(
+  text: string,
+  start: number,
+  end: number,
+  previousEnd: number,
+  nextStart: number,
+): boolean {
+  const from = Math.max(previousEnd, start - 200)
+  let back: string[] = text.slice(from, start).match(TOKENS) ?? []
+  // A word cut by the window is not a word.
+  if (from > previousEnd && cutsWord(text, from)) {
+    back = back.slice(1)
   }
-  return found
+  const to = Math.min(nextStart, end + 200)
+  let ahead: string[] = text.slice(end, to).match(TOKENS) ?? []
+  if (to < nextStart && cutsWord(text, to)) {
+    ahead = ahead.slice(0, -1)
+  }
+  return [...back.slice(-ZONE_WORDS), ...ahead.slice(0, ZONE_WORDS)].some(
+    (word) => RISK_WORDS.has(word.toLowerCase()),
+  )
 }
 
-// The qualifier a table row's label gives every cell in that row: a
-// phrase right before the cells, one of LABEL_WORDS anywhere, or a range
-// connector right before the cells ("Paving 250,000 - 300,000").
+// The qualifier from listed phrases and the zone around text[start, end).
+function qualifierAround(
+  text: string,
+  start: number,
+  end: number,
+  previousEnd: number,
+  nextStart: number,
+): Qualifier | null {
+  const before = phraseBefore(text, start)
+  const after = phraseAfter(text, end)
+  if (zoneHasRisk(text, before.start, after.end, previousEnd, nextStart)) {
+    return 'unknown'
+  }
+  return combineQualifiers(before.qualifier, after.qualifier)
+}
+
+// The qualifier a table row's label gives every cell in that row: a listed
+// phrase right before the cells, or a risk word in its last six words.
 export function labelQualifier(label: string): Qualifier | null {
-  const text = moneyText(label)
-  let found = combineQualifiers(
-    qualifierBefore(`${text} `, text.length + 1),
-    labelWordQualifier(text),
-  )
-  if (RANGE_BEFORE.test(`${text} `)) found = 'unknown'
-  return found
+  const text = `${moneyText(label)} `
+  return qualifierAround(text, text.length, text.length, 0, text.length)
 }
 
-export type DollarFigure = {
-  text: string
-  // Signed. A leading minus or accounting parentheses make it negative.
-  cents: number
-  // The rounding step the writing implies, in cents. "$6.3 million" is
-  // written to the nearest $100,000; "$6,299,776" to the nearest dollar.
-  stepCents: number
-  qualifier: Qualifier | null
-  // Where the figure's expression sits in moneyText(text).
-  start: number
-  end: number
-}
-
+// Scale words, as powers of ten.
 const SCALES: Record<string, number> = {
-  thousand: 1e3,
-  million: 1e6,
-  billion: 1e9,
-  trillion: 1e12,
-  mil: 1e6,
-  mln: 1e6,
-  bln: 1e9,
-  mm: 1e6,
-  mn: 1e6,
-  bn: 1e9,
-  tn: 1e12,
-  k: 1e3,
-  m: 1e6,
-  b: 1e9,
+  thousand: 3,
+  million: 6,
+  billion: 9,
+  trillion: 12,
+  mil: 6,
+  mln: 6,
+  bln: 9,
+  mm: 6,
+  mn: 6,
+  bn: 9,
+  tn: 12,
+  k: 3,
+  m: 6,
+  b: 9,
 }
-// Longest first, so "mm" is tried before "m".
-const SCALE_WORDS = Object.keys(SCALES).sort((a, b) => b.length - a.length)
-const SPACED_SCALE_WORDS = SCALE_WORDS.filter((word) => word.length > 1)
-const LONG_SCALE_WORDS = ['thousand', 'million', 'billion', 'trillion']
+const LONG_SCALES = ['thousand', 'million', 'billion', 'trillion']
+const isScale = (word: string) =>
+  Object.prototype.hasOwnProperty.call(SCALES, word)
 
-// The rule (round 5) for a word after a space. The whole word decides. It
-// is the scale when it is a scale word of two or more letters ("$5 mil").
-// It is junk, so the figure is unreadable, when it could be a scale word
-// cut short or grown:
-//   - a single scale letter: "$5 m", "$5 k"
-//   - a cut-short start of a long scale word: "$5 mill", "$5 bil", "$5 thou"
-//   - a scale word plus one letter: "$5 mils", "$5 mile", "$5 mnn"
-//   - a long scale word plus any letters: "$5 millions", "$5 millionx"
-// Any other word is prose and ends the figure: "$5 military discount",
-// "$5 miles", "$5 mileage", "$5 millage", "$5 billing fee", "$5 monthly".
-// Two or more letters past a short scale word read as a word, not a typo.
-// "$5 bill" and "$5 mile" are junk under this rule.
-function scaleJunk(word: string): boolean {
-  const lower = word.toLowerCase()
-  if (lower.length === 1) return lower in SCALES
-  if (
-    SPACED_SCALE_WORDS.some(
-      (scale) => lower.length === scale.length + 1 && lower.startsWith(scale),
-    )
-  ) {
-    return true
+function editDistance(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, index) => index)
+  for (let i = 1; i <= a.length; i += 1) {
+    const next = [i]
+    for (let j = 1; j <= b.length; j += 1) {
+      next[j] = Math.min(
+        row[j] + 1,
+        next[j - 1] + 1,
+        row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
+      )
+    }
+    row = next
   }
-  return LONG_SCALE_WORDS.some(
-    (scale) => lower.startsWith(scale) || scale.startsWith(lower),
+  return row[b.length]
+}
+
+// The rule (round 6) for a word right after an unscaled figure and a
+// space. It makes the figure unreadable when it could be a scale word
+// misspelled, cut short, or grown: a single scale letter ("$5 m"), the
+// same first three letters as a scale word ("$5 mill", "$5 military",
+// "$5 billing"), within two edits of a long scale word or "hundred" ("$5
+// millon", "$5 milIion"), or a two-letter abbreviation plus letters ("$5
+// mnx"). "$5 monthly", "$5 base", and "$5 kWh" stay prose.
+function scaleJunk(word: string): boolean {
+  if (word.length === 1) return isScale(word)
+  const prefix = word.slice(0, 3)
+  return (
+    (word.length >= 3 &&
+      [...LONG_SCALES, 'mln', 'bln'].some((scale) =>
+        scale.startsWith(prefix),
+      )) ||
+    [...LONG_SCALES, 'hundred'].some(
+      (scale) =>
+        Math.abs(scale.length - word.length) <= 2 &&
+        editDistance(word, scale) <= 2,
+    ) ||
+    ['mm', 'mn', 'bn', 'tn'].some((scale) => word.startsWith(scale))
   )
 }
-
-// The rule (round 5). A hyphenated rate after a figure ends it, and the
-// rate words stay in the text: "$250,000-a-year", "$3 million-per-month".
-// Only this list. Anything else after a hyphen is unreadable.
-const RATE_SUFFIX =
-  /-(?:a-year|per-year|a-month|per-month|a-day|per-day|an-hour|per-hour)(?![\p{L}\p{N}-])/iuy
 
 const NUMBER = /(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?/y
 // "USD999" is money; "USDA" is not.
 const CURRENCY = /US\$|\$|USD(?!\p{L})/iuy
 // "USD" right before a number belongs to that number: "262-USD 1,000" is
 // not "262 USD".
-const SUFFIX = /[ -]?(dollars|dollar|usd(?! ?\d))(?![\p{L}\p{N}])/iuy
+const SUFFIX = /[ -]?(?:dollars|dollar|usd(?! ?\d))(?![\p{L}\p{N}])/iuy
 // "$5 million dollars" reads as $5 million.
 const TRAILING_DOLLARS = / dollars(?![\p{L}\p{N}])/iuy
+// A rate is read as part of the figure, so pair and qualifier detection
+// run after it: "$5-a-month to $10-a-month", "$1 million-per-year or less".
+const RATE = /[ -](?:a|an|per)[ -](year|month|day|hour)(?![\p{L}\p{N}-])/iuy
 const LETTERS = /\p{L}+/uy
 const SPACE_GROUPED = / \d{3}(?!\d)/y
-const isDigit = (character: string | undefined) =>
+const isAsciiDigit = (character: string | undefined) =>
   character !== undefined && character >= '0' && character <= '9'
-const isWordCharacter = (character: string | undefined) =>
-  character !== undefined && /[\p{L}\p{N}]/u.test(character)
 
-function stickyAt(pattern: RegExp, text: string, at: number) {
+function sticky(pattern: RegExp, text: string, at: number) {
   pattern.lastIndex = at
   return pattern.exec(text)
 }
 
-// Step 7 of the grammar.
 function endsOnBoundary(text: string, at: number): boolean {
-  if (at >= text.length) return true
-  const next = text[at]
-  if (next === ' ') return true
-  if (next === '-' && stickyAt(RATE_SUFFIX, text, at) !== null) return true
+  const next = text[at] as string | undefined
+  if (next === undefined || next === ' ') return true
+  // A dash is a boundary only when another number follows: "$5-10".
+  if (next === '-') return /^- ?(?:[($\d]|US)/i.test(text.slice(at, at + 4))
   if (next === '.' || next === ',' || next === '/') {
-    return !isDigit(text[at + 1])
+    return !isDigit(codePointAt(text, at + 1))
   }
   return /[;:!?)"'\]…]/.test(next)
 }
 
-type Amount = {
-  value: number
-  decimals: number
-  scale: number | null
-  end: number
-}
-
-// Steps 4 and 5. Returns null when no number starts here, or "junk" when a
-// number starts but runs into something the grammar does not allow.
-function readAmount(text: string, at: number): Amount | 'junk' | null {
-  const number = stickyAt(NUMBER, text, at)
-  if (number === null) return null
-  // A group that did not match is undefined at runtime.
-  const fraction = (number[2] as string | undefined) ?? ''
-  const value = Number(`${number[1].replaceAll(',', '')}${fraction}`)
-  const decimals = Math.max(fraction.length - 1, 0)
-  let end = at + number[0].length
-  if (!Number.isFinite(value)) return 'junk'
-  // "$1 250 000" uses spaces for thousands.
-  if (
-    number[1].length <= 3 &&
-    fraction === '' &&
-    stickyAt(SPACE_GROUPED, text, end) !== null
-  ) {
-    return 'junk'
-  }
-  if (stickyAt(RATE_SUFFIX, text, end) !== null) {
-    return { value, decimals, scale: null, end }
-  }
-  let scale: number | null = null
-  const separator = text[end] === ' ' || text[end] === '-' ? text[end] : ''
-  const wordAt = end + separator.length
-  const letters = stickyAt(LETTERS, text, wordAt)?.[0] ?? ''
-  const allowed = separator === '' ? SCALE_WORDS : SPACED_SCALE_WORDS
-  const word = allowed.find((candidate) => letters.toLowerCase() === candidate)
-  if (word !== undefined) {
-    scale = SCALES[word]
-    end = wordAt + word.length
-  } else if (/^(?:dollars?|usd)$/i.test(letters)) {
-    // The suffix form, read by the caller.
-  } else if (separator === '-' && letters.length > 0) {
-    // "$5-thing": only a scale, "dollar", or a rate may follow a hyphen.
-    return 'junk'
-  } else if (separator === ' ' && letters.length > 0 && scaleJunk(letters)) {
-    return 'junk'
-  }
-  return { value, decimals, scale, end }
-}
-
-function centsOf(amount: Amount, scale: number): number {
-  return Math.round(amount.value * scale * 100)
-}
-
-function stepOf(amount: Amount, scale: number): number {
-  return Math.max(Math.round((scale * 100) / 10 ** amount.decimals), 1)
-}
-
-// The rule (round 5). Change wording, in one place. Each verb may be
-// followed by "up" or "down", then "from": "went up from", "fell from".
-const CHANGE_VERBS = [
-  'increase',
-  'increased',
-  'increases',
-  'increasing',
-  'decrease',
-  'decreased',
-  'decreases',
-  'decreasing',
-  'rise',
-  'rises',
-  'rose',
-  'risen',
-  'rising',
-  'fall',
-  'falls',
-  'fell',
-  'fallen',
-  'falling',
-  'grow',
-  'grows',
-  'grew',
-  'grown',
-  'growing',
-  'drop',
-  'drops',
-  'dropped',
-  'dropping',
-  'go',
-  'goes',
-  'went',
-  'gone',
-  'going',
-  'climb',
-  'climbs',
-  'climbed',
-  'climbing',
-  'jump',
-  'jumps',
-  'jumped',
-  'jumping',
-  'decline',
-  'declines',
-  'declined',
-  'declining',
-  'shrink',
-  'shrinks',
-  'shrank',
-  'shrunk',
-  'shrinking',
-  'change',
-  'changes',
-  'changed',
-  'changing',
-]
-const CHANGE_WORDS = `(?:(?:${CHANGE_VERBS.join('|')})(?: up| down)?|up|down) from`
-const CHANGE_BEFORE = new RegExp(`(?:^|[^\\p{L}\\p{N}])${CHANGE_WORDS} $`, 'iu')
-const CHANGE_ANYWHERE = new RegExp(
-  `(?:^|[^\\p{L}\\p{N}])${CHANGE_WORDS}(?![\\p{L}\\p{N}])`,
-  'iu',
-)
-
-const BETWEEN_BEFORE = /(?:^|[^\p{L}\p{N}])between $/iu
-const RANGE_CONNECTOR = / ?-+ ?| (to|through|thru|and) /iy
-
-const SCALE_ALTERNATION = SCALE_WORDS.join('|')
-// One end of a range the grammar could not read whole: an optional
-// parenthesis and sign, a currency mark, a number, a scale, "dollars".
-const LOOSE_END = `\\(?-?(?:US\\$|\\$|USD ?)?-? ?\\d[\\d,]*(?:\\.\\d+)?(?:[ -]?(?:${SCALE_ALTERNATION}))?(?:[ -]?(?:dollars?|usd))?\\)?`
-// A loose end and a range connector right before a figure: "5 to $10
-// million", "between 5 and $10 million", "($5) to $10".
-const RANGE_BEFORE = new RegExp(
-  `(?:^|[^\\p{L}\\p{N}.,])(?:between ${LOOSE_END} and|${LOOSE_END} ?(?:-+|to|through|thru)) ?$`,
-  'iu',
-)
-// A range connector and money right after a figure: "($5) to $10",
-// "($5) - 10 million dollars". "$5 million to 10 parishes" is prose.
-const RANGE_AFTER = new RegExp(
-  `^(?: ?-+ ?| (?:to|through|thru) )(?:\\(?-?(?:US\\$|\\$|USD)|\\(?-?\\d[\\d,]*(?:\\.\\d+)?(?:(?:[ -]?(?:${SCALE_ALTERNATION}))(?![\\p{L}])|[ -]?(?:dollars?|usd)))`,
-  'iu',
-)
-const BETWEEN_AFTER = new RegExp(
-  `^ and (?:\\(?-?(?:US\\$|\\$|USD)|\\(?-?\\d)`,
-  'iu',
-)
-
-// The text of the sentence before `at`.
-function sentenceBefore(text: string, at: number): string {
-  const before = text.slice(0, at)
-  const breaks = [...before.matchAll(/[.;!?](?= )/g)]
-  const last = breaks.length === 0 ? null : breaks[breaks.length - 1]
-  return last === null ? before : before.slice(last.index + 1)
-}
-
-type RangeEnd = {
-  amount: Amount
+type Atom = {
   start: number
   end: number
-  word: string | null
-  // The high end has its own currency mark.
-  marked: boolean
+  digits: string
+  scale: number | null
+  mark: 'prefix' | 'suffix' | null
+  rate: string | null
+  negative: boolean
+  signed: boolean
+  // "(" with no ")" right after: code cannot tell the sign.
+  unclosed: boolean
+  // Filled in by the passes below.
+  pair: readonly [Exact, Exact] | null
+  partner: Atom | null
+  second: boolean
+  unknown: boolean
+  // Where the text the figure claims starts ("between" for a pair).
+  claimStart: number
 }
 
-// The high end of a range whose low end ends at `at`, or null when no range
-// follows, or "junk" when a range starts but cannot be read.
-function readRangeEnd(
-  text: string,
-  expressionStart: number,
-  at: number,
-  low: Amount,
-): RangeEnd | 'junk' | null {
-  if (stickyAt(RATE_SUFFIX, text, at) !== null) return null
-  const connector = stickyAt(RANGE_CONNECTOR, text, at)
-  if (connector === null) return null
-  const word = (connector[1] as string | undefined)?.toLowerCase() ?? null
-  const between = BETWEEN_BEFORE.test(text.slice(0, expressionStart))
-  if (word === 'and' && !between) return null
-  let position = at + connector[0].length
-  const start = position
-  // A sign or a parenthesis on the high end: "$5 to -$10".
-  if (text[position] === '-' || text[position] === '(') {
-    return isDigit(text[position + 1]) ||
-      stickyAt(CURRENCY, text, position + 1) !== null
-      ? 'junk'
-      : between
-        ? 'junk'
-        : null
-  }
-  const currency = stickyAt(CURRENCY, text, position)
-  if (currency !== null) {
-    position += currency[0].length
-    if (text[position] === ' ') position += 1
-  }
-  const amount = readAmount(text, position)
-  if (amount === 'junk') return 'junk'
-  if (amount === null) {
-    // "$5 - the fee" and "$5 to the parish" are prose.
-    return currency !== null || between ? 'junk' : null
-  }
-  const suffix = stickyAt(SUFFIX, text, amount.end)
-  const end = amount.end + (suffix?.[0].length ?? 0)
-  if (
-    currency === null &&
-    suffix === null &&
-    amount.scale === null &&
-    word !== null
-  ) {
-    // "$5 million to 10 parishes" is a full figure, then prose. "$5 to 10
-    // parishes" may be "$5 to $10 million" or a count.
-    if (low.scale !== null && !between && /^ \p{L}/u.test(text.slice(end))) {
-      return null
-    }
-    return 'junk'
-  }
-  return { amount, start, end, word, marked: currency !== null }
-}
-
-// After a figure with no scale: does a list or range of figures follow
-// that reaches a figure with a scale? "$5 or $10 million", "$5, $10 and
-// $15 million".
-const LIST_STEP =
-  /(?:,? (?:and|or|nor|to|through|thru) |, | ?-+ ?)(?:US\$|\$|USD ?)?/iy
-function borrowsScale(text: string, at: number): boolean {
-  let position = at
-  for (let step = 0; step < 6; step += 1) {
-    const connector = stickyAt(LIST_STEP, text, position)
-    if (connector === null) return false
-    const amount = readAmount(text, position + connector[0].length)
-    if (amount === null || amount === 'junk') return false
-    if (amount.scale !== null) return true
-    position =
-      amount.end + (stickyAt(SUFFIX, text, amount.end)?.[0].length ?? 0)
-  }
-  return false
-}
-
-type Read = {
-  figures: Array<
-    Omit<DollarFigure, 'qualifier'> & { qualifier: Qualifier | null }
-  >
-  end: number
-  // A single figure, not a range or a change.
-  single: boolean
-  scaled: boolean
-}
-
-type Expression =
-  | ({ kind: 'figures' } & Read)
-  | { kind: 'unreadable'; end: number }
-  | { kind: 'none' }
-
-function figureOf(
-  text: string,
-  amount: Amount,
-  scale: number,
-  negative: boolean,
-  qualifier: Qualifier | null,
-  start: number,
-  end: number,
-  textStart = start,
-  textEnd = end,
-) {
-  const cents = centsOf(amount, scale)
-  return {
-    text: text.slice(textStart, textEnd),
-    cents: negative && cents !== 0 ? -cents : cents,
-    stepCents: stepOf(amount, scale),
-    qualifier,
-    start,
-    end,
-  }
-}
-
-// A low end and a high end: a range, or a change over time.
-function pairOf(
-  text: string,
-  at: number,
-  low: Amount,
-  lowTextEnd: number,
-  high: RangeEnd,
-  signed: boolean,
-): Expression {
-  const unreadable: Expression = { kind: 'unreadable', end: high.end }
-  if (signed) return unreadable
-  if (!endsOnBoundary(text, high.end)) return unreadable
-  if (low.scale !== null && high.amount.scale === null) return unreadable
-  const highScale = high.amount.scale ?? 1
-  const change = high.word === 'to' && CHANGE_BEFORE.test(text.slice(0, at))
-  if (change) {
-    // Each end must stand on its own.
-    if (low.scale === null && high.amount.scale !== null) return unreadable
-    return {
-      kind: 'figures',
-      end: high.end,
-      single: false,
-      scaled: true,
-      figures: [
-        figureOf(text, low, low.scale ?? 1, false, null, at, lowTextEnd),
-        figureOf(
-          text,
-          high.amount,
-          highScale,
-          false,
-          null,
-          high.start,
-          high.end,
-        ),
-      ],
-    }
-  }
-  const lowScale = low.scale ?? highScale
-  if (centsOf(low, lowScale) > centsOf(high.amount, highScale)) {
-    return unreadable
-  }
-  return {
-    kind: 'figures',
-    end: high.end,
-    single: false,
-    scaled: true,
-    figures: [
-      figureOf(
-        text,
-        low,
-        lowScale,
-        false,
-        'atLeast',
-        at,
-        high.end,
-        at,
-        high.start,
-      ),
-      figureOf(
-        text,
-        high.amount,
-        highScale,
-        false,
-        'atMost',
-        at,
-        high.end,
-        high.start,
-        high.end,
-      ),
-    ],
-  }
-}
-
-// Reads one money expression that starts at `at`. A start that is not a
-// currency mark, a sign, a parenthesis, or a digit is "none".
-function readExpression(text: string, at: number): Expression {
+// One number at `at`, money or not. Returns "junk" when money starts here
+// but runs into something the grammar does not allow, and null when no
+// number starts here or a number without a currency mark is malformed.
+function readAtom(text: string, at: number): Atom | 'junk' | null {
   let position = at
   const open = text[position] === '('
   if (open) position += 1
-  const leadingMinus =
+  const minus =
     text[position] === '-' &&
-    !isWordCharacter(text[at - 1]) &&
-    (stickyAt(CURRENCY, text, position + 1) !== null ||
-      isDigit(text[position + 1]))
-  if (leadingMinus) position += 1
-  const currency = stickyAt(CURRENCY, text, position)
-  const unreadable = (reach: number): Expression => {
-    // Everything up to the next space belongs to the bad expression.
-    let end = Math.max(reach, position)
-    while (end < text.length && text[end] !== ' ') end += 1
-    return { kind: 'unreadable', end }
+    (isAsciiDigit(text[position + 1]) ||
+      sticky(CURRENCY, text, position + 1) !== null)
+  if (minus) position += 1
+  const currency = sticky(CURRENCY, text, position)
+  let inner = false
+  if (currency !== null) {
+    position += currency[0].length
+    if (text[position] === ' ') position += 1
+    inner = text[position] === '-'
+    if (inner) position += 1
+    if (text[position] === ' ') position += 1
   }
-
+  const fail = currency === null ? null : 'junk'
+  const number = sticky(NUMBER, text, position)
+  if (number === null) return fail
+  const fraction = number[2] as string | undefined
+  let end = position + number[0].length
+  // "$1 250 000" uses spaces for thousands.
+  if (
+    number[1].length <= 3 &&
+    fraction === undefined &&
+    sticky(SPACE_GROUPED, text, end) !== null
+  ) {
+    return fail
+  }
+  let scale: number | null = null
+  if (sticky(RATE, text, end) === null) {
+    const separator = text[end] === ' ' || text[end] === '-' ? 1 : 0
+    const letters = sticky(LETTERS, text, end + separator)?.[0] ?? ''
+    const lower = letters.toLowerCase()
+    if (isScale(lower) && (separator === 0 || lower.length > 1)) {
+      scale = SCALES[lower]
+      end += separator + letters.length
+    } else if (
+      separator === 1 &&
+      letters !== '' &&
+      !/^(?:dollars?|usd)$/.test(lower) &&
+      // "269-US$5" is a number, a dash, then money.
+      sticky(CURRENCY, text, end + 1) === null
+    ) {
+      // Only a scale, "dollar", or a rate may follow a hyphen.
+      if (text[end] === '-' || scaleJunk(lower)) return fail
+    }
+  }
+  let mark: Atom['mark'] = currency === null ? null : 'prefix'
   if (currency === null) {
-    // Only the suffix form starts with a digit.
-    if (!isDigit(text[position])) return { kind: 'none' }
-    const low = readAmount(text, position)
-    if (low === null || low === 'junk') return { kind: 'none' }
-    const lowSuffix = stickyAt(SUFFIX, text, low.end)
-    if (lowSuffix === null) {
-      // "5 to 10 million dollars": a range whose high end carries the
-      // suffix. Without the suffix this is not money.
-      if (open || leadingMinus) return { kind: 'none' }
-      // A marked high end ("5 to $10 million") is read on its own, and
-      // RANGE_BEFORE makes it unknown.
-      const high = readRangeEnd(text, at, low.end, low)
-      if (high === null || high === 'junk' || high.marked) {
-        return { kind: 'none' }
-      }
-      if (stickyAt(SUFFIX, text, high.amount.end) === null) {
-        return { kind: 'none' }
-      }
-      // In a sentence with change wording, a bare number before "to" is
-      // not a range low end: "increased from 31 million dollars in 2023 to
-      // 55 million dollars".
-      if (
-        !(high.word === 'to' && CHANGE_BEFORE.test(text.slice(0, at))) &&
-        CHANGE_ANYWHERE.test(sentenceBefore(text, at))
-      ) {
-        return { kind: 'none' }
-      }
-      return pairOf(text, at, low, low.end, high, false)
+    const suffix = sticky(SUFFIX, text, end)
+    if (suffix !== null) {
+      mark = 'suffix'
+      end += suffix[0].length
     }
-    let end = low.end + lowSuffix[0].length
-    const high = readRangeEnd(text, at, end, low)
-    if (high === 'junk') return unreadable(end)
-    if (high !== null) {
-      return pairOf(text, at, low, end, high, open || leadingMinus)
-    }
-    let negative = leadingMinus
-    if (open) {
-      if (text[end] !== ')') return { kind: 'none' }
-      end += 1
-      negative = !leadingMinus
-      if (leadingMinus) return unreadable(end)
-    }
-    if (!endsOnBoundary(text, end)) return unreadable(end)
-    return {
-      kind: 'figures',
-      end,
-      single: true,
-      scaled: low.scale !== null,
-      figures: [figureOf(text, low, low.scale ?? 1, negative, null, at, end)],
-    }
+  } else {
+    end += sticky(TRAILING_DOLLARS, text, end)?.[0].length ?? 0
   }
-
-  position += currency[0].length
-  if (text[position] === ' ') position += 1
-  const innerMinus = text[position] === '-'
-  if (innerMinus) position += 1
-  if (text[position] === ' ') position += 1
-  const low = readAmount(text, position)
-  if (low === null || low === 'junk') return unreadable(position)
-  let end = low.end
-  end += stickyAt(TRAILING_DOLLARS, text, end)?.[0].length ?? 0
-
-  const high = readRangeEnd(text, at, end, low)
-  if (high === 'junk') return unreadable(end)
-  if (high !== null) {
-    const pair = pairOf(
-      text,
-      at,
-      low,
-      end,
-      high,
-      open || leadingMinus || innerMinus,
-    )
-    return pair.kind === 'unreadable' ? unreadable(pair.end) : pair
+  const rate = sticky(RATE, text, end)
+  if (rate !== null) end += rate[0].length
+  let negative = minus || inner
+  let unclosed = false
+  if (open && text[end] === ')') {
+    end += 1
+    if (negative) return mark === null ? null : 'junk'
+    negative = true
+  } else if (open) {
+    unclosed = true
+  } else if (minus && inner) {
+    return mark === null ? null : 'junk'
   }
-
-  let negative = leadingMinus || innerMinus
-  if (open) {
-    if (text[end] === ')') {
-      end += 1
-      if (negative) return unreadable(end)
-      negative = true
-    } else {
-      // A "(" with no ")" right after the figure is ordinary prose.
-      return readExpression(text, at + 1)
-    }
-  } else if (leadingMinus && innerMinus) {
-    return unreadable(end)
-  }
-  if (!endsOnBoundary(text, end)) return unreadable(end)
+  if (!endsOnBoundary(text, end)) return mark === null ? null : 'junk'
   return {
-    kind: 'figures',
+    start: at,
     end,
-    single: true,
-    scaled: low.scale !== null,
-    figures: [figureOf(text, low, low.scale ?? 1, negative, null, at, end)],
+    digits: `${number[1]}${fraction ?? ''}`,
+    scale,
+    mark,
+    rate: rate === null ? null : rate[1].toLowerCase(),
+    negative,
+    signed: negative || open,
+    unclosed,
+    pair: null,
+    partner: null,
+    second: false,
+    unknown: false,
+    claimStart: at,
   }
+}
+
+function exactOf(atom: Atom, scale: number | null): Exact {
+  const [whole, fraction = ''] = atom.digits.replaceAll(',', '').split('.')
+  const units = BigInt(`${whole}${fraction}`)
+  return {
+    units: atom.negative ? -units : units,
+    exp: (scale ?? 0) + 2 - fraction.length,
+  }
+}
+
+const compare = (a: Exact, b: Exact) =>
+  sameValue(a, b) ? 0 : centsOf(a) < centsOf(b) ? -1 : 1
+
+// The rule (round 6). A pair is two numbers joined by a connector: a dash,
+// "to", "through", "thru", or "and" after "between". It may be a range or
+// a change over time, in either order of size; code does not tell them
+// apart. It reads cleanly only when:
+//   - neither side has a sign or parentheses, and both have the same rate
+//   - both sides are marked as money, or the first has "$" and no scale
+//     and the second has a scale ("$5-10 million"), or the first is bare
+//     and the second ends in "dollars" or "USD" ("5 to 10 million dollars")
+//   - a first side with no scale takes the second side's scale, unless it
+//     has thousands separators. Then both need their own "$" and are read
+//     at their own values ("$500,000 to $1 million"). A borrowed scale that
+//     makes the first side bigger fails ("$500 to $1 million").
+//   - a second side with no scale has a first side with no scale.
+function cleanPair(first: Atom, second: Atom): readonly [Exact, Exact] | null {
+  if (first.signed || second.signed || first.rate !== second.rate) return null
+  const marked =
+    (first.mark !== null && second.mark !== null) ||
+    (first.mark === 'prefix' &&
+      second.mark === null &&
+      first.scale === null &&
+      second.scale !== null) ||
+    (first.mark === null && second.mark === 'suffix')
+  if (!marked) return null
+  if (first.scale !== null && second.scale === null) return null
+  let scale = first.scale
+  const grouped = first.digits.includes(',')
+  if (scale === null && second.scale !== null) {
+    if (grouped && first.mark === 'prefix' && second.mark === 'prefix') {
+      return [exactOf(first, null), exactOf(second, second.scale)]
+    }
+    if (grouped) return null
+    scale = second.scale
+  }
+  const low = exactOf(first, scale)
+  const high = exactOf(second, second.scale)
+  if (scale !== first.scale && compare(low, high) > 0) return null
+  return [low, high]
+}
+
+const CONNECTOR = / ?-+ ?| (to|through|thru|and) /iy
+const BETWEEN_BEFORE = /(?<![\p{L}\p{N}])between $/iu
+// "between" a few words back: "between about $5 million and $10 million".
+const BETWEEN_NEAR = /(?<![\p{L}\p{N}])between (?:[\p{L}'-]+ ){1,3}$/iu
+// A number right after one of these is an identifier, never one side of a
+// pair: "Fund 201 - $25,000", "Item 4 to ...".
+const LABEL_BEFORE =
+  /(?:(?<![\p{L}\p{N}])(?:fund|account|acct|item|line|no|dept|object|code|ordinance|resolution)\.?|#) ?$/iu
+// A year right after "in": "grew in 2025 to $5 million".
+const IN_BEFORE = /(?<![\p{L}\p{N}])in $/iu
+const moneyLike = (atom: Atom) => atom.mark !== null || atom.scale !== null
+
+function isIdentifier(text: string, atom: Atom): boolean {
+  if (atom.mark !== null || atom.scale !== null) return false
+  const before = text.slice(Math.max(0, atom.start - 16), atom.start)
+  return (
+    LABEL_BEFORE.test(before) ||
+    (/^\d{4}$/.test(atom.digits) && IN_BEFORE.test(before))
+  )
+}
+
+function markUnknown(atom: Atom) {
+  for (const each of [atom, atom.partner]) {
+    if (each === null) continue
+    each.unknown = true
+    each.pair = null
+  }
+}
+
+// Up to three words, then a connector, between two money figures:
+// "$31 million in 2023 to $55 million".
+const WORDS_THEN_CONNECTOR =
+  /^ (?:[\p{L}\p{N}']+ ){1,3}(?:-+|to|through|thru) $/iu
+
+// After a connector, look ahead. A number right after it makes a pair,
+// which is unknown when it does not read cleanly. A money figure up to
+// three words after the connector, or a connector up to three words after
+// a money figure, makes both unknown: "$5 million to about $10 million".
+// A bare number that ends a pair ("7-2") starts no new one, so "voted 7-2
+// to spend $5 million" stays exact.
+function linkPairs(text: string, atoms: Atom[]) {
+  atoms.forEach((first, index) => {
+    const second = atoms[index + 1] as Atom | undefined
+    if (second === undefined || isIdentifier(text, first)) return
+    if (first.second && !moneyLike(first)) return
+    for (const later of [second, atoms[index + 2] as Atom | undefined]) {
+      if (
+        later !== undefined &&
+        moneyLike(first) &&
+        moneyLike(later) &&
+        WORDS_THEN_CONNECTOR.test(text.slice(first.end, later.start))
+      ) {
+        markUnknown(first)
+        markUnknown(later)
+      }
+    }
+    const connector = sticky(CONNECTOR, text, first.end)
+    if (connector === null) return
+    const word = connector[1] as string | undefined
+    const between = word?.toLowerCase() === 'and'
+    const before = text.slice(Math.max(0, first.start - 8), first.start)
+    if (between && !BETWEEN_BEFORE.test(before)) {
+      const near = text.slice(Math.max(0, first.start - 48), first.start)
+      if (BETWEEN_NEAR.test(near) && moneyLike(first) && moneyLike(second)) {
+        markUnknown(first)
+        markUnknown(second)
+      }
+      return
+    }
+    const from = first.end + connector[0].length
+    const gap = second.start > from ? text.slice(from, second.start) : ''
+    if (gap === '') {
+      second.second = true
+      const pair = first.partner === null ? cleanPair(first, second) : null
+      if (pair !== null) {
+        first.pair = second.pair = pair
+        first.partner = second
+        second.partner = first
+        if (between) first.claimStart = first.start - 'between '.length
+      } else if (first.mark !== null || second.mark !== null) {
+        markUnknown(first)
+        markUnknown(second)
+      }
+    } else if (
+      moneyLike(first) &&
+      moneyLike(second) &&
+      /^[\p{L}' -]+$/u.test(gap) &&
+      (gap.match(TOKENS)?.length ?? 0) <= 3
+    ) {
+      markUnknown(first)
+      markUnknown(second)
+    }
+  })
+}
+
+// A figure with no scale before a list that reaches a figure with a scale
+// may borrow it: "$5 or $10 million", "$5, $10 and $15 million".
+const LIST_GAP = /^(?:,? (?:and|or|nor) |, )$/i
+function borrowsScale(text: string, money: Atom[], index: number): boolean {
+  for (
+    let next = index + 1;
+    next < money.length && next <= index + 6;
+    next += 1
+  ) {
+    if (!LIST_GAP.test(text.slice(money[next - 1].end, money[next].start))) {
+      return false
+    }
+    if (money[next].scale !== null) return true
+  }
+  return false
 }
 
 // Only these can start money: "$" anywhere, "US$" or "USD" or "(" or "-"
@@ -921,26 +748,29 @@ function readExpression(text: string, at: number): Expression {
 // number ("25" in "1,25"), or a run of numbers ("000" in "1 250 000").
 function mayStartMoney(text: string, at: number): boolean {
   const here = text[at]
-  const before = text[at - 1]
   if (here === '$') return true
+  const before = codePointBefore(text, at)
   if (isWordCharacter(before)) return false
   if (here === '(' || here === '-') return true
   if (/^(?:US\$|USD)/i.test(text.slice(at, at + 3))) return true
-  if (!isDigit(here)) return false
-  if (before === ' ' && isDigit(text[at - 2])) return false
-  return !((before === ',' || before === '.') && isDigit(text[at - 2]))
+  if (!isAsciiDigit(here)) return false
+  const earlier = codePointBefore(text, at - (before?.length ?? 1))
+  return !(
+    (before === ' ' || before === ',' || before === '.') &&
+    isDigit(earlier)
+  )
 }
 
-// Where money starts: a currency mark, or a number that might take a
-// "dollars" suffix. Each mark must sit inside a figure the parser read, or
-// the text has money the checker cannot read. Any decimal digit counts, so
-// "５ dollars" is unreadable, not invisible.
+// Where money starts: a currency mark, or a number and at most one word
+// before "dollar". Each must sit inside a figure the parser read, or the
+// text has money the checker cannot read. Any decimal digit counts, so
+// "５ dollars" and "5 millon dollars" are unreadable, not invisible.
 const MONEY_MARK =
-  /US\$|\$|(?<![\p{L}\p{N}])USD(?!\p{L})|\p{Nd}[ -]?(?:(?:thousand|million|billion|trillion|mil|mln|bln|bn|mm|mn|tn|k|m|b)[ -]?)?dollar/giu
+  /US\$|\$|(?<![\p{L}\p{N}])USD(?!\p{L})|\p{Nd}[ -]?(?:\p{L}+[ -]?)?dollar/giu
 
 // The text money is read from: folded like quotes, with an em dash or a
 // run of two or more hyphens set off by spaces, so "$5 million—more" ends
-// the figure at the dash and "$5 -- $10" is a range.
+// the figure at the dash and "$5 -- $10" is a pair.
 export function moneyText(text: string): string {
   return foldForMatch(text.replace(/[—―]|-{2,}/g, ' - '))
 }
@@ -951,30 +781,6 @@ export type MoneyReading = {
   unreadable: string[]
 }
 
-// The qualifier a figure gets from the words around it and from ranges the
-// grammar could not read whole.
-function contextQualifier(
-  text: string,
-  read: Read,
-  figure: Read['figures'][number],
-): Qualifier | null {
-  let qualifier = combineQualifiers(
-    qualifierBefore(text, figure.start),
-    qualifierAfter(text, figure.end),
-  )
-  if (!read.single) return qualifier
-  const before = text.slice(Math.max(0, figure.start - 80), figure.start)
-  const after = text.slice(figure.end, figure.end + 80)
-  const change = CHANGE_ANYWHERE.test(sentenceBefore(text, figure.start))
-  if (RANGE_BEFORE.test(before) && !change) qualifier = 'unknown'
-  if (RANGE_AFTER.test(after) && !change) qualifier = 'unknown'
-  if (BETWEEN_BEFORE.test(before) && BETWEEN_AFTER.test(after)) {
-    qualifier = 'unknown'
-  }
-  if (!read.scaled && borrowsScale(text, figure.end)) qualifier = 'unknown'
-  return qualifier
-}
-
 export function readMoney(raw: string): MoneyReading {
   return readFoldedMoney(moneyText(raw))
 }
@@ -982,38 +788,78 @@ export function readMoney(raw: string): MoneyReading {
 // readMoney for text that has already been through moneyText. Positions
 // are in that text.
 export function readFoldedMoney(text: string): MoneyReading {
-  const figures: DollarFigure[] = []
+  const atoms: Atom[] = []
   const spans: Array<[number, number]> = []
   const unreadable: string[] = []
-  let at = 0
-  while (at < text.length) {
-    const expression: Expression = mayStartMoney(text, at)
-      ? readExpression(text, at)
-      : { kind: 'none' }
-    if (expression.kind === 'none') {
+  for (let at = 0; at < text.length;) {
+    const atom = mayStartMoney(text, at) ? readAtom(text, at) : null
+    if (atom === null) {
       at += 1
-      continue
-    }
-    if (expression.kind === 'unreadable') {
+    } else if (atom === 'junk') {
+      let end = at + 1
+      while (end < text.length && text[end] !== ' ') end += 1
       unreadable.push(text.slice(at, at + 16).trim())
+      spans.push([at, end])
+      at = end
     } else {
-      for (const figure of expression.figures) {
-        figures.push({
-          ...figure,
-          qualifier: combineQualifiers(
-            figure.qualifier,
-            contextQualifier(text, expression, figure),
-          ),
-        })
-      }
+      atoms.push(atom)
+      at = Math.max(atom.end, at + 1)
     }
-    spans.push([at, expression.end])
-    at = Math.max(expression.end, at + 1)
   }
+  linkPairs(text, atoms)
+  const money = atoms.filter((atom) => atom.mark !== null || atom.pair !== null)
+  money.forEach((atom, index) => {
+    spans.push([atom.start, atom.end])
+    if (atom.unclosed) atom.unknown = true
+    if (
+      atom.scale === null &&
+      atom.pair === null &&
+      borrowsScale(text, money, index)
+    ) {
+      atom.unknown = true
+    }
+  })
+  const figures: DollarFigure[] = money.map((atom, index) => {
+    // A pair is read as one unit: the text around both sides. Its two
+    // sides sit next to each other in `money`.
+    const partner = atom.pair === null ? null : atom.partner
+    const firstIndex =
+      partner !== null && partner.start < atom.start ? index - 1 : index
+    const lastIndex =
+      partner !== null && partner.start > atom.start ? index + 1 : index
+    const first = money[firstIndex]
+    const last = money[lastIndex]
+    const previous = money[firstIndex - 1] as Atom | undefined
+    const next = money[lastIndex + 1] as Atom | undefined
+    let qualifier = qualifierAround(
+      text,
+      first.claimStart,
+      last.end,
+      previous?.end ?? 0,
+      next?.start ?? text.length,
+    )
+    if (atom.unknown || (atom.pair !== null && qualifier !== null)) {
+      qualifier = 'unknown'
+    }
+    const value =
+      atom.pair?.[atom === last && partner !== null ? 1 : 0] ??
+      exactOf(atom, atom.scale)
+    return {
+      text: text.slice(atom.start, atom.end),
+      cents: centsOf(value),
+      value,
+      qualifier,
+      pair: qualifier === 'unknown' ? null : atom.pair,
+      start: atom.start,
+      end: atom.end,
+    }
+  })
+  spans.sort((a, b) => a[0] - b[0])
+  let span = 0
   for (const mark of text.matchAll(MONEY_MARK)) {
-    const index = mark.index
-    if (spans.some(([start, end]) => index >= start && index < end)) continue
-    unreadable.push(text.slice(index, index + 16).trim())
+    while (span < spans.length && spans[span][1] <= mark.index) span += 1
+    if (span < spans.length && spans[span][0] <= mark.index) continue
+    unreadable.push(text.slice(mark.index, mark.index + 16).trim())
   }
   return { figures, unreadable }
 }

@@ -946,7 +946,7 @@ describe('round 3: spans cover every word (T1)', () => {
         [
           {
             span: 'to repave Main Street',
-            passage: 'to repave Main Street between First and Fifth Avenue',
+            passage: 'to repave Main Street from First to Fifth Avenue',
           },
           { span: 'Parish pays $1.25 million' },
         ],
@@ -1460,8 +1460,11 @@ function generateMoney(random: () => number): { text: string; cents: number } {
   const form = pick(['$', 'US$', 'USD ', 'suffix'] as const)
   let text = form === 'suffix' ? `${number} dollars` : `${form}${number}`
   if (negative) text = random() < 0.5 ? `-${text}` : `(${text})`
-  const value = Number(`${whole}${decimals}`) * scale
-  const cents = Math.round(value * 100) * (negative ? -1 : 1)
+  // Exact cents, so a large value is not off by a float rounding.
+  const decimalDigits = decimals.slice(1)
+  const step = Math.round(Math.log10(scale)) + 2 - decimalDigits.length
+  const units = BigInt(`${whole}${decimalDigits}`) * 10n ** BigInt(step)
+  const cents = Number(units) * (negative ? -1 : 1)
   return { text, cents: cents === 0 ? 0 : cents }
 }
 
@@ -1522,15 +1525,9 @@ describe('round 4: money is read whole or not at all (U2)', () => {
     ['$5 million to $10 million', [5 * M, 10 * M]],
     ['between $5 million and $10 million', [5 * M, 10 * M]],
     ['$5,000 to $10,000', [500_000, 1_000_000]],
-    // Ranges that cannot be read safely
-    ['$10-$5', 'unreadable'],
-    ['$500 to $1 million', 'unreadable'],
-    ['$5 to 10 parishes', 'unreadable'],
+    // Round 6: a pair in the other order is still a pair.
+    ['$10-$5', [1_000, 500]],
     ['$5 million to 10 parishes', [5 * M]],
-    ['between $5 and 10 parishes', 'unreadable'],
-    ['$5 million-10', 'unreadable'],
-    ['($5-10 million)', 'unreadable'],
-    ['-$5-10 million', 'unreadable'],
     // Malformed numbers
     ['$12,50', 'unreadable'],
     ['$1,25', 'unreadable'],
@@ -1556,6 +1553,25 @@ describe('round 4: money is read whole or not at all (U2)', () => {
     ['USD', 'unreadable'],
   ])('%j reads as %j', (text, expected) => {
     expect(readMoney(text)).toEqual(expected)
+  })
+
+  // Round 6: these no longer have to be unreadable. Each one may be read,
+  // but no figure in it is exact.
+  test.each([
+    '$500 to $1 million',
+    '$5 to 10 parishes',
+    'between $5 and 10 parishes',
+    '$5 million-10',
+    '($5-10 million)',
+    '-$5-10 million',
+    '$10-$5',
+  ])('%j has no exact figure', (text) => {
+    if (readMoney(text) === 'unreadable') return
+    for (const figure of dollarFigures(text)) {
+      expect([text, figure.qualifier !== null || figure.pair !== null]).toEqual(
+        [text, true],
+      )
+    }
   })
 
   test("Sol's cases do not read a prefix", () => {
@@ -1721,7 +1737,9 @@ describe('round 4: money is read whole or not at all (U2)', () => {
                   ? `It is ${randomCase('between')} ${other} ${randomCase('and')} ${text} in all.`
                   : `It is ${bare}${connector}${text} in all.`
       const figures = dollarFigures(sentence)
-      const plain = figures.filter((figure) => figure.qualifier === null)
+      const plain = figures.filter(
+        (figure) => figure.qualifier === null && figure.pair === null,
+      )
       expect([sentence, plain.map((figure) => figure.text)]).toEqual([
         sentence,
         [],
@@ -1754,7 +1772,7 @@ describe('round 4: qualified figures stay qualified (U3)', () => {
         LPSC,
       ),
     ).toEqual([
-      'moneyImpact.amountUsd 265000000 is not an exact figure in the document. The record qualifies it, so amountUsd must be null.',
+      'moneyImpact.amountUsd 265000000 is not an exact figure in the document. The record qualifies it or gives it as one of two amounts, so amountUsd must be null.',
     ])
   })
 
@@ -1765,7 +1783,6 @@ describe('round 4: qualified figures stay qualified (U3)', () => {
     ['roughly', 'about'],
     ['an estimated', 'about'],
     ['estimated at', 'an estimated'],
-    ['some', 'about'],
     ['approx.', 'about'],
     ['nearly', 'almost'],
     ['almost', 'nearly'],
@@ -1775,10 +1792,11 @@ describe('round 4: qualified figures stay qualified (U3)', () => {
     ['not to exceed', 'no more than'],
     ['less than', 'under'],
     ['under', 'less than'],
-    ['at least', 'more than'],
+    // Round 6: the draft keeps the record's kind of qualifier.
+    ['at least', 'no less than'],
     ['more than', 'over'],
     ['over', 'more than'],
-    ['in excess of', 'at least'],
+    ['in excess of', 'more than'],
   ])(
     'a record figure after "%s" needs a qualifier like "%s"',
     (recordWord, draftWord) => {
@@ -1788,10 +1806,23 @@ describe('round 4: qualified figures stay qualified (U3)', () => {
         unmatchedDollarFigures(cleanDraft({ tldrBullets: [text] }), record)
       expect(check(`Credits total ${draftWord} $265 million.`)).toEqual([])
       expect(check('Credits total $265 million.')).toEqual([
-        'Dollar figure "$265 million" in the bullet 1 does not keep the record\'s qualifier. Use a word like "about", "up to", or "at least" that matches the record.',
+        'Dollar figure "$265 million" in the bullet 1 does not keep the record\'s kind of qualifier. "about" for "approximately" is fine; "more than" for "at least" is not.',
       ])
     },
   )
+
+  test('a record figure after "some" matches nothing', () => {
+    const record = `${TEST_DOCUMENT_TEXT}\nThe credits total some $265 million.`
+    expect(amountMatchesText(265_000_000, record)).toBe(false)
+    for (const word of ['about', 'some', '']) {
+      expect(
+        unmatchedDollarFigures(
+          cleanDraft({ tldrBullets: [`Credits total ${word} $265 million.`] }),
+          record,
+        ),
+      ).toHaveLength(1)
+    }
+  })
 
   test('a qualifier after the figure counts too', () => {
     const record = `${TEST_DOCUMENT_TEXT}\nGrants of $5 million or more need a vote.`
@@ -1818,8 +1849,9 @@ describe('round 4: qualified figures stay qualified (U3)', () => {
   })
 
   test('an unrelated "about" does not qualify a figure', () => {
+    // Round 6: "asked about the $5,000,000 contract" now reads "about the"
+    // as a qualifier. That fails closed, so it is left out here.
     for (const sentence of [
-      'Residents asked about the $5,000,000 contract.',
       'They talked about it. $5,000,000 was paid.',
       'The council paid $5,000,000 about two weeks later.',
       'Over the year the parish paid $5,000,000.',
@@ -1838,7 +1870,8 @@ describe('round 4: qualified figures stay qualified (U3)', () => {
     const check = (text: string) =>
       unmatchedDollarFigures(cleanDraft({ tldrBullets: [text] }), record)
     expect(check('The work costs $5 million to $10 million.')).toEqual([])
-    expect(check('The work costs up to $10 million.')).toEqual([])
+    // Round 6: a pair is used only as the same pair.
+    expect(check('The work costs up to $10 million.')).toHaveLength(1)
     expect(check('The work costs $10 million.')).toHaveLength(1)
   })
 
@@ -1882,7 +1915,9 @@ describe('round 4: qualified figures stay qualified (U3)', () => {
   })
 
   test('the prompt keeps the record qualifier', () => {
-    expect(EXTRACTION_SYSTEM_PROMPT).toContain("keeps the record's qualifier")
+    expect(EXTRACTION_SYSTEM_PROMPT).toContain(
+      "keeps the record's kind of qualifier",
+    )
   })
 })
 

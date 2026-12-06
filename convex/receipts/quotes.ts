@@ -32,44 +32,56 @@ export function foldForMatch(text: string): string {
   return folded.trim()
 }
 
-const WORD_CHARACTER = /[\p{L}\p{N}]/u
-
-function isWordCharacter(character: string | undefined): boolean {
-  return character !== undefined && WORD_CHARACTER.test(character)
+// The rule (round 6). Digit and letter tests read whole code points, so a
+// character outside the Basic Multilingual Plane, such as "𝟝", is one
+// character, never two halves that pass for punctuation.
+export function codePointAt(text: string, at: number): string | undefined {
+  const point = text.codePointAt(at)
+  return point === undefined ? undefined : String.fromCodePoint(point)
 }
 
-function isDigit(character: string | undefined): boolean {
-  return character !== undefined && character >= '0' && character <= '9'
+export function codePointBefore(text: string, at: number): string | undefined {
+  if (at <= 0) return undefined
+  const low = text.charCodeAt(at - 1)
+  const high = at >= 2 ? text.charCodeAt(at - 2) : 0
+  const pair =
+    low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff
+  return text.slice(pair ? at - 2 : at - 1, at)
 }
 
-// A match must not start or end inside a word or a number. "299,776" is not
-// in "$6,299,776", and "$6,299" is not either.
+export function isDigit(character: string | undefined): boolean {
+  return character !== undefined && /^\p{Nd}$/u.test(character)
+}
+
+export function isWordCharacter(character: string | undefined): boolean {
+  return character !== undefined && /^[\p{L}\p{N}]$/u.test(character)
+}
+
+// Marks that attach to the front of a number: ".5", ",5", "-5", "$5", "'25".
+const NUMBER_FRONT = new Set(['.', ',', '-', '$', "'"])
+
+// The rule (round 6). A match starts and ends on a token boundary: never
+// inside a word or a number, and never right after a mark attached to the
+// front of a number. "299,776" is not in "$6,299,776", "$6,299" is not
+// either, and "5% sales tax" is not in "A .5% sales tax".
 function startsOnBoundary(haystack: string, at: number): boolean {
-  const first = haystack[at]
-  const before = haystack[at - 1]
+  const first = codePointAt(haystack, at)
+  const before = codePointBefore(haystack, at)
   if (isWordCharacter(first) && isWordCharacter(before)) return false
-  if (
-    isDigit(first) &&
-    (before === ',' || before === '.') &&
-    isDigit(haystack[at - 2])
-  ) {
-    return false
-  }
-  return true
+  return !(isDigit(first) && before !== undefined && NUMBER_FRONT.has(before))
 }
 
 function endsOnBoundary(haystack: string, end: number): boolean {
-  const last = haystack[end - 1]
+  const last = codePointBefore(haystack, end)
   const after = haystack[end]
-  if (isWordCharacter(last) && isWordCharacter(after)) return false
-  if (
-    isDigit(last) &&
-    (after === ',' || after === '.') &&
-    isDigit(haystack[end + 1])
-  ) {
+  if (isWordCharacter(last) && isWordCharacter(codePointAt(haystack, end))) {
     return false
   }
-  return true
+  return !(
+    isDigit(last) &&
+    (after === ',' || after === '.') &&
+    isDigit(codePointAt(haystack, end + 1))
+  )
 }
 
 // Every place the folded needle appears in the folded haystack, starting
