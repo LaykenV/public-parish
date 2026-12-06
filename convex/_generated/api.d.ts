@@ -30,6 +30,7 @@ import type * as lib_hashing from "../lib/hashing.js";
 import type * as receipts_extractionPrompt from "../receipts/extractionPrompt.js";
 import type * as receipts_heat from "../receipts/heat.js";
 import type * as receipts_locators from "../receipts/locators.js";
+import type * as receipts_money from "../receipts/money.js";
 import type * as receipts_pipeline from "../receipts/pipeline.js";
 import type * as receipts_public from "../receipts/public.js";
 import type * as receipts_quotes from "../receipts/quotes.js";
@@ -72,6 +73,7 @@ declare const fullApi: ApiFromModules<{
   "receipts/extractionPrompt": typeof receipts_extractionPrompt;
   "receipts/heat": typeof receipts_heat;
   "receipts/locators": typeof receipts_locators;
+  "receipts/money": typeof receipts_money;
   "receipts/pipeline": typeof receipts_pipeline;
   "receipts/public": typeof receipts_public;
   "receipts/quotes": typeof receipts_quotes;
