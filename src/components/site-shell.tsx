@@ -4,14 +4,14 @@ import { ExternalLink } from './external-link'
 import { PageTitle } from './section'
 
 const WIDTHS = {
-  reading: 'max-w-[680px]',
-  wide: 'max-w-[1200px]',
+  reading: 'max-w-[720px]',
+  wide: 'max-w-[1120px]',
 } as const
 
 const navLink =
-  'inline-flex min-h-11 items-center px-2 font-bold text-ink no-underline aria-[current=page]:underline aria-[current=page]:decoration-2 aria-[current=page]:underline-offset-4'
+  'inline-flex min-h-11 items-center rounded-full px-4 text-[15px] font-[550] text-ink no-underline hover:bg-surface aria-[current=page]:bg-violet-tint aria-[current=page]:text-violet-deep'
 
-// The frame for every page: wordmark and two links on top, one footer line.
+// The frame for every page: the pelican and two links on top, one footer line.
 export function SiteShell({
   width = 'reading',
   children,
@@ -22,28 +22,28 @@ export function SiteShell({
   return (
     <div className="flex min-h-dvh flex-col">
       <a
-        className="sr-only z-10 bg-ink px-4 py-3 font-bold text-paper focus:not-sr-only focus:absolute focus:top-2 focus:left-2"
+        className="sr-only z-10 rounded-full bg-ink px-4 py-3 font-semibold text-white focus:not-sr-only focus:absolute focus:top-2 focus:left-2"
         href="#main"
       >
         Skip to content
       </a>
-      <header className="border-b-[3px] border-ink px-4 sm:px-6">
-        <div className="mx-auto flex h-14 max-w-[1200px] items-center justify-between gap-3">
+      <header className="px-4 sm:px-6">
+        <div className="mx-auto flex h-16 max-w-[1120px] items-center justify-between gap-3">
           <Link
-            className="flex min-h-11 items-center gap-2 text-ink no-underline"
+            className="flex min-h-11 items-center gap-2.5 text-ink no-underline"
             to="/"
           >
             <img
               alt=""
-              height={28}
+              height={32}
               src="/brand-mark.svg?v=pelican-tile"
-              width={28}
+              width={32}
             />
-            <span className="text-[17px] font-black tracking-[-0.01em] uppercase">
+            <span className="text-[17px] font-[650] tracking-[-0.02em]">
               Public Parish
             </span>
           </Link>
-          <nav aria-label="Main" className="flex">
+          <nav aria-label="Main" className="-mr-2 flex gap-1">
             <Link className={navLink} to="/ask">
               Ask
             </Link>
@@ -53,23 +53,21 @@ export function SiteShell({
           </nav>
         </div>
       </header>
-      <main className="flex-1 px-4 pt-6 pb-14 sm:px-6" id="main">
+      <main className="flex-1 px-4 pt-6 pb-20 sm:px-6 sm:pt-10" id="main">
         <div className={`mx-auto w-full ${WIDTHS[width]}`}>{children}</div>
       </main>
-      <footer className="border-t border-rule px-4 sm:px-6">
-        <div className="mx-auto max-w-[1200px] pt-6 pb-3 text-[15px] text-ink-soft">
+      <footer className="border-t border-line px-4 sm:px-6">
+        <div className="mx-auto flex max-w-[1120px] flex-wrap items-center justify-between gap-x-6 py-5 text-[15px] text-ink-soft">
           <p>
-            Public Parish is free, non-partisan, and built by{' '}
+            Free and nonpartisan. Built by{' '}
             <ExternalLink href="https://www.varholdt.com">
               Layken Varholdt
             </ExternalLink>
             .
           </p>
-          <p>
-            <Link className="inline-flex min-h-11 items-center" to="/privacy">
-              Privacy
-            </Link>
-          </p>
+          <Link className="link-quiet" to="/privacy">
+            Privacy
+          </Link>
         </div>
       </footer>
     </div>
@@ -80,7 +78,7 @@ export function NotFound() {
   return (
     <SiteShell>
       <PageTitle>Page not found</PageTitle>
-      <p className="reading mt-4">
+      <p className="reading mt-4 text-ink-soft">
         This page is not here. <Link to="/">Go to the home page</Link>.
       </p>
     </SiteShell>
@@ -91,7 +89,7 @@ export function RouteError() {
   return (
     <SiteShell>
       <PageTitle>Something went wrong</PageTitle>
-      <p className="reading mt-4">
+      <p className="reading mt-4 text-ink-soft">
         Reload the page. If it keeps happening, try again later.
       </p>
     </SiteShell>

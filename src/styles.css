@@ -1,49 +1,55 @@
 @import 'tailwindcss';
+@import './features/home/louisiana-relief.css';
 
-/* Latin subsets only, served from this site. */
+/* Latin subset only, served from this site. */
 @font-face {
-  font-family: 'Libre Franklin';
+  font-family: 'Inter';
   font-style: normal;
   font-display: swap;
   font-weight: 100 900;
-  src: url('@fontsource-variable/libre-franklin/files/libre-franklin-latin-wght-normal.woff2')
-    format('woff2-variations');
-}
-
-@font-face {
-  font-family: 'Source Serif 4';
-  font-style: normal;
-  font-display: swap;
-  font-weight: 200 900;
-  src: url('@fontsource-variable/source-serif-4/files/source-serif-4-latin-wght-normal.woff2')
-    format('woff2-variations');
-}
-
-@font-face {
-  font-family: 'Source Serif 4';
-  font-style: italic;
-  font-display: swap;
-  font-weight: 200 900;
-  src: url('@fontsource-variable/source-serif-4/files/source-serif-4-latin-wght-italic.woff2')
+  src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2')
     format('woff2-variations');
 }
 
 @theme {
-  --color-paper: #fdfdfb;
-  --color-tape: #f4f1e8;
-  --color-ink: #17131f;
-  --color-ink-soft: #55505f;
-  --color-rule: #d9d6de;
-  --color-violet: #5b36a0;
-  --color-highlighter: #ffe45c;
-  --color-alert: #b3261e;
+  --color-canvas: #ffffff;
+  --color-surface: #f8f8fb;
+  --color-line: #e5e7eb;
+  --color-line-strong: #d3d5dd;
+  --color-ink: #1f1b2e;
+  --color-ink-soft: #5f5b6c;
+  /* Pelican purple, from the logo. */
+  --color-violet: #5b3a9e;
+  --color-violet-deep: #47297f;
+  --color-violet-tint: #f3effb;
+  --color-violet-line: #ddd2f2;
   --color-verified: #1e6b4a;
+  --color-verified-tint: #e8f5ee;
+  --color-amber: #8a5a0b;
+  --color-amber-tint: #fdf3e1;
+  --color-alert: #b3261e;
+  --color-alert-tint: #fcecea;
 
-  --font-sans: 'Libre Franklin', ui-sans-serif, system-ui, sans-serif;
-  --font-serif: 'Source Serif 4', Georgia, 'Times New Roman', serif;
-  --font-mono:
-    ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono',
-    monospace;
+  --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
+
+  --radius-card: 16px;
+  --radius-control: 12px;
+  --shadow-card: 0 1px 2px rgb(31 27 46 / 4%);
+  --shadow-lift: 0 10px 28px rgb(31 27 46 / 8%);
+}
+
+/* One color per receipt category, in the order the money bar draws them.
+   A category keeps its color under every filter. Checked with the dataviz
+   palette validator for color-blind separation on white. */
+:root {
+  --color-cat-utilities: #f2a600;
+  --color-cat-tax-breaks: #6a4ce2;
+  --color-cat-taxes-fees: #ee7fac;
+  --color-cat-contracts-spending: #257de0;
+  --color-cat-audit-waste: #ec4647;
+  --color-cat-industry-land: #008a17;
+  --color-cat-coastal-infra: #00b894;
+  --color-cat-other: #9a9ca8;
 }
 
 @layer base {
@@ -53,9 +59,11 @@
   }
 
   body {
-    background: var(--color-paper);
+    background: var(--color-canvas);
     color: var(--color-ink);
     font-family: var(--font-sans);
+    font-feature-settings: 'cv11', 'ss03';
+    -webkit-font-smoothing: antialiased;
   }
 
   :focus-visible {
@@ -66,13 +74,19 @@
   a {
     color: var(--color-violet);
     text-decoration: underline;
-    text-underline-offset: 0.15em;
+    text-decoration-color: var(--color-violet-line);
+    text-underline-offset: 0.2em;
+  }
+
+  a:hover {
+    text-decoration-color: currentColor;
   }
 
   h1,
   h2,
   h3 {
     overflow-wrap: anywhere;
+    text-wrap: balance;
   }
 
   button,
@@ -93,19 +107,75 @@
 }
 
 @layer components {
-  /* Uppercase labels: kicker lines, section names, slip labels. */
-  .label {
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    line-height: 1.35;
-    text-transform: uppercase;
+  /* Page and section headings. */
+  .title-page {
+    font-size: clamp(2rem, 5vw, 2.75rem);
+    font-weight: 680;
+    letter-spacing: -0.035em;
+    line-height: 1.1;
   }
 
-  /* A section opens on a heavy ink rule with an uppercase label. */
-  .section-head {
-    border-top: 3px solid var(--color-ink);
-    padding-top: 8px;
+  .title-section {
+    font-size: clamp(1.375rem, 2.6vw, 1.75rem);
+    font-weight: 660;
+    letter-spacing: -0.03em;
+    line-height: 1.2;
+  }
+
+  /* A quiet label above a value or a group. Sentence case, never caps. */
+  .eyebrow {
+    color: var(--color-ink-soft);
+    font-size: 14px;
+    font-weight: 550;
+    line-height: 1.4;
+  }
+
+  .lede {
+    color: var(--color-ink-soft);
+    font-size: 18px;
+    line-height: 1.55;
+  }
+
+  .reading {
+    font-size: 17px;
+    line-height: 1.65;
+  }
+
+  .card {
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-card);
+    background: var(--color-canvas);
+    box-shadow: var(--shadow-card);
+  }
+
+  /* A filled panel with no border: metrics, signup, the money callout. */
+  .panel {
+    border-radius: var(--radius-card);
+    background: var(--color-surface);
+  }
+
+  .panel-violet {
+    border-radius: var(--radius-card);
+    background: var(--color-violet-tint);
+  }
+
+  /* A card that is one link. It lifts a little on hover. */
+  .card-link {
+    display: block;
+    color: var(--color-ink);
+    text-decoration: none;
+    transition:
+      border-color 160ms ease,
+      box-shadow 160ms ease,
+      translate 160ms ease;
+  }
+
+  @media (hover: hover) {
+    .card-link:hover,
+    .card:has(> .card-cover:hover) {
+      border-color: var(--color-violet-line);
+      box-shadow: var(--shadow-lift);
+    }
   }
 
   .btn {
@@ -114,180 +184,213 @@
     align-items: center;
     justify-content: center;
     gap: 8px;
-    border: 1.5px solid var(--color-ink);
-    border-radius: 2px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-control);
     padding: 0 20px;
     font-size: 16px;
-    font-weight: 700;
+    font-weight: 600;
     line-height: 1.2;
     text-align: center;
     text-decoration: none;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease;
   }
 
   .btn-primary {
-    background: var(--color-ink);
-    color: var(--color-paper);
+    background: var(--color-violet);
+    color: #fff;
+  }
+
+  .btn-primary:not(:disabled):hover {
+    background: var(--color-violet-deep);
   }
 
   .btn-secondary {
-    background: transparent;
+    border-color: var(--color-line-strong);
+    background: var(--color-canvas);
     color: var(--color-ink);
   }
 
+  .btn-secondary:not(:disabled):hover {
+    border-color: var(--color-violet-line);
+    background: var(--color-violet-tint);
+  }
+
   .btn:disabled {
-    opacity: 0.55;
+    opacity: 0.6;
+  }
+
+  /* Grey, not faded purple, so the label stays readable. */
+  .btn-primary:disabled {
+    background: var(--color-line);
+    color: var(--color-ink-soft);
+    opacity: 1;
+  }
+
+  /* A text-only action, with a full-size hit area. */
+  .link-quiet {
+    display: inline-flex;
+    min-height: 44px;
+    align-items: center;
+    color: var(--color-ink-soft);
+    font-size: 15px;
+    text-decoration: underline;
+    text-decoration-color: var(--color-line-strong);
+    text-underline-offset: 0.2em;
+  }
+
+  .link-quiet:hover {
+    color: var(--color-ink);
   }
 
   .field {
     display: block;
     width: 100%;
     min-height: 48px;
-    border: 1.5px solid var(--color-ink);
-    border-radius: 2px;
+    border: 1px solid var(--color-line-strong);
+    border-radius: var(--radius-control);
     background: #fff;
-    padding: 10px 12px;
+    padding: 10px 14px;
     color: var(--color-ink);
     font-size: 17px;
   }
 
   .field::placeholder {
-    color: var(--color-ink-soft);
+    color: #8b8798;
   }
 
+  .field:focus-visible {
+    border-color: var(--color-violet);
+    outline-offset: 0;
+  }
+
+  /* Filter pills: place and topic. */
   .pill {
     display: inline-flex;
     min-height: 44px;
     flex: none;
     align-items: center;
-    border: 1.5px solid var(--color-ink);
+    gap: 8px;
+    border: 1px solid var(--color-line);
     border-radius: 999px;
     padding: 0 16px;
-    background: transparent;
+    background: var(--color-canvas);
     color: var(--color-ink);
     font-size: 15px;
-    font-weight: 700;
+    font-weight: 550;
     white-space: nowrap;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease;
+  }
+
+  @media (hover: hover) {
+    .pill:hover {
+      border-color: var(--color-violet-line);
+      background: var(--color-violet-tint);
+    }
   }
 
   .pill[aria-pressed='true'] {
-    background: var(--color-ink);
-    color: var(--color-paper);
+    border-color: var(--color-violet);
+    background: var(--color-violet);
+    color: #fff;
   }
 
-  /* The highlighter swipe. Only ever behind a dollar figure. */
-  .hl {
-    background: linear-gradient(
-      transparent 14%,
-      var(--color-highlighter) 14% 86%,
-      transparent 86%
-    );
-    -webkit-box-decoration-break: clone;
-    box-decoration-break: clone;
-    padding: 0 0.12em;
+  /* Small read-only tags: place, category, status. */
+  .chip {
+    display: inline-flex;
+    min-height: 26px;
+    align-items: center;
+    gap: 6px;
+    border-radius: 999px;
+    padding: 0 10px;
+    background: var(--color-surface);
+    color: var(--color-ink-soft);
+    font-size: 13px;
+    font-weight: 550;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+
+  .chip-violet {
+    background: var(--color-violet-tint);
+    color: var(--color-violet-deep);
+  }
+
+  .chip-verified {
+    background: var(--color-verified-tint);
+    color: var(--color-verified);
+  }
+
+  .chip-amber {
+    background: var(--color-amber-tint);
+    color: var(--color-amber);
+  }
+
+  /* A dollar figure in a badge. The one place a card shows money. */
+  .money {
+    display: inline-flex;
+    min-height: 32px;
+    align-items: center;
+    border-radius: 999px;
+    padding: 0 12px;
+    background: var(--color-violet-tint);
+    color: var(--color-violet-deep);
+    font-size: 15px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
   }
 
   .figure {
-    font-weight: 900;
-    font-variant-numeric: tabular-nums;
-    letter-spacing: -0.02em;
-  }
-
-  /* The money slip: register tape with a torn edge top and bottom. */
-  .slip {
-    --tooth: 9px;
-    background: var(--color-tape);
-    padding: calc(var(--tooth) + 18px) 20px;
-    -webkit-mask:
-      conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg)
-        bottom / calc(2 * var(--tooth)) 51% repeat-x,
-      conic-gradient(from 135deg at top, #0000, #000 1deg 89deg, #0000 90deg)
-        top / calc(2 * var(--tooth)) 51% repeat-x;
-    mask:
-      conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg)
-        bottom / calc(2 * var(--tooth)) 51% repeat-x,
-      conic-gradient(from 135deg at top, #0000, #000 1deg 89deg, #0000 90deg)
-        top / calc(2 * var(--tooth)) 51% repeat-x;
-  }
-
-  /* label ........ value, with the value wrapping under the label. */
-  .leader {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    column-gap: 6px;
-    font-size: 15px;
-  }
-
-  .leader::after {
-    order: 1;
-    flex: 1 1 24px;
-    min-width: 24px;
-    border-bottom: 2px dotted var(--color-ink-soft);
-    content: '';
-  }
-
-  .leader > dd {
-    order: 2;
-    margin-left: auto;
     font-weight: 700;
-    text-align: right;
-    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.035em;
   }
 
-  .stamp {
-    display: inline-block;
-    rotate: -2deg;
-    border: 4px double var(--color-verified);
-    border-radius: 2px;
-    padding: 4px 12px;
-    color: var(--color-verified);
-    font-size: 18px;
-    font-weight: 800;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-  }
-
-  .reading {
-    font-family: var(--font-serif);
-    font-size: 18px;
-    line-height: 1.55;
-  }
-
-  /* Square ink bullets for plain-English lists. */
-  .ink-list > li {
+  /* Round violet bullets for plain-English lists. */
+  .dot-list > li {
     position: relative;
-    padding-left: 22px;
+    padding-left: 24px;
   }
 
-  .ink-list > li + li {
-    margin-top: 10px;
+  .dot-list > li + li {
+    margin-top: 14px;
   }
 
-  .ink-list > li::before {
+  .dot-list > li::before {
     position: absolute;
-    top: 0.62em;
-    left: 2px;
-    width: 8px;
-    height: 8px;
-    background: var(--color-ink);
+    top: 0.68em;
+    left: 4px;
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--color-violet);
     content: '';
   }
 
   /* Full-width checkbox and radio rows. */
   .choice {
     display: flex;
-    min-height: 52px;
+    min-height: 56px;
     align-items: center;
     gap: 12px;
-    border: 1.5px solid var(--color-ink);
-    border-radius: 2px;
-    padding: 8px 14px;
-    background: var(--color-paper);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-control);
+    padding: 10px 16px;
+    background: var(--color-canvas);
     cursor: pointer;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease;
   }
 
   .choice:has(input:checked) {
-    background: var(--color-tape);
+    border-color: var(--color-violet);
+    background: var(--color-violet-tint);
   }
 
   .choice:has(input:focus-visible) {
@@ -300,7 +403,8 @@
     height: 20px;
     flex: none;
     margin: 0;
-    border: 1.5px solid var(--color-ink);
+    border: 1.5px solid var(--color-line-strong);
+    border-radius: 6px;
     background: #fff;
     appearance: none;
   }
@@ -310,8 +414,21 @@
   }
 
   .choice input:checked {
-    background: var(--color-ink);
+    border-color: var(--color-violet);
+    background: var(--color-violet);
     box-shadow: inset 0 0 0 3px #fff;
+  }
+
+  /* Loading blocks. */
+  .skeleton {
+    border-radius: 10px;
+    background: var(--color-surface);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .skeleton {
+      animation: skeleton-pulse 1.6s ease-in-out infinite;
+    }
   }
 
   .scroll-row {
@@ -320,5 +437,11 @@
 
   .scroll-row::-webkit-scrollbar {
     display: none;
+  }
+}
+
+@keyframes skeleton-pulse {
+  50% {
+    opacity: 0.55;
   }
 }

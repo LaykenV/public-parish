@@ -10,7 +10,7 @@ import { BudgetGauges } from './budget'
 type SourceRow = FunctionReturnType<typeof api.sources.owner.health>[number]
 
 const cell =
-  'block py-1 md:table-cell md:border-b md:border-rule md:py-3 md:pr-4 md:align-top before:block before:text-[12px] before:font-bold before:tracking-[0.08em] before:text-ink-soft before:uppercase before:content-[attr(data-label)] md:before:hidden'
+  'block py-1 md:table-cell md:border-b md:border-line md:py-3 md:pr-4 md:align-top before:block before:text-[13px] before:font-[550] before:text-ink-soft before:content-[attr(data-label)] md:before:hidden'
 
 export function HealthTab() {
   const sources = useQuery(api.sources.owner.health)
@@ -22,13 +22,13 @@ export function HealthTab() {
   }, [])
   return (
     <>
-      <h2 className="section-head label">Sources</h2>
+      <h2 className="title-section">Sources</h2>
       {sources === undefined ? (
-        <div className="bg-rule mt-4 h-40" />
+        <div aria-busy="true" className="skeleton mt-4 h-40" />
       ) : (
         <table className="mt-2 block w-full text-[15px] md:table md:border-collapse">
           <thead className="hidden md:table-header-group">
-            <tr className="label text-left text-ink-soft">
+            <tr className="eyebrow text-left">
               <th className="py-2 pr-4">Name</th>
               <th className="py-2 pr-4">Place</th>
               <th className="py-2 pr-4">Status</th>
@@ -46,7 +46,7 @@ export function HealthTab() {
           </tbody>
         </table>
       )}
-      <div className="mt-10">
+      <div className="mt-12">
         <BudgetGauges now={now} />
       </div>
     </>
@@ -61,15 +61,15 @@ function SourceRowView({ source, now }: { source: SourceRow; now: number }) {
   const error =
     run?.error ?? ('lastError' in source ? source.lastError : undefined)
   return (
-    <tr className="block border-b border-rule py-3 md:table-row md:py-0">
-      <td className={`${cell} font-bold`} data-label="Name">
+    <tr className="block border-b border-line py-3 md:table-row md:py-0">
+      <td className={`${cell} font-[600]`} data-label="Name">
         {source.name}
       </td>
       <td className={cell} data-label="Place">
         {PLACE_LABELS[source.jurisdictionSlug]}
       </td>
       <td
-        className={`${cell} ${source.status === 'failing' ? 'font-bold text-alert' : ''}`}
+        className={`${cell} ${source.status === 'failing' ? 'font-[600] text-alert' : ''}`}
         data-label="Status"
       >
         {source.status.replace('_', ' ')}

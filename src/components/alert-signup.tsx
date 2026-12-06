@@ -129,8 +129,23 @@ export function AlertSignup({
 
   if (step.name === 'done') {
     return (
-      <div className="border-[1.5px] border-ink bg-tape p-4" role="status">
-        <p className="text-[17px] font-bold">
+      <div className="panel p-5" role="status">
+        <span className="chip chip-verified">
+          <svg
+            aria-hidden="true"
+            className="size-3.5"
+            fill="none"
+            stroke="currentColor"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeWidth="2.5"
+            viewBox="0 0 16 16"
+          >
+            <path d="M3 8.5l3.2 3L13 4.5" />
+          </svg>
+          Confirmed
+        </span>
+        <p className="mt-3 text-[17px] font-[600]">
           You are set. Watch your inbox for alerts.
         </p>
         <p className="text-[15px]">
@@ -152,7 +167,7 @@ export function AlertSignup({
   }
 
   const errorLine = error ? (
-    <p className="mt-2 text-[15px] font-semibold text-alert" role="alert">
+    <p className="mt-2 text-[15px] font-[550] text-alert" role="alert">
       {error}
     </p>
   ) : null
@@ -160,13 +175,13 @@ export function AlertSignup({
   if (step.name === 'code') {
     return (
       <form onSubmit={submitCode}>
-        <label className="block text-[15px] font-bold" htmlFor={`${id}-code`}>
+        <label className="block text-[15px] font-[600]" htmlFor={`${id}-code`}>
           Enter the 6-digit code we sent to {email.trim()}
         </label>
         <div className="mt-2 flex flex-col gap-2 sm:flex-row">
           <input
             autoComplete="one-time-code"
-            className="field font-mono tracking-[0.2em] sm:max-w-[14rem]"
+            className="field tracking-[0.3em] tabular-nums sm:max-w-[14rem]"
             id={`${id}-code`}
             inputMode="numeric"
             maxLength={6}
@@ -186,7 +201,7 @@ export function AlertSignup({
         {errorLine}
         <div className="mt-2 flex flex-wrap gap-x-4 text-[15px]">
           <button
-            className={`min-h-11 underline ${needsNewCode ? 'font-bold text-violet' : 'text-ink-soft'}`}
+            className={`link-quiet ${needsNewCode ? 'font-[600] text-violet' : ''}`}
             disabled={busy}
             onClick={() => void sendCode(step.targets, step.cadence)}
             type="button"
@@ -194,7 +209,7 @@ export function AlertSignup({
             Send a new code
           </button>
           <button
-            className="min-h-11 text-ink-soft underline"
+            className="link-quiet"
             onClick={() => {
               setError(null)
               setStep({ name: 'email' })

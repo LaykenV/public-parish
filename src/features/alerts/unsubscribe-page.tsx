@@ -49,11 +49,11 @@ export function UnsubscribePage({ token }: { token: string }) {
         </p>
       ) : (
         <>
-          <p className="reading mt-4">
+          <p className="lede mt-4">
             Press the button to stop every alert and roundup.
           </p>
           <button
-            className="btn btn-primary mt-6 w-full sm:w-auto"
+            className="btn btn-primary mt-8 w-full sm:w-auto"
             disabled={busy}
             onClick={() => void press()}
             type="button"
@@ -61,7 +61,7 @@ export function UnsubscribePage({ token }: { token: string }) {
             Unsubscribe from all email
           </button>
           {error ? (
-            <p className="mt-3 font-semibold text-alert" role="alert">
+            <p className="mt-3 text-[15px] font-[550] text-alert" role="alert">
               {error}
             </p>
           ) : null}

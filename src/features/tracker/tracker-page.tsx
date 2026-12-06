@@ -4,9 +4,10 @@ import { useQuery } from 'convex/react'
 import { api } from '../../../convex/_generated/api'
 import { AlertSignup } from '../../components/alert-signup'
 import { EntryPlaceholders, ReceiptEntry } from '../../components/receipt-entry'
-import { Section } from '../../components/section'
-import { formatTimestamp } from '../../lib/format'
-import { CATEGORY_LABELS, PLACE_LABELS } from '../../lib/labels'
+import { PageTitle, Section } from '../../components/section'
+import { TrackerArt } from '../../components/tracker-art'
+import { formatAmountCompact } from '../../lib/format'
+import { CATEGORY_LABELS, PLACE_SHORT } from '../../lib/labels'
 import type { Tracker } from '../../lib/types'
 
 export function TrackerPage({
@@ -21,19 +22,17 @@ export function TrackerPage({
   if (tracker === undefined) {
     return (
       <div aria-busy="true" aria-label="Loading tracker">
-        <div className="bg-rule h-3 w-48" />
-        <div className="bg-rule mt-4 h-9 w-full" />
-        <div className="bg-rule mt-8 h-32 w-full" />
+        <div className="skeleton h-7 w-48 rounded-full" />
+        <div className="skeleton mt-5 h-10 w-full" />
+        <div className="skeleton mt-6 aspect-video w-full rounded-(--radius-card)" />
       </div>
     )
   }
   if (tracker === null) {
     return (
       <>
-        <h1 className="text-[30px] leading-[1.1] font-black tracking-[-0.02em]">
-          This tracker is not here.
-        </h1>
-        <p className="reading mt-4">
+        <PageTitle>This tracker is not here.</PageTitle>
+        <p className="lede mt-4">
           <Link to="/">Go to the home page</Link>.
         </p>
       </>
@@ -41,58 +40,113 @@ export function TrackerPage({
   }
   return (
     <article>
-      <p className="label text-ink-soft">
-        {PLACE_LABELS[tracker.jurisdictionSlug]} ·{' '}
+      <span className="chip">
+        {PLACE_SHORT[tracker.jurisdictionSlug]} ·{' '}
         {CATEGORY_LABELS[tracker.category]}
-      </p>
-      <h1 className="mt-3 text-[30px] leading-[1.1] font-black tracking-[-0.02em] lg:text-[44px]">
-        {tracker.title}
-      </h1>
-      <dl className="mt-6 grid border-y-2 border-ink sm:grid-cols-3">
-        <Cell label="Total so far">
-          <span className="figure text-[28px] leading-tight">
-            {tracker.totalDollarsLabel.startsWith('$') ? (
-              <span className="hl">{tracker.totalDollarsLabel}</span>
-            ) : (
-              tracker.totalDollarsLabel
-            )}
-          </span>
-        </Cell>
-        <Cell label="Status">
-          <span className="text-[17px] font-bold">{tracker.statusLabel}</span>
-        </Cell>
-        <Cell label="Next milestone">
-          <span className="text-[17px] font-bold">
-            {tracker.nextMilestone ?? 'None listed'}
-          </span>
-        </Cell>
-      </dl>
-      <p className="reading mt-6">{tracker.summaryPlainEnglish}</p>
-      <div className="mt-8 border-[1.5px] border-ink p-4">
-        <h2 className="text-[19px] font-extrabold">Alert me on updates</h2>
-        <div className="mt-3">
+      </span>
+      <div className="mt-4">
+        <PageTitle>{tracker.title}</PageTitle>
+      </div>
+      <TrackerArt
+        category={tracker.category}
+        className="mt-6 rounded-(--radius-card) border border-line"
+        eager
+        slug={tracker.slug}
+      />
+      <Scoreboard tracker={tracker} />
+      <p className="reading mt-10">{tracker.summaryPlainEnglish}</p>
+      <section
+        aria-labelledby="tracker-alerts"
+        className="panel-violet mt-12 p-6"
+      >
+        <h2
+          className="text-[19px] font-[650] tracking-[-0.015em]"
+          id="tracker-alerts"
+        >
+          Get an email when this changes
+        </h2>
+        <div className="mt-4">
           <AlertSignup
             buttonLabel="Alert me"
             cadence="instant"
             targets={[{ targetType: 'tracker', targetKey: tracker.slug }]}
           />
         </div>
-      </div>
+      </section>
       <TrackerReceipts slug={tracker.slug} />
     </article>
   )
 }
 
-function Cell({
+function Scoreboard({ tracker }: { tracker: Tracker }) {
+  const overview = useQuery(api.receipts.public.overview)
+  const stats = overview?.trackers.find(
+    (entry) => entry.trackerId === tracker._id,
+  )
+  const loading = overview === undefined
+  const hasDollars = stats !== undefined && stats.dollars > 0
+  return (
+    <div className="mt-8">
+      {/* The dollars tile shows only when a linked receipt names a figure. */}
+      <dl
+        className={`grid grid-cols-2 gap-3 ${hasDollars ? 'sm:grid-cols-3' : ''}`}
+      >
+        {hasDollars ? (
+          <Tile label="Dollars tracked">
+            <span className="figure text-[28px] leading-tight text-violet-deep">
+              {formatAmountCompact(stats.dollars)}
+              {overview?.capped ? '+' : ''}
+            </span>
+          </Tile>
+        ) : null}
+        {/* Past the overview's read limit a tracker's count may be short,
+            or missing. Then it shows with a plus, or not at all. */}
+        {overview?.capped && !stats ? null : (
+          <Tile label="Receipts">
+            {loading ? (
+              <Pending />
+            ) : (
+              <span className="figure text-[28px] leading-tight">
+                {stats?.receipts ?? 0}
+                {overview.capped ? '+' : ''}
+              </span>
+            )}
+          </Tile>
+        )}
+        <Tile
+          className={hasDollars ? 'col-span-2 sm:col-span-1' : ''}
+          label="Status"
+        >
+          <span className="text-[17px] leading-snug font-[650]">
+            {tracker.statusLabel}
+          </span>
+        </Tile>
+      </dl>
+      {tracker.nextMilestone ? (
+        <p className="mt-4 text-[15px] text-ink-soft">
+          Next: {tracker.nextMilestone}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+function Pending() {
+  return <span className="skeleton mt-2 block h-7 w-20" />
+}
+
+function Tile({
   label,
+  className = '',
   children,
 }: {
   label: string
+  className?: string
   children: React.ReactNode
 }) {
   return (
-    <div className="border-rule py-4 not-first:border-t sm:px-4 sm:not-first:border-t-0 sm:not-first:border-l sm:first:pl-0">
-      <dt className="label text-ink-soft">{label}</dt>
+    <div className={`panel flex flex-col p-5 ${className}`}>
+      <dt className="eyebrow">{label}</dt>
       <dd className="mt-1">{children}</dd>
     </div>
   )
@@ -103,24 +157,17 @@ function TrackerReceipts({ slug }: { slug: string }) {
     trackerSlug: slug,
   })
   return (
-    <Section title="Receipts on this tracker">
+    <Section className="mt-14" title="Receipts">
       {receipts === undefined ? (
-        <EntryPlaceholders />
+        <EntryPlaceholders className="grid gap-4" count={3} />
       ) : receipts.length === 0 ? (
-        <p className="reading py-4">
-          No checked receipts on this tracker yet. Get an email when the first
-          one lands.
+        <p className="reading text-ink-soft">
+          No checked receipts on this tracker yet.
         </p>
       ) : (
-        <ol>
+        <ol className="grid gap-4">
           {receipts.map((receipt) => (
-            <li
-              className="max-sm:[&>article]:pt-2 sm:grid sm:grid-cols-[7.5rem_minmax(0,1fr)] sm:gap-4"
-              key={receipt._id}
-            >
-              <p className="pt-4 font-mono text-[15px] text-ink-soft sm:border-b sm:border-rule sm:pt-5">
-                {formatTimestamp(receipt.publishedAt)}
-              </p>
+            <li key={receipt._id}>
               <ReceiptEntry receipt={receipt} />
             </li>
           ))}

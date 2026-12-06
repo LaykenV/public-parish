@@ -75,18 +75,15 @@ export function ReportDialog({
   return (
     <dialog
       aria-labelledby={`${id}-title`}
-      className="m-auto w-[calc(100%-32px)] max-w-[560px] border-[1.5px] border-ink bg-paper p-5 text-ink backdrop:bg-ink/50"
+      className="m-auto w-[calc(100%-32px)] max-w-[560px] rounded-(--radius-card) border border-line bg-canvas p-6 text-ink shadow-(--shadow-lift) backdrop:bg-ink/40"
       onClose={onClose}
       ref={dialog}
     >
-      <h2
-        className="text-[24px] leading-tight font-black tracking-[-0.02em]"
-        id={`${id}-title`}
-      >
+      <h2 className="title-section" id={`${id}-title`}>
         Report an error
       </h2>
       {sent ? (
-        <p className="mt-4 text-[17px] font-bold" role="status">
+        <p className="mt-4 text-[17px] font-[600] text-verified" role="status">
           Sent. Thank you.
         </p>
       ) : availability?.available === false ? (
@@ -96,25 +93,28 @@ export function ReportDialog({
         </p>
       ) : (
         <form className="mt-4 space-y-4" onSubmit={send}>
-          <div>
-            <label className="block font-bold" htmlFor={`${id}-problem`}>
-              What is wrong?
-            </label>
-            <select
-              className="field mt-1"
-              id={`${id}-problem`}
-              onChange={(event) => setProblem(event.target.value as Problem)}
-              value={problem}
-            >
+          <fieldset>
+            <legend className="text-[15px] font-[600]">What is wrong?</legend>
+            <div className="mt-2 grid gap-2">
               {PROBLEMS.map(([value, label]) => (
-                <option key={value} value={value}>
+                <label className="choice min-h-12 text-[16px]" key={value}>
+                  <input
+                    checked={problem === value}
+                    name={`${id}-problem`}
+                    onChange={() => setProblem(value)}
+                    type="radio"
+                    value={value}
+                  />
                   {label}
-                </option>
+                </label>
               ))}
-            </select>
-          </div>
+            </div>
+          </fieldset>
           <div>
-            <label className="block font-bold" htmlFor={`${id}-description`}>
+            <label
+              className="block text-[15px] font-[600]"
+              htmlFor={`${id}-description`}
+            >
               Tell us what you found
             </label>
             <textarea
@@ -126,13 +126,16 @@ export function ReportDialog({
               required
               value={description}
             />
-            <p className="mt-1 text-[15px] text-ink-soft">
+            <p className="mt-1 text-[14px] text-ink-soft">
               {MIN_DESCRIPTION} to {MAX_DESCRIPTION.toLocaleString('en-US')}{' '}
               characters. {length} so far.
             </p>
           </div>
           <div>
-            <label className="block font-bold" htmlFor={`${id}-url`}>
+            <label
+              className="block text-[15px] font-[600]"
+              htmlFor={`${id}-url`}
+            >
               Link to the official document (optional)
             </label>
             <input
@@ -145,7 +148,10 @@ export function ReportDialog({
             />
           </div>
           <div>
-            <label className="block font-bold" htmlFor={`${id}-email`}>
+            <label
+              className="block text-[15px] font-[600]"
+              htmlFor={`${id}-email`}
+            >
               Your email for a reply (optional)
             </label>
             <input
@@ -158,7 +164,7 @@ export function ReportDialog({
             />
           </div>
           {error ? (
-            <p className="font-semibold text-alert" role="alert">
+            <p className="text-[15px] font-[550] text-alert" role="alert">
               {error}
             </p>
           ) : null}

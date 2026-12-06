@@ -32,7 +32,7 @@ export const Route = createRootRoute({
       },
       {
         name: 'theme-color',
-        content: '#FDFDFB',
+        content: '#FFFFFF',
       },
       {
         property: 'og:image',

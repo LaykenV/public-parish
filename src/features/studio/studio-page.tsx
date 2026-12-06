@@ -8,6 +8,7 @@ import { useQuery } from 'convex/react'
 import { useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
+import { PageTitle } from '../../components/section'
 import { CardsTab } from './cards-tab'
 import { HealthTab } from './health-tab'
 import { RadarTab } from './radar-tab'
@@ -28,11 +29,7 @@ const SIGN_IN_ERRORS = {
   rejected: 'Public Parish could not use that Google account.',
 } as const
 
-const title = (
-  <h1 className="text-[30px] leading-[1.1] font-black tracking-[-0.02em]">
-    Studio
-  </h1>
-)
+const title = <PageTitle>Studio</PageTitle>
 
 // The owner tabs mount only after currentUser says isOwner, so a visitor
 // never runs an owner query.
@@ -40,16 +37,18 @@ export function StudioPage({ tab, slug }: { tab: StudioTab; slug?: string }) {
   const user = useQuery(api.auth.currentUser)
   const { signOut } = useAuthActions()
   if (user === undefined) {
-    return <div className="bg-rule h-6 w-48" aria-busy="true" />
+    return (
+      <div aria-busy="true" aria-label="Loading studio">
+        <div className="skeleton h-10 w-48" />
+      </div>
+    )
   }
   if (user === null) return <SignIn />
   if (!user.isOwner) {
     return (
       <>
         {title}
-        <p className="reading mt-4">
-          This account does not have studio access.
-        </p>
+        <p className="lede mt-4">This account does not have studio access.</p>
         <button
           className="btn btn-secondary mt-6"
           onClick={() => void signOut()}
@@ -65,7 +64,7 @@ export function StudioPage({ tab, slug }: { tab: StudioTab; slug?: string }) {
       <div className="flex flex-wrap items-baseline justify-between gap-3">
         {title}
         <button
-          className="min-h-11 text-[15px] text-ink-soft underline"
+          className="link-quiet"
           onClick={() => void signOut()}
           type="button"
         >
@@ -74,12 +73,12 @@ export function StudioPage({ tab, slug }: { tab: StudioTab; slug?: string }) {
       </div>
       <nav
         aria-label="Studio"
-        className="scroll-row mt-4 flex gap-5 overflow-x-auto border-b border-rule"
+        className="scroll-row mt-6 flex gap-2 overflow-x-auto"
       >
         {TABS.map(([key, label]) => (
           <Link
             aria-current={tab === key ? 'page' : undefined}
-            className="inline-flex min-h-11 flex-none items-center border-b-[3px] border-transparent font-bold text-ink-soft no-underline aria-[current=page]:border-ink aria-[current=page]:text-ink"
+            className="pill text-ink no-underline aria-[current=page]:border-violet aria-[current=page]:bg-violet aria-[current=page]:text-white"
             key={key}
             search={{ tab: key }}
             to="/studio"
@@ -88,7 +87,7 @@ export function StudioPage({ tab, slug }: { tab: StudioTab; slug?: string }) {
           </Link>
         ))}
       </nav>
-      <div className="mt-6">
+      <div className="mt-8">
         {tab === 'radar' ? <RadarTab /> : null}
         {tab === 'cards' ? <CardsTab slug={slug} /> : null}
         {tab === 'health' ? <HealthTab /> : null}
@@ -122,7 +121,7 @@ function SignIn() {
   return (
     <>
       {title}
-      <p className="reading mt-4">Owner sign-in only.</p>
+      <p className="lede mt-4">Owner sign-in only.</p>
       <button
         className="btn btn-primary mt-6"
         disabled={busy}
@@ -132,7 +131,7 @@ function SignIn() {
         Sign in with Google
       </button>
       {error ? (
-        <p className="mt-3 font-semibold text-alert" role="alert">
+        <p className="mt-3 text-[15px] font-[550] text-alert" role="alert">
           {error}
         </p>
       ) : null}

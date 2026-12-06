@@ -26,18 +26,18 @@ export function BudgetGauges({ now }: { now: number }) {
   const overview = useQuery(api.ai.spendingLedger.overview)
   return (
     <>
-      <h2 className="section-head label">AI budget</h2>
+      <h2 className="title-section">AI budget</h2>
       {overview === undefined ? (
-        <div className="bg-rule mt-4 h-24" />
+        <div aria-busy="true" className="skeleton mt-4 h-24" />
       ) : (
         <>
           {overview.guardEnabled ? null : (
-            <p className="mt-3 border-l-4 border-alert pl-3 text-[15px] font-semibold">
+            <p className="mt-3 rounded-[12px] bg-alert-tint px-4 py-3 text-[15px] font-[550] text-alert">
               The spending guard is off on this deployment, so paid AI work is
               paused for sources and Ask.
             </p>
           )}
-          <div className="mt-4 grid gap-8 md:grid-cols-2">
+          <div className="mt-4 grid gap-4 md:grid-cols-2">
             {(['sources', 'ask'] as const).map((scope) => (
               <Gauge
                 allowance={overview.allowances.find(
@@ -90,17 +90,17 @@ function Gauge({
   }
 
   return (
-    <div>
-      <h3 className="text-[19px] font-extrabold">{title}</h3>
+    <div className="card p-5">
+      <h3 className="text-[18px] font-[650]">{title}</h3>
       {allowance ? (
         <>
           <p className={`figure mt-1 text-[22px] ${warn ? 'text-alert' : ''}`}>
             {dollars.format(allowance.chargedUsd)} of{' '}
             {dollars.format(allowance.allowanceUsd)} used
           </p>
-          <div className="mt-2 h-2 bg-rule">
+          <div className="mt-2 h-2 overflow-hidden rounded-full bg-surface">
             <div
-              className={`h-full ${warn ? 'bg-alert' : 'bg-ink'}`}
+              className={`h-full rounded-full ${warn ? 'bg-alert' : 'bg-violet'}`}
               style={{ width: `${Math.min(used, 1) * 100}%` }}
             />
           </div>

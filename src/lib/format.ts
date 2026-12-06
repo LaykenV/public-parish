@@ -38,6 +38,24 @@ export function formatAmountShort(amountUsd: number): string {
   return formatAmount(amountUsd)
 }
 
+const COMPACT_UNITS = [
+  { size: 1_000_000_000, letter: 'B' },
+  { size: 1_000_000, letter: 'M' },
+  { size: 1_000, letter: 'K' },
+] as const
+
+// "$388.7M", "$1.2B", "$320K". For totals across receipts, where a rounded
+// figure is the honest one. A single receipt's amount uses formatAmountShort.
+export function formatAmountCompact(amountUsd: number): string {
+  const size = Math.abs(amountUsd)
+  const unit = COMPACT_UNITS.find((candidate) => size >= candidate.size)
+  if (!unit) return whole.format(amountUsd)
+  // Round down, so a total never reads higher than it is.
+  const scaled = Math.floor((size / unit.size) * 10) / 10
+  const sign = amountUsd < 0 ? '-' : ''
+  return `${sign}$${scaled.toFixed(1).replace(/\.0$/, '')}${unit.letter}`
+}
+
 const MONTHS = [
   'Jan',
   'Feb',

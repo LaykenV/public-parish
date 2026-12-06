@@ -3,7 +3,7 @@ import type {
   ReceiptCategory,
   ReceiptStatus,
 } from '../../convex/validators'
-import { formatDay } from './format'
+import { formatAmountCompact, formatDay } from './format'
 
 export const PLACE_LABELS: Record<JurisdictionSlug, string> = {
   louisiana: 'Statewide',
@@ -13,6 +13,14 @@ export const PLACE_LABELS: Record<JurisdictionSlug, string> = {
 }
 
 export const PLACES = Object.keys(PLACE_LABELS) as Array<JurisdictionSlug>
+
+// For pills, chips, and map pins, where "Parish" is noise.
+export const PLACE_SHORT: Record<JurisdictionSlug, string> = {
+  louisiana: 'Statewide',
+  'lafayette-parish': 'Lafayette',
+  'rapides-parish': 'Rapides',
+  'east-baton-rouge-parish': 'East Baton Rouge',
+}
 
 // Reads a ?place= value. Anything that is not a known place is dropped.
 export function parsePlace(value: unknown): JurisdictionSlug | undefined {
@@ -32,6 +40,39 @@ export const CATEGORY_LABELS: Record<ReceiptCategory, string> = {
   other: 'Other',
 }
 
+// The order the money bar draws categories in. Each keeps one color (the
+// --color-cat-* tokens in styles.css) under every filter.
+export const CATEGORY_ORDER: Array<ReceiptCategory> = [
+  'utilities',
+  'tax_breaks',
+  'taxes_fees',
+  'contracts_spending',
+  'audit_waste',
+  'industry_land',
+  'coastal_infra',
+  'other',
+]
+
+export const CATEGORY_COLORS: Record<ReceiptCategory, string> = {
+  utilities: 'var(--color-cat-utilities)',
+  tax_breaks: 'var(--color-cat-tax-breaks)',
+  taxes_fees: 'var(--color-cat-taxes-fees)',
+  contracts_spending: 'var(--color-cat-contracts-spending)',
+  audit_waste: 'var(--color-cat-audit-waste)',
+  industry_land: 'var(--color-cat-industry-land)',
+  coastal_infra: 'var(--color-cat-coastal-infra)',
+  other: 'var(--color-cat-other)',
+}
+
+const CATEGORIES = Object.keys(CATEGORY_LABELS) as Array<ReceiptCategory>
+
+// Reads a ?topic= value. Anything that is not a known category is dropped.
+export function parseCategory(value: unknown): ReceiptCategory | undefined {
+  return (CATEGORIES as Array<unknown>).includes(value)
+    ? (value as ReceiptCategory)
+    : undefined
+}
+
 export const STATUS_LABELS: Record<ReceiptStatus, string> = {
   proposed: 'Proposed',
   upcoming_vote: 'Vote coming',
@@ -39,6 +80,30 @@ export const STATUS_LABELS: Record<ReceiptStatus, string> = {
   denied: 'Denied',
   audit_finding: 'Audit finding',
   ongoing: 'Ongoing',
+}
+
+// Where a receipt sits on the path to a decision. Audit findings and
+// ongoing items are not on that path and return null.
+export const DECISION_STEPS = ['Proposed', 'Vote coming', 'Decided'] as const
+
+export function decisionStep(status: ReceiptStatus): 0 | 1 | 2 | null {
+  if (status === 'proposed') return 0
+  if (status === 'upcoming_vote') return 1
+  if (status === 'approved' || status === 'denied') return 2
+  return null
+}
+
+// "$57M tracked · 2 receipts", "6 receipts", or null when nothing is linked
+// yet. Dollars come from the overview query, which counts a repeated figure
+// once.
+export function describeTracked(
+  stats: { receipts: number; dollars: number } | undefined,
+): string | null {
+  if (!stats || stats.receipts === 0) return null
+  const count = `${stats.receipts} ${stats.receipts === 1 ? 'receipt' : 'receipts'}`
+  return stats.dollars > 0
+    ? `${formatAmountCompact(stats.dollars)} tracked · ${count}`
+    : count
 }
 
 export type HeatTag = { label: string; tone: 'alert' | 'muted' } | null

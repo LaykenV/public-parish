@@ -66,7 +66,10 @@ export function CardsTab({ slug }: { slug?: string }) {
         </div>
         {kind === 'receipt' ? (
           <>
-            <label className="mt-4 block font-bold" htmlFor={`${id}-search`}>
+            <label
+              className="mt-5 block text-[15px] font-[600]"
+              htmlFor={`${id}-search`}
+            >
               Search receipts
             </label>
             <input
@@ -121,12 +124,12 @@ function PickList({
   onPick: (key: string) => void
 }) {
   return (
-    <ul className="mt-3 max-h-[26rem] overflow-y-auto border-y border-rule">
+    <ul className="card mt-3 max-h-[26rem] overflow-y-auto p-1.5">
       {items.map((item) => (
-        <li className="border-b border-rule last:border-b-0" key={item.key}>
+        <li key={item.key}>
           <button
             aria-pressed={selected === item.key}
-            className="block min-h-11 w-full px-2 py-2 text-left text-[15px] font-semibold aria-pressed:bg-tape aria-pressed:font-extrabold"
+            className="block min-h-11 w-full rounded-[10px] px-3 py-2 text-left text-[15px] font-[500] hover:bg-surface aria-pressed:bg-violet-tint aria-pressed:font-[600] aria-pressed:text-violet-deep"
             onClick={() => onPick(item.key)}
             type="button"
           >
@@ -181,12 +184,12 @@ function CardPreview({
     <figure>
       <canvas
         aria-label={`${format} share card`}
-        className="h-auto w-full border border-rule"
+        className="h-auto w-full rounded-[12px] border border-line"
         ref={canvas}
         role="img"
       />
       {error ? (
-        <p className="mt-2 text-alert" role="alert">
+        <p className="mt-2 text-[15px] text-alert" role="alert">
           This card did not render.
         </p>
       ) : null}
