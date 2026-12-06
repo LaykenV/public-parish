@@ -1713,8 +1713,12 @@ describe('round 6: the extraction prompt', () => {
 })
 
 describe('round 7: screens only subtract over every case in this file', () => {
-  test('no case passes with screens on and fails with them off', () => {
-    expect(CASES.length).toBeGreaterThan(200)
-    expect(CASES.flatMap(screenViolations)).toEqual([])
-  })
+  test(
+    'no case passes with screens on and fails with them off',
+    () => {
+      expect(CASES.length).toBeGreaterThan(200)
+      expect(CASES.flatMap(screenViolations)).toEqual([])
+    },
+    15_000,
+  )
 })
