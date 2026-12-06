@@ -315,8 +315,8 @@ export function isWholeCents(amount: number): boolean {
   return 'value' in read || read.error === 'too large'
 }
 
-// True when the record states this exact amount (C2): a figure with no
-// qualifier that is not one of a pair.
+// True when the record states this exact amount (G3): a figure of equal
+// value that, in this mode, has no qualifier and is not one of a pair.
 export function amountMatchesText(
   amountUsd: number,
   text: string,
