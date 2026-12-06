@@ -1,6 +1,6 @@
 import { Link, useNavigate } from '@tanstack/react-router'
 import { usePaginatedQuery, useQuery } from 'convex/react'
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
 import type {
@@ -13,17 +13,21 @@ import { EntryPlaceholders, ReceiptEntry } from '../../components/receipt-entry'
 import { Section } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
 import {
-  CATEGORY_LABELS,
   PLACES,
+  PLACE_LABELS,
   PLACE_SHORT,
   describeTracked,
 } from '../../lib/labels'
 import { LouisianaRelief } from './louisiana-relief'
-import { MoneyCard } from './money-card'
 import { summarize } from './overview'
 import type { Overview } from './overview'
+import { TopicStrip } from './topic-strip'
+import { useCenterPressed } from './use-center-pressed'
 
 const PAGE_SIZE = 6
+
+// Below this width the map stacks over the page, as `lg:` does.
+const STACKED = '(max-width: 1023.98px)'
 
 const PLACE_PILLS: Array<{
   label: string
@@ -41,21 +45,38 @@ export function HomePage({
   topic: ReceiptCategory | undefined
 }) {
   const navigate = useNavigate({ from: '/' })
+  const receipts = useRef<HTMLDivElement>(null)
   const pillRow = useRef<HTMLDivElement>(null)
-  // On a phone the pills scroll sideways. A place picked on the map may be
-  // off screen, so bring its pill into view without moving the page.
-  useEffect(() => {
-    const row = pillRow.current
-    const pressed = row?.querySelector<HTMLElement>('[aria-pressed="true"]')
-    if (!row || !pressed) return
-    const left = pressed.offsetLeft - row.offsetLeft
-    const target = left - (row.clientWidth - pressed.offsetWidth) / 2
-    row.scrollTo({ left: Math.max(0, target) })
+  useCenterPressed(pillRow, place)
+  // Picking a place hides or shows the trackers above the pills. The pill
+  // row is held where the reader pressed it, so the page does not jump.
+  const held = useRef<number | undefined>(undefined)
+  // A map pin sits above the receipts. On a phone they are below the fold,
+  // so a pin brings them up.
+  const reveal = useRef(false)
+  useLayoutEffect(() => {
+    const top = held.current
+    held.current = undefined
+    if (top !== undefined && pillRow.current) {
+      window.scrollBy({
+        top: pillRow.current.getBoundingClientRect().top - top,
+        behavior: 'instant',
+      })
+    }
+    if (!reveal.current) return
+    reveal.current = false
+    if (!place || !window.matchMedia(STACKED).matches) return
+    receipts.current?.scrollIntoView({
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        ? 'instant'
+        : 'smooth',
+      block: 'start',
+    })
   }, [place])
   const overview = useQuery(api.receipts.public.overview)
   const summary = overview ? summarize(overview, place) : undefined
   // A topic with nothing in this place is dropped, so the feed is never
-  // filtered by a bar segment the reader cannot see.
+  // filtered by a chip the reader cannot see.
   const activeTopic =
     topic && summary && !summary.categories.some((c) => c.category === topic)
       ? undefined
@@ -76,41 +97,26 @@ export function HomePage({
 
   return (
     <>
-      <div className="grid grid-cols-[minmax(0,1fr)] items-center gap-x-8 gap-y-4 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
+      <div className="grid grid-cols-[minmax(0,1fr)] items-center gap-x-8 gap-y-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
         <div>
-          <h1 className="max-w-[13ch] text-[clamp(2.375rem,10vw,4.25rem)] leading-[1.04] font-[680] tracking-[-0.045em] lg:text-[clamp(3rem,5.2vw,4.25rem)]">
-            What Louisiana&rsquo;s government is doing with your money.
+          <h1 className="max-w-[14ch] text-[clamp(2.375rem,10vw,4.25rem)] leading-[1.04] font-[680] tracking-[-0.045em] lg:text-[clamp(3rem,5.2vw,4.25rem)]">
+            Understand what Louisiana&rsquo;s government is deciding.
           </h1>
           <p className="lede mt-5 max-w-[36ch]">
-            Plain English. Linked to the official PDF. Built by{' '}
+            Plain English. Every claim linked to the official PDF. Built by{' '}
             <ExternalLink href="https://www.varholdt.com">
               Layken Varholdt
             </ExternalLink>
             .
           </p>
-          <div
-            aria-label="Filter by place"
-            className="scroll-row -mx-4 mt-7 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0"
-            ref={pillRow}
-            role="group"
-          >
-            {PLACE_PILLS.map((pill) => (
-              <button
-                aria-pressed={pill.place === place}
-                className="pill px-3.5"
-                key={pill.label}
-                onClick={() => show({ place: pill.place, topic: activeTopic })}
-                type="button"
-              >
-                {pill.label}
-              </button>
-            ))}
-          </div>
         </div>
         <div className="mx-auto w-full max-w-[480px] lg:max-w-none">
           <LouisianaRelief
             counts={overview ? receiptsByPlace(overview) : undefined}
-            onSelect={(next) => show({ place: next, topic: activeTopic })}
+            onSelect={(next) => {
+              reveal.current = next !== undefined
+              show({ place: next, topic: activeTopic })
+            }}
             selected={place}
           />
           <p className="text-center text-[13px] text-ink-soft">
@@ -119,35 +125,82 @@ export function HomePage({
         </div>
       </div>
 
-      <MoneyCard
-        onTopic={(next) => show({ place, topic: next })}
-        place={place}
-        summary={summary}
-        topic={activeTopic}
-      />
+      {place ? null : (
+        <Section
+          className="mt-14 sm:mt-20"
+          lede="The stories we follow, one official record at a time."
+          title="Across Louisiana"
+        >
+          <TrackerCards overview={overview} />
+        </Section>
+      )}
 
-      <Section
-        className="mt-14 sm:mt-20"
-        lede="The stories we follow, one official record at a time."
-        title="Across Louisiana"
+      <div
+        className={`scroll-mt-4 ${place ? 'mt-8 sm:mt-12' : 'mt-14 sm:mt-20'}`}
+        id="receipts"
+        ref={receipts}
       >
-        <TrackerCards overview={overview} />
-      </Section>
-
-      <Feed
-        capped={overview?.capped ?? false}
-        onClearTopic={() => show({ place, topic: undefined })}
-        place={place}
-        routine={
-          summary
-            ? activeTopic
-              ? (summary.categories.find((c) => c.category === activeTopic)
-                  ?.routine ?? 0)
-              : summary.routine
-            : undefined
-        }
-        topic={activeTopic}
-      />
+        {place ? (
+          <p className="-mx-4 mb-6 flex flex-wrap items-center justify-between gap-x-3 bg-violet-tint px-4 py-0.5 text-[15px] sm:mx-0 sm:rounded-(--radius-control) sm:pr-2">
+            <span className="flex min-h-11 items-center font-[620] text-violet-deep">
+              Showing{' '}
+              {place === 'louisiana'
+                ? 'statewide receipts'
+                : PLACE_LABELS[place]}
+            </span>
+            <button
+              className="link-quiet text-violet-deep decoration-violet-line hover:text-violet-deep hover:decoration-current sm:px-2"
+              onClick={() => show({ place: undefined, topic: activeTopic })}
+              type="button"
+            >
+              Show all Louisiana
+            </button>
+          </p>
+        ) : null}
+        <Feed
+          capped={overview?.capped ?? false}
+          place={place}
+          routine={
+            summary
+              ? activeTopic
+                ? (summary.categories.find((c) => c.category === activeTopic)
+                    ?.routine ?? 0)
+                : summary.routine
+              : undefined
+          }
+          topic={activeTopic}
+        >
+          <div
+            aria-label="Filter by place"
+            className="scroll-row -mx-4 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0"
+            ref={pillRow}
+            role="group"
+          >
+            {PLACE_PILLS.map((pill) => (
+              <button
+                aria-pressed={pill.place === place}
+                className="pill px-3.5"
+                key={pill.label}
+                onClick={(event) => {
+                  if (pill.place === place) return
+                  held.current =
+                    event.currentTarget.parentElement?.getBoundingClientRect()
+                      .top
+                  show({ place: pill.place, topic: activeTopic })
+                }}
+                type="button"
+              >
+                {pill.label}
+              </button>
+            ))}
+          </div>
+          <TopicStrip
+            onTopic={(next) => show({ place, topic: next })}
+            summary={summary}
+            topic={activeTopic}
+          />
+        </Feed>
+      </div>
 
       <section className="panel-violet mt-14 px-5 py-10 sm:mt-20 sm:px-10 sm:py-14">
         <div className="mx-auto max-w-[520px] text-center">
@@ -247,7 +300,7 @@ function Feed({
   topic,
   routine,
   capped,
-  onClearTopic,
+  children,
 }: {
   place: JurisdictionSlug | undefined
   topic: ReceiptCategory | undefined
@@ -255,7 +308,8 @@ function Feed({
   // The overview hit its read limit, so `routine` may be short. The toggle
   // then always shows, without a count.
   capped: boolean
-  onClearTopic: () => void
+  // The place and topic filters, between the title and the list.
+  children: React.ReactNode
 }) {
   const [showRoutine, setShowRoutine] = useState(false)
   const { results, status, loadMore } = usePaginatedQuery(
@@ -284,24 +338,10 @@ function Feed({
           </label>
         ) : null
       }
-      className="mt-14 sm:mt-20"
+      className=""
       title="Receipts"
     >
-      {topic ? (
-        <p className="mb-4">
-          <button
-            aria-label={`Showing ${CATEGORY_LABELS[topic]}. Show all topics.`}
-            className="pill"
-            onClick={onClearTopic}
-            type="button"
-          >
-            {CATEGORY_LABELS[topic]}
-            <span aria-hidden="true" className="text-ink-soft">
-              ✕
-            </span>
-          </button>
-        </p>
-      ) : null}
+      <div className="mb-6">{children}</div>
       {status === 'LoadingFirstPage' ? (
         <EntryPlaceholders />
       ) : results.length === 0 ? (

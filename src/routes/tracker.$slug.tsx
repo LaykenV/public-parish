@@ -1,6 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 
 import { api } from '../../convex/_generated/api'
+import { BackLink } from '../components/back-link'
 import { SiteShell } from '../components/site-shell'
 import { TrackerPage } from '../features/tracker/tracker-page'
 import { convexClient } from '../integrations/convex/provider'
@@ -29,6 +30,7 @@ function Tracker() {
   const { tracker } = Route.useLoaderData()
   return (
     <SiteShell>
+      <BackLink />
       <TrackerPage initial={tracker} key={slug} slug={slug} />
     </SiteShell>
   )

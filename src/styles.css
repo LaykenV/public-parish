@@ -38,7 +38,7 @@
   --shadow-lift: 0 10px 28px rgb(31 27 46 / 8%);
 }
 
-/* One color per receipt category, in the order the money bar draws them.
+/* One color per receipt category, in the order the topic bar draws them.
    A category keeps its color under every filter. Checked with the dataviz
    palette validator for color-blind separation on white. */
 :root {
@@ -296,6 +296,79 @@
     border-color: var(--color-violet);
     background: var(--color-violet);
     color: #fff;
+  }
+
+  /* A smaller pill for the topic row. The ::after keeps a 44px touch area. */
+  .topic-chip {
+    position: relative;
+    display: inline-flex;
+    min-height: 36px;
+    flex: none;
+    align-items: center;
+    gap: 7px;
+    border: 1px solid var(--color-line);
+    border-radius: 999px;
+    padding: 0 12px;
+    background: var(--color-canvas);
+    color: var(--color-ink);
+    font-size: 14px;
+    font-weight: 550;
+    white-space: nowrap;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease;
+  }
+
+  .topic-chip::after {
+    position: absolute;
+    inset: -4px 0;
+    content: '';
+  }
+
+  @media (hover: hover) {
+    .topic-chip:hover {
+      border-color: var(--color-violet-line);
+      background: var(--color-violet-tint);
+    }
+  }
+
+  .topic-chip[aria-pressed='true'] {
+    border-color: var(--color-violet);
+    background: var(--color-violet);
+    color: #fff;
+  }
+
+  /* The way back, on top of a receipt or a tracker. */
+  .back-link {
+    display: inline-flex;
+    min-height: 44px;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 20px;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 999px;
+    padding: 0 16px 0 13px;
+    background: var(--color-canvas);
+    color: var(--color-ink);
+    font-size: 15px;
+    font-weight: 600;
+    text-decoration: none;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease;
+  }
+
+  @media (hover: hover) {
+    .back-link:hover {
+      border-color: var(--color-violet-line);
+      background: var(--color-violet-tint);
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .back-link:active {
+      scale: 0.98;
+    }
   }
 
   /* Small read-only tags: place, category, status. */
