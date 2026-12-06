@@ -49,17 +49,15 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
   return (
     <article>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="chip h-auto py-1 whitespace-normal">
-          {PLACE_SHORT[receipt.jurisdictionSlug]}
-          {receipt.sourceName ? ` · ${receipt.sourceName}` : ''}
-        </span>
+        <span className="chip">{PLACE_SHORT[receipt.jurisdictionSlug]}</span>
         <HeatTag score={receipt.citizenHeatScore} />
       </div>
       <div className="mt-4">
         <PageTitle>{receipt.headline}</PageTitle>
       </div>
       <p className="mt-3 text-[15px] text-ink-soft">
-        Checked and posted {formatTimestamp(receipt.publishedAt)}
+        {receipt.sourceName ? `${receipt.sourceName} · ` : ''}
+        Checked {formatTimestamp(receipt.publishedAt)}
       </p>
       <Money receipt={receipt} showStatus={step === null} />
       {step === null ? (
@@ -141,7 +139,9 @@ function DecisionStatus({
     <div className="mt-10">
       <ol aria-label="Decision status" className="flex items-start">
         {DECISION_STEPS.map((name, index) => {
-          const reached = index <= step
+          // Only the step the record supports is marked. An approval can
+          // come from a signature with no vote, so earlier steps are never
+          // shown as done.
           const current = index === step
           const label =
             index === 2 && step === 2 ? STATUS_LABELS[receipt.status] : name
@@ -154,15 +154,15 @@ function DecisionStatus({
               {index > 0 ? (
                 <span
                   aria-hidden="true"
-                  className={`absolute top-[7px] right-1/2 h-0.5 w-full ${reached ? 'bg-violet' : 'bg-line'}`}
+                  className="absolute top-[7px] right-1/2 h-0.5 w-full bg-line"
                 />
               ) : null}
               <span
                 aria-hidden="true"
-                className={`relative size-4 rounded-full border-2 ${reached ? 'border-violet bg-violet' : 'border-line-strong bg-canvas'}`}
+                className={`relative z-10 size-4 rounded-full border-2 ${current ? 'border-violet bg-violet ring-4 ring-violet-tint' : 'border-line-strong bg-canvas'}`}
               />
               <span
-                className={`mt-2 text-[14px] leading-tight ${current ? 'font-[650] text-ink' : reached ? 'text-ink' : 'text-ink-soft'}`}
+                className={`mt-2 text-[14px] leading-tight ${current ? 'font-[650] text-ink' : 'text-ink-soft'}`}
               >
                 {label}
               </span>

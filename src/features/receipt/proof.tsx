@@ -60,6 +60,12 @@ export function Proof({ citations }: { citations: Array<Citation> }) {
   )
 }
 
+// The stored quote is the scraped text, which marks bold type with
+// asterisks. The official document has no asterisks, so they are not shown.
+function plainQuote(quote: string) {
+  return quote.replace(/\*\*/g, '').replace(/\s+/g, ' ').trim()
+}
+
 function Quote({ citation }: { citation: Citation }) {
   const locator =
     citation.pageOrSection.trim().toLowerCase() === 'not stated'
@@ -69,7 +75,7 @@ function Quote({ citation }: { citation: Citation }) {
   return (
     <figure className="mt-5">
       <blockquote className="rounded-r-[12px] border-l-[3px] border-violet-line bg-surface px-4 py-3 text-[17px] leading-[1.6] [overflow-wrap:anywhere]">
-        “{citation.quote}”
+        “{plainQuote(citation.quote)}”
       </blockquote>
       <figcaption className="flex min-h-11 flex-wrap items-center gap-x-2 pl-4 text-[14px] text-ink-soft [overflow-wrap:anywhere]">
         {locator ? <span>{host ? `${locator} ·` : locator}</span> : null}

@@ -1,3 +1,5 @@
+import { useState } from 'react'
+
 import type {
   JurisdictionSlug,
   ReceiptCategory,
@@ -36,6 +38,26 @@ export function MoneyCard({
       />
     )
   }
+  return (
+    <Card onTopic={onTopic} place={place} summary={summary} topic={topic} />
+  )
+}
+
+// A phone shows this many categories until the reader asks for the rest.
+const SHOWN_FIRST = 4
+
+function Card({
+  summary,
+  place,
+  topic,
+  onTopic,
+}: {
+  summary: Summary
+  place: JurisdictionSlug | undefined
+  topic: ReceiptCategory | undefined
+  onTopic: (topic: ReceiptCategory | undefined) => void
+}) {
+  const [showAll, setShowAll] = useState(false)
   const byDollars = summary.dollars > 0
   const measure = (total: CategoryTotal) =>
     byDollars ? total.dollars : total.receipts
@@ -46,7 +68,7 @@ export function MoneyCard({
       aria-labelledby="money-title"
       className="card mt-10 p-5 sm:mt-14 sm:p-8"
     >
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+      <div className="flex flex-col gap-x-4 gap-y-1 sm:flex-row sm:items-baseline sm:justify-between">
         <h2 className="title-section" id="money-title">
           Where the money is
         </h2>
@@ -59,7 +81,9 @@ export function MoneyCard({
           className="col-span-2 sm:col-span-1"
           label="Dollars tracked"
           value={
-            byDollars ? `${formatAmountCompact(summary.dollars)}${more}` : '$0'
+            byDollars
+              ? `${formatAmountCompact(summary.dollars)}${more}`
+              : 'None yet'
           }
         />
         <Metric
@@ -94,13 +118,17 @@ export function MoneyCard({
             )}
           </div>
           <ul className="mt-4 grid gap-x-8 lg:grid-cols-2">
-            {summary.categories.map((total) => {
+            {summary.categories.map((total, index) => {
               const picked = topic === total.category
+              const extra = index >= SHOWN_FIRST && !showAll && !picked
               return (
-                <li key={total.category}>
+                <li
+                  className={extra ? 'max-lg:hidden' : ''}
+                  key={total.category}
+                >
                   <button
                     aria-pressed={picked}
-                    className="-mx-3 flex min-h-12 w-[calc(100%+1.5rem)] items-center gap-3 rounded-(--radius-control) px-3 py-2 text-left hover:bg-surface aria-pressed:bg-violet-tint"
+                    className="-mx-3 flex min-h-12 w-[calc(100%+1.5rem)] items-center gap-3 rounded-(--radius-control) px-3 py-2 text-left hover:bg-surface aria-pressed:bg-violet-tint aria-pressed:ring-1 aria-pressed:ring-violet aria-pressed:ring-inset"
                     onClick={() => onTopic(picked ? undefined : total.category)}
                     type="button"
                   >
@@ -125,9 +153,18 @@ export function MoneyCard({
               )
             })}
           </ul>
+          {summary.categories.length > SHOWN_FIRST && !showAll ? (
+            <button
+              className="link-quiet lg:hidden"
+              onClick={() => setShowAll(true)}
+              type="button"
+            >
+              Show all {summary.categories.length} categories
+            </button>
+          ) : null}
           <p className="mt-4 text-[13px] text-ink-soft">
             {byDollars
-              ? 'The bar shows dollars. A figure named in several receipts counts once.'
+              ? 'Adds each dollar figure these receipts name, once. Pick a category to see them.'
               : 'No dollar figures here yet, so the bar shows receipts.'}
           </p>
         </>

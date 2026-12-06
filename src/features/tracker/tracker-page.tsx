@@ -95,18 +95,24 @@ function Scoreboard({ tracker }: { tracker: Tracker }) {
           <Tile label="Dollars tracked">
             <span className="figure text-[28px] leading-tight text-violet-deep">
               {formatAmountCompact(stats.dollars)}
+              {overview?.capped ? '+' : ''}
             </span>
           </Tile>
         ) : null}
-        <Tile label="Receipts">
-          {loading ? (
-            <Pending />
-          ) : (
-            <span className="figure text-[28px] leading-tight">
-              {stats?.receipts ?? 0}
-            </span>
-          )}
-        </Tile>
+        {/* Past the overview's read limit a tracker's count may be short,
+            or missing. Then it shows with a plus, or not at all. */}
+        {overview?.capped && !stats ? null : (
+          <Tile label="Receipts">
+            {loading ? (
+              <Pending />
+            ) : (
+              <span className="figure text-[28px] leading-tight">
+                {stats?.receipts ?? 0}
+                {overview.capped ? '+' : ''}
+              </span>
+            )}
+          </Tile>
+        )}
         <Tile
           className={hasDollars ? 'col-span-2 sm:col-span-1' : ''}
           label="Status"

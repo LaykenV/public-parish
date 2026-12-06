@@ -218,7 +218,14 @@
   }
 
   .btn:disabled {
-    opacity: 0.5;
+    opacity: 0.6;
+  }
+
+  /* Grey, not faded purple, so the label stays readable. */
+  .btn-primary:disabled {
+    background: var(--color-line);
+    color: var(--color-ink-soft);
+    opacity: 1;
   }
 
   /* A text-only action, with a full-size hit area. */

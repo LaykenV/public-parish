@@ -113,6 +113,9 @@ export function HomePage({
             onSelect={(next) => show({ place: next, topic: activeTopic })}
             selected={place}
           />
+          <p className="text-center text-[13px] text-ink-soft">
+            Verified receipts by parish. Tap one to filter.
+          </p>
         </div>
       </div>
 
@@ -132,6 +135,7 @@ export function HomePage({
       </Section>
 
       <Feed
+        capped={overview?.capped ?? false}
         onClearTopic={() => show({ place, topic: undefined })}
         place={place}
         routine={
@@ -217,8 +221,11 @@ function TrackerCards({ overview }: { overview: Overview | undefined }) {
               {/* Nothing shows while the counts load, so a tracker with
                   receipts never flashes "Monitoring". */}
               {overview === undefined ? null : tracked ? (
-                <span className="chip chip-violet mt-auto">{tracked}</span>
-              ) : (
+                <span className="chip chip-violet mt-auto">
+                  {tracked}
+                  {overview.capped ? ' or more' : ''}
+                </span>
+              ) : overview.capped ? null : (
                 <span className="chip mt-auto">
                   <span
                     aria-hidden="true"
@@ -239,11 +246,15 @@ function Feed({
   place,
   topic,
   routine,
+  capped,
   onClearTopic,
 }: {
   place: JurisdictionSlug | undefined
   topic: ReceiptCategory | undefined
   routine: number | undefined
+  // The overview hit its read limit, so `routine` may be short. The toggle
+  // then always shows, without a count.
+  capped: boolean
   onClearTopic: () => void
 }) {
   const [showRoutine, setShowRoutine] = useState(false)
@@ -260,7 +271,7 @@ function Feed({
   return (
     <Section
       aside={
-        showRoutine || hasRoutine ? (
+        showRoutine || hasRoutine || capped ? (
           <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[15px] text-ink-soft">
             <input
               checked={showRoutine}
@@ -269,7 +280,7 @@ function Feed({
               type="checkbox"
             />
             Show routine filings
-            {hasRoutine ? ` (${routine})` : ''}
+            {hasRoutine && !capped ? ` (${routine})` : ''}
           </label>
         ) : null
       }
@@ -295,7 +306,7 @@ function Feed({
         <EntryPlaceholders />
       ) : results.length === 0 ? (
         <p className="panel px-5 py-8 text-center text-[17px] text-ink-soft">
-          {hasRoutine && !showRoutine
+          {(hasRoutine || capped) && !showRoutine
             ? 'Nothing major here yet. Routine filings are one tap away.'
             : 'No checked receipts here yet.'}
         </p>
