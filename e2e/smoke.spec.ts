@@ -94,7 +94,9 @@ test('Share card downloads a PNG when the share sheet is missing', async ({
 test('/explore lands on the home page', async ({ page }) => {
   await page.goto('/explore')
   await expect(page).toHaveURL(/\/$/)
-  await expect(page.locator('h1')).toContainText('What Louisiana')
+  await expect(page.locator('h1')).toHaveText(
+    'Understand what Louisiana’s government is deciding.',
+  )
 })
 
 test('/operations/sources lands on the studio sign-in gate', async ({
@@ -123,23 +125,119 @@ test('an unknown path shows Page not found', async ({ page }) => {
   await expect(page.locator('h1')).toHaveText('Page not found')
 })
 
-test('a map pin and a money category filter the home page', async ({
+test('the hero holds the headline and the map, and the filters sit in Receipts', async ({
   page,
 }) => {
+  await page.goto('/')
+  await expect(
+    page.getByRole('heading', { name: 'Across Louisiana' }),
+  ).toBeVisible()
+  await expect(page.getByText('Where the money is')).toHaveCount(0)
+  // One row of place pills, under the Receipts title.
+  await expect(
+    page.getByRole('group', { name: 'Filter by place' }),
+  ).toHaveCount(1)
+  const receipts = page.locator('#receipts')
+  await expect(
+    receipts.getByRole('heading', { name: 'Receipts' }),
+  ).toBeVisible()
+  await expect(
+    receipts
+      .getByRole('group', { name: 'Filter by place' })
+      .getByRole('button', { name: 'All Louisiana', pressed: true }),
+  ).toBeVisible()
+  await expect(
+    receipts
+      .getByRole('group', { name: 'Filter by topic' })
+      .getByRole('button'),
+  ).not.toHaveCount(0)
+})
+
+test('a map pin shows that parish right under the hero', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: /^Lafayette, \d+ receipts?$/ }).click()
   await expect(page).toHaveURL(/place=lafayette-parish/)
   await expect(
-    page
+    page.getByRole('heading', { name: 'Across Louisiana' }),
+  ).toHaveCount(0)
+  const receipts = page.locator('#receipts')
+  await expect(receipts.getByText('Showing Lafayette Parish')).toBeVisible()
+  await expect(
+    receipts
       .getByRole('group', { name: 'Filter by place' })
       .getByRole('button', { name: 'Lafayette', pressed: true }),
   ).toBeVisible()
 
-  const money = page.getByRole('region', { name: 'Where the money is' })
-  await expect(money).toContainText('Lafayette Parish')
-  await money.getByRole('listitem').first().getByRole('button').click()
+  const topics = receipts.getByRole('group', { name: 'Filter by topic' })
+  await topics.getByRole('button').first().click()
   await expect(page).toHaveURL(/topic=/)
+  await expect(topics.getByRole('button', { pressed: true })).toHaveCount(1)
+
+  await receipts.getByRole('button', { name: 'Show all Louisiana' }).click()
+  await expect(page).not.toHaveURL(/place=/)
   await expect(
-    page.getByRole('button', { name: /Show all topics\.$/ }),
+    page.getByRole('heading', { name: 'Across Louisiana' }),
   ).toBeVisible()
+})
+
+test('a place pill hides the trackers and stays where it was pressed', async ({
+  page,
+}) => {
+  await page.goto('/')
+  const pills = page.getByRole('group', { name: 'Filter by place' })
+  await pills.scrollIntoViewIfNeeded()
+  const before = (await pills.boundingBox())?.y
+  await pills.getByRole('button', { name: 'Rapides' }).click()
+  await expect(page).toHaveURL(/place=rapides-parish/)
+  await expect(
+    page.getByRole('heading', { name: 'Across Louisiana' }),
+  ).toHaveCount(0)
+  await expect(page.getByText('Showing Rapides Parish')).toBeVisible()
+  const after = (await pills.boundingBox())?.y
+  expect(Math.abs((after ?? 0) - (before ?? 0))).toBeLessThanOrEqual(2)
+})
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
+
+  test('a map pin brings that parish\u2019s receipts into view', async ({
+    page,
+  }) => {
+    await page.goto('/')
+    const strip = page.getByText('Showing Lafayette Parish')
+    await page.getByRole('button', { name: /^Lafayette, \d+ receipts?$/ }).tap()
+    await expect(strip).toBeInViewport()
+    await expect(
+      page.locator('#receipts').getByRole('heading', { name: 'Receipts' }),
+    ).toBeInViewport()
+  })
+})
+
+test('Back returns to the filtered home page a reader came from', async ({
+  page,
+}) => {
+  await page.goto('/?place=louisiana')
+  const link = page.locator('main a[href^="/receipt/"]').first()
+  await expect(link).toBeVisible({ timeout: 20_000 })
+  await link.click()
+  await expect(page).toHaveURL(/\/receipt\//)
+  await page.getByRole('link', { name: 'Back' }).click()
+  await expect(page).toHaveURL(/\/\?place=louisiana$/)
+})
+
+test('Back goes home from a deep link to a receipt or a tracker', async ({
+  page,
+}) => {
+  const path = await firstReceiptPath(page)
+  for (const deepLink of [path, '/tracker/louisiana-utility-bill-hikes']) {
+    // A new tab, as a link from a video bio opens.
+    const tab = await page.context().newPage()
+    await tab.goto(deepLink)
+    const back = tab.getByRole('link', { name: 'Back' })
+    await expect(back).toHaveAttribute('href', '/')
+    await back.click()
+    await expect(tab).toHaveURL(/\/$/)
+    await expect(tab.locator('h1')).toContainText('Understand what Louisiana')
+    await tab.close()
+  }
 })

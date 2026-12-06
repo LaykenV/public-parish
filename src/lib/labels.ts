@@ -40,7 +40,7 @@ export const CATEGORY_LABELS: Record<ReceiptCategory, string> = {
   other: 'Other',
 }
 
-// The order the money bar draws categories in. Each keeps one color (the
+// The order the topic bar draws categories in. Each keeps one color (the
 // --color-cat-* tokens in styles.css) under every filter.
 export const CATEGORY_ORDER: Array<ReceiptCategory> = [
   'utilities',
