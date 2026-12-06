@@ -1,5 +1,6 @@
 import { ConvexError, v } from 'convex/values'
 
+import type { MutationCtx } from '../_generated/server'
 import { env, internalMutation, mutation, query } from '../_generated/server'
 import { requireOwner } from '../auth/authorization'
 import schema from '../schema'
@@ -10,6 +11,7 @@ import {
   modelRole,
   spendingScope,
 } from '../validators'
+import type { SpendingScope } from '../validators'
 import { MICROS_PER_DOLLAR } from './spending'
 
 const DAY_MS = 86_400_000
@@ -104,41 +106,60 @@ export const configure = mutation({
   },
 })
 
-// The one-click renewal for /studio. It sets the ceiling to what is already
-// charged plus up to $100 of new headroom, and starts a fresh 90-day window.
-// Charges stay on the books, so the stored ceiling can pass $100.
-export const renew = mutation({
-  args: { scope: spendingScope, addUsd: v.number() },
-  returns: v.null(),
-  handler: async (ctx, args) => {
-    await requireOwner(ctx)
-    const now = Date.now()
-    const expiresAt = now + MAX_ALLOWANCE_WINDOW_DAYS * DAY_MS
-    checkWindow(args.addUsd, expiresAt, now)
-    const existing = await ctx.db
-      .query('aiSpendingAllowances')
-      .withIndex('by_scope', (q) => q.eq('scope', args.scope))
-      .unique()
-    const addMicros = Math.floor(args.addUsd * MICROS_PER_DOLLAR)
-    if (!existing) {
-      await ctx.db.insert('aiSpendingAllowances', {
-        scope: args.scope,
-        allowanceMicros: addMicros,
-        chargedMicros: 0,
-        enabled: true,
-        expiresAt,
-        updatedAt: now,
-      })
-      return null
-    }
-    await ctx.db.patch('aiSpendingAllowances', existing._id, {
-      allowanceMicros: existing.chargedMicros + addMicros,
+// Sets the ceiling to what is already charged plus up to $100 of new
+// headroom, and starts a fresh 90-day window. Charges stay on the books, so
+// the stored ceiling can pass $100.
+async function renewAllowance(
+  ctx: MutationCtx,
+  scope: SpendingScope,
+  addUsd: number,
+): Promise<null> {
+  const now = Date.now()
+  const expiresAt = now + MAX_ALLOWANCE_WINDOW_DAYS * DAY_MS
+  checkWindow(addUsd, expiresAt, now)
+  const existing = await ctx.db
+    .query('aiSpendingAllowances')
+    .withIndex('by_scope', (q) => q.eq('scope', scope))
+    .unique()
+  const addMicros = Math.floor(addUsd * MICROS_PER_DOLLAR)
+  if (!existing) {
+    await ctx.db.insert('aiSpendingAllowances', {
+      scope,
+      allowanceMicros: addMicros,
+      chargedMicros: 0,
       enabled: true,
       expiresAt,
       updatedAt: now,
     })
     return null
+  }
+  await ctx.db.patch('aiSpendingAllowances', existing._id, {
+    allowanceMicros: existing.chargedMicros + addMicros,
+    enabled: true,
+    expiresAt,
+    updatedAt: now,
+  })
+  return null
+}
+
+// The one-click renewal for /studio.
+export const renew = mutation({
+  args: { scope: spendingScope, addUsd: v.number() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    await requireOwner(ctx)
+    return await renewAllowance(ctx, args.scope, args.addUsd)
   },
+})
+
+// The same renewal for the deploy key holder, before the owner screen
+// exists. Internal, so only the CLI or the dashboard can run it:
+//   npx convex run ai/spendingLedger:renewFromCli '{"scope":"sources","addUsd":5}'
+export const renewFromCli = internalMutation({
+  args: { scope: spendingScope, addUsd: v.number() },
+  returns: v.null(),
+  handler: async (ctx, args) =>
+    await renewAllowance(ctx, args.scope, args.addUsd),
 })
 
 export const recentUsage = query({

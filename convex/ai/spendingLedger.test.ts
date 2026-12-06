@@ -231,3 +231,57 @@ describe('reserve and settle', () => {
     ).toBeNull()
   })
 })
+
+describe('allowance from the CLI (R9)', () => {
+  test('renews under the owner bounds without a signed-in owner', async () => {
+    const { t } = await setup()
+    await t.run(async (ctx) => {
+      await ctx.db.insert('aiSpendingAllowances', {
+        scope: 'sources',
+        allowanceMicros: 1_000_000,
+        chargedMicros: 900_000,
+        enabled: false,
+        expiresAt: 1,
+        updatedAt: 0,
+      })
+    })
+    const before = Date.now()
+    await t.mutation(internal.ai.spendingLedger.renewFromCli, {
+      scope: 'sources',
+      addUsd: 1.5,
+    })
+    const row = await t.run(
+      async (ctx) => (await ctx.db.query('aiSpendingAllowances').unique())!,
+    )
+    expect(row).toMatchObject({
+      allowanceMicros: 2_400_000,
+      chargedMicros: 900_000,
+      enabled: true,
+    })
+    expect(row.expiresAt).toBeGreaterThanOrEqual(before + 90 * DAY_MS)
+    expect(row.expiresAt).toBeLessThanOrEqual(Date.now() + 90 * DAY_MS)
+  })
+
+  test('creates a missing allowance, and refuses more than $100 of headroom', async () => {
+    const { t } = await setup()
+    await t.mutation(internal.ai.spendingLedger.renewFromCli, {
+      scope: 'ask',
+      addUsd: 2,
+    })
+    expect(
+      await t.run(
+        async (ctx) =>
+          (await ctx.db.query('aiSpendingAllowances').unique())!
+            .allowanceMicros,
+      ),
+    ).toBe(2_000_000)
+    for (const addUsd of [100.01, -1, Number.NaN]) {
+      await expect(
+        t.mutation(internal.ai.spendingLedger.renewFromCli, {
+          scope: 'ask',
+          addUsd,
+        }),
+      ).rejects.toThrow(/Choose an allowance/)
+    }
+  })
+})
