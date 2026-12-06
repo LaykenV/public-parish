@@ -334,6 +334,7 @@ export function receiptFields(
     heatSignals: decision.heat.signals,
     heatReason: draft.heatReason,
     heatModelScore: decision.heat.modelScore,
+    heatModelSignals: draft.heatSignals,
     // Code finds the page or section from markers in the record. The model
     // never supplies it.
     citations: deriveCitations(draft.citations, {
@@ -371,7 +372,11 @@ export function receiptFields(
 }
 
 // Rebuilds the draft a stored receipt came from, for a review retry. The
-// model's own heat score goes back in, so the band is recomputed fresh.
+// model's own heat score and signals go back in, so the retry checks the
+// same draft the first attempt checked and the band is recomputed fresh.
+// heatSignals is only what survived code's checks; a receipt whose one
+// signal was dropped would otherwise come back with none and be flagged
+// before review.
 export function draftFromReceipt(receipt: Doc<'receipts'>): ReceiptDraft {
   return {
     headline: receipt.headline,
@@ -388,7 +393,7 @@ export function draftFromReceipt(receipt: Doc<'receipts'>): ReceiptDraft {
       action: receipt.nextDeadline.action ?? null,
     },
     citizenHeatScore: receipt.heatModelScore,
-    heatSignals: receipt.heatSignals,
+    heatSignals: receipt.heatModelSignals ?? receipt.heatSignals,
     heatReason: receipt.heatReason,
     citations: receipt.citations.map(({ quote }) => ({ quote })),
     videoBrief: {

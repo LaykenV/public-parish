@@ -102,6 +102,10 @@ export default defineSchema({
     heatSignals: v.array(heatSignal),
     heatReason: v.string(),
     heatModelScore: v.number(),
+    // The signals the draft listed, before code dropped any. A review retry
+    // rebuilds the draft from these, so it reviews what the first attempt
+    // would have. Optional only for rows saved before round 4.
+    heatModelSignals: v.optional(v.array(heatSignal)),
     citations: v.array(storedCitation),
     // Display copy of the links. trackerReceipts is the index.
     trackerIds: v.array(v.id('trackers')),

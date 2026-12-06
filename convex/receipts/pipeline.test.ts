@@ -1120,3 +1120,67 @@ describe('round 3: end to end', () => {
     ])
   })
 })
+
+describe('round 4: a retry reviews what the first attempt would have (U6)', () => {
+  // The draft lists contract_over_100k but states no amount, so code drops
+  // the signal. The first review fails, so the receipt is saved pending
+  // with no signal left.
+  const draft = cleanDraft({
+    headline: 'Parish hires Gulf Paving to repave Main Street',
+    tldrBullets: ['The Parish Council hired Gulf Paving LLC.'],
+    moneyImpact: { amountUsd: null, summary: 'The record gives the price.' },
+    heatSignals: ['contract_over_100k'],
+    citizenHeatScore: 60,
+    heatReason: 'A paving contract.',
+    videoBrief: {
+      hook: 'Your parish hired a paving company.',
+      beats: [{ text: 'Gulf Paving LLC got the contract.', citationIndex: 0 }],
+      angle: null,
+    },
+  })
+
+  test("Sol's case: a pending receipt whose only signal was dropped is reviewed on retry", async () => {
+    stubModels({
+      google: extractionReply([draft]),
+      openai: () =>
+        Response.json(
+          { error: { message: 'Upstream timeout' } },
+          { status: 500 },
+        ),
+    })
+    const { t, run, rows } = await setup()
+    const summary = await run()
+    expect(summary.receipts[0].reviewState).toBe('pending')
+    const pending = (await rows()).receipts[0]
+    expect(pending.heatSignals).toEqual([])
+    expect(pending.heatModelSignals).toEqual(['contract_over_100k'])
+
+    vi.unstubAllGlobals()
+    const calls = stubModels({
+      google: () => {
+        throw new Error('Extraction must not run again.')
+      },
+      openai: reviewReply(supportedReview(draft)),
+    })
+    const retried = await t.action(internal.receipts.pipeline.retryReview, {
+      receiptId: summary.receipts[0].receiptId,
+    })
+    expect(retried).toMatchObject({
+      status: 'reviewed',
+      reviewState: 'verified',
+    })
+    expect(retried.reviewNotes).toContain(
+      'Dropped heat signal contract_over_100k',
+    )
+    // The reviewer saw the same statements the first attempt sent.
+    const sent = JSON.stringify(calls[0].body)
+    expect(sent).toContain('signal_contract_over_100k')
+    const [receipt] = (await rows()).receipts
+    expect(receipt).toMatchObject({
+      reviewState: 'verified',
+      heatSignals: [],
+      heatModelSignals: ['contract_over_100k'],
+      citizenHeatScore: 49,
+    })
+  })
+})
