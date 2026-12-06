@@ -1,8 +1,8 @@
 name: Deploy production
 
+# Production deploys are manual until the v2 cutover. A merge to main does
+# not deploy. Run this workflow by hand only when the cutover plan says so.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -41,12 +41,6 @@ jobs:
 
       - name: Deploy the backend and frontend
         run: npm run deploy
-
-      - name: Seed production source configuration
-        run: npx convex run operations/seed:seedLaunchCoverage '{}'
-
-      - name: Fill the Home consequence index
-        run: node scripts/backfill-home-ranking.mjs
 
       - name: Smoke-test production
         run: npm run smoke:production

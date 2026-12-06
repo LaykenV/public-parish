@@ -1,28 +1,17 @@
 import { createFileRoute } from '@tanstack/react-router'
 
-import { parseEmailManagementSearch } from '../features/following/contracts'
-import {
-  EmailManagementPage,
-  LiveEmailManagementPage,
-} from '../features/following/email-management-page'
-import { loadEmailManagementData } from '../features/following/following-page.data'
+import { ManageAlertsPage } from '../features/site/manage-alerts-page'
+import { SiteShell } from '../features/site/site-shell'
 
 export const Route = createFileRoute('/email/manage/$token')({
-  component: EmailManagementRoute,
-  head: () => ({
-    meta: [{ content: 'no-referrer', name: 'referrer' }],
-  }),
-  loaderDeps: ({ search }) => ({ fixture: search.fixture }),
-  loader: ({ deps }) => loadEmailManagementData(deps.fixture),
-  validateSearch: parseEmailManagementSearch,
+  component: ManageAlerts,
 })
 
-function EmailManagementRoute() {
-  const data = Route.useLoaderData()
+function ManageAlerts() {
   const { token } = Route.useParams()
-  return data.available ? (
-    <EmailManagementPage data={data} />
-  ) : (
-    <LiveEmailManagementPage token={token} />
+  return (
+    <SiteShell>
+      <ManageAlertsPage token={token} />
+    </SiteShell>
   )
 }

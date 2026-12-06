@@ -1,9 +1,20 @@
-import { v } from 'convex/values'
+import { ConvexError, v } from 'convex/values'
+
 import { env, internalMutation, mutation, query } from '../_generated/server'
 import { requireOwner } from '../auth/authorization'
-import { spendingScope } from './spending'
+import schema from '../schema'
+import {
+  aiCallOutcome,
+  aiPurpose,
+  aiRoute,
+  modelRole,
+  spendingScope,
+} from '../validators'
+import { MICROS_PER_DOLLAR } from './spending'
 
-const MICROS_PER_DOLLAR = 1_000_000
+const DAY_MS = 86_400_000
+export const MAX_ALLOWANCE_WINDOW_DAYS = 90
+export const MAX_ALLOWANCE_USD = 100
 
 const allowanceView = v.object({
   scope: spendingScope,
@@ -13,8 +24,24 @@ const allowanceView = v.object({
   expiresAt: v.number(),
 })
 
-// Return dates and amounts, not clock-derived status. The owner screen refreshes
-// its clock so an open page notices expiry even when no database record changes.
+function checkWindow(allowanceUsd: number, expiresAt: number, now: number) {
+  if (
+    !Number.isFinite(allowanceUsd) ||
+    allowanceUsd < 0 ||
+    allowanceUsd > MAX_ALLOWANCE_USD ||
+    !Number.isFinite(expiresAt) ||
+    expiresAt <= now ||
+    expiresAt > now + MAX_ALLOWANCE_WINDOW_DAYS * DAY_MS
+  ) {
+    throw new ConvexError({
+      code: 'INVALID_ALLOWANCE',
+      message: `Choose an allowance up to $${MAX_ALLOWANCE_USD} that expires within ${MAX_ALLOWANCE_WINDOW_DAYS} days.`,
+    })
+  }
+}
+
+// Dates and amounts, not clock-derived status. The owner screen keeps its
+// own clock so an open page notices expiry without a database change.
 export const overview = query({
   args: {},
   returns: v.object({
@@ -40,58 +67,180 @@ export const overview = query({
   },
 })
 
-// This is a prepaid estimated-cost ledger, not the provider's invoice. Missing
-// usage keeps the whole reservation charged. Allowances never renew themselves.
+// A prepaid ledger of estimated cost, not the provider invoice. Setting a
+// new ceiling never erases what was already charged.
 export const configure = mutation({
-  args: { scope: spendingScope, allowanceUsd: v.number(), expiresAt: v.number(), enabled: v.boolean() },
+  args: {
+    scope: spendingScope,
+    allowanceUsd: v.number(),
+    expiresAt: v.number(),
+    enabled: v.boolean(),
+  },
   returns: v.null(),
   handler: async (ctx, args) => {
     await requireOwner(ctx)
-    if (!Number.isFinite(args.allowanceUsd) || args.allowanceUsd < 0 || args.allowanceUsd > 100 ||
-        !Number.isFinite(args.expiresAt) || args.expiresAt <= Date.now() || args.expiresAt > Date.now() + 31 * 86_400_000) throw new Error('Choose an allowance up to $100 expiring within 31 days.')
-    const existing = await ctx.db.query('aiSpendingAllowances').withIndex('by_scope', q => q.eq('scope', args.scope)).unique()
-    const fields = { scope: args.scope, allowanceMicros: Math.floor(args.allowanceUsd * MICROS_PER_DOLLAR), expiresAt: args.expiresAt, enabled: args.enabled, updatedAt: Date.now() }
-    // Reconfiguration changes the total ceiling. It never erases prior charges.
-    if (existing) await ctx.db.patch(existing._id, fields)
-    else await ctx.db.insert('aiSpendingAllowances', { ...fields, chargedMicros: 0 })
+    const now = Date.now()
+    checkWindow(args.allowanceUsd, args.expiresAt, now)
+    const existing = await ctx.db
+      .query('aiSpendingAllowances')
+      .withIndex('by_scope', (q) => q.eq('scope', args.scope))
+      .unique()
+    const fields = {
+      allowanceMicros: Math.floor(args.allowanceUsd * MICROS_PER_DOLLAR),
+      expiresAt: args.expiresAt,
+      enabled: args.enabled,
+      updatedAt: now,
+    }
+    if (existing)
+      await ctx.db.patch('aiSpendingAllowances', existing._id, fields)
+    else {
+      await ctx.db.insert('aiSpendingAllowances', {
+        scope: args.scope,
+        chargedMicros: 0,
+        ...fields,
+      })
+    }
     return null
   },
 })
 
-export const status = query({
-  args: {},
-  returns: v.array(v.object({ scope: spendingScope, allowanceUsd: v.number(), chargedUsd: v.number(), enabled: v.boolean(), expiresAt: v.number() })),
-  handler: async ctx => {
+// The one-click renewal for /studio: add headroom on top of what is already
+// charged and start a fresh 90-day window. Charges stay on the books.
+export const renew = mutation({
+  args: { scope: spendingScope, addUsd: v.number() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
     await requireOwner(ctx)
-    const rows = await ctx.db.query('aiSpendingAllowances').take(2)
-    return rows.map(row => ({ scope: row.scope, allowanceUsd: row.allowanceMicros / MICROS_PER_DOLLAR, chargedUsd: row.chargedMicros / MICROS_PER_DOLLAR, enabled: row.enabled, expiresAt: row.expiresAt }))
+    const now = Date.now()
+    const expiresAt = now + MAX_ALLOWANCE_WINDOW_DAYS * DAY_MS
+    checkWindow(args.addUsd, expiresAt, now)
+    const existing = await ctx.db
+      .query('aiSpendingAllowances')
+      .withIndex('by_scope', (q) => q.eq('scope', args.scope))
+      .unique()
+    const addMicros = Math.floor(args.addUsd * MICROS_PER_DOLLAR)
+    if (!existing) {
+      await ctx.db.insert('aiSpendingAllowances', {
+        scope: args.scope,
+        allowanceMicros: addMicros,
+        chargedMicros: 0,
+        enabled: true,
+        expiresAt,
+        updatedAt: now,
+      })
+      return null
+    }
+    await ctx.db.patch('aiSpendingAllowances', existing._id, {
+      allowanceMicros: existing.chargedMicros + addMicros,
+      enabled: true,
+      expiresAt,
+      updatedAt: now,
+    })
+    return null
+  },
+})
+
+export const recentUsage = query({
+  args: { limit: v.number() },
+  returns: v.array(schema.doc('aiUsageLogs')),
+  handler: async (ctx, args) => {
+    await requireOwner(ctx)
+    const limit = Math.min(Math.max(Math.floor(args.limit), 1), 100)
+    return await ctx.db
+      .query('aiUsageLogs')
+      .withIndex('by_createdAt')
+      .order('desc')
+      .take(limit)
   },
 })
 
 export const reserve = internalMutation({
-  args: { scope: spendingScope, micros: v.number() },
-  returns: v.union(v.id('aiSpendingReservations'), v.null()),
+  args: {
+    scope: spendingScope,
+    role: modelRole,
+    purpose: aiPurpose,
+    route: aiRoute,
+    requestedModel: v.string(),
+    documentId: v.optional(v.id('sourceDocuments')),
+    micros: v.number(),
+  },
+  returns: v.union(v.id('aiUsageLogs'), v.null()),
   handler: async (ctx, args) => {
-    if (!Number.isSafeInteger(args.micros) || args.micros <= 0) throw new Error('Invalid estimated-cost reservation.')
-    const budget = await ctx.db.query('aiSpendingAllowances').withIndex('by_scope', q => q.eq('scope', args.scope)).unique()
-    if (!budget?.enabled || budget.expiresAt <= Date.now() || budget.chargedMicros + args.micros > budget.allowanceMicros) return null
-    await ctx.db.patch(budget._id, { chargedMicros: budget.chargedMicros + args.micros, updatedAt: Date.now() })
-    return await ctx.db.insert('aiSpendingReservations', { allowanceId: budget._id, reservedMicros: args.micros, createdAt: Date.now() })
+    if (!Number.isSafeInteger(args.micros) || args.micros <= 0) {
+      throw new Error('Invalid estimated-cost reservation.')
+    }
+    const now = Date.now()
+    const allowance = await ctx.db
+      .query('aiSpendingAllowances')
+      .withIndex('by_scope', (q) => q.eq('scope', args.scope))
+      .unique()
+    if (
+      !allowance?.enabled ||
+      allowance.expiresAt <= now ||
+      allowance.chargedMicros + args.micros > allowance.allowanceMicros
+    ) {
+      return null
+    }
+    await ctx.db.patch('aiSpendingAllowances', allowance._id, {
+      chargedMicros: allowance.chargedMicros + args.micros,
+      updatedAt: now,
+    })
+    const { micros, ...label } = args
+    return await ctx.db.insert('aiUsageLogs', {
+      ...label,
+      allowanceId: allowance._id,
+      reservedMicros: micros,
+      outcome: 'reserved',
+      createdAt: now,
+    })
   },
 })
 
 export const settle = internalMutation({
-  args: { reservationId: v.id('aiSpendingReservations'), actualMicros: v.union(v.number(), v.null()) },
+  args: {
+    logId: v.id('aiUsageLogs'),
+    // null keeps the whole reservation charged.
+    chargedMicros: v.union(v.number(), v.null()),
+    outcome: aiCallOutcome,
+    servedModel: v.optional(v.string()),
+    pricedModel: v.optional(v.string()),
+    estimatedUsd: v.optional(v.number()),
+    gatewayReportedUsd: v.optional(v.number()),
+    promptTokens: v.optional(v.number()),
+    cachedPromptTokens: v.optional(v.number()),
+    cacheWritePromptTokens: v.optional(v.number()),
+    completionTokens: v.optional(v.number()),
+    reasoningTokens: v.optional(v.number()),
+    latencyMs: v.number(),
+    requestId: v.optional(v.string()),
+    httpStatus: v.optional(v.number()),
+    errorDetail: v.optional(v.string()),
+  },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const reservation = await ctx.db.get(args.reservationId)
-    if (!reservation || reservation.settledAt !== undefined) return null
-    if (args.actualMicros !== null && (!Number.isSafeInteger(args.actualMicros) || args.actualMicros < 0)) throw new Error('Invalid estimated cost.')
-    const chargedMicros = args.actualMicros ?? reservation.reservedMicros
-    const budget = await ctx.db.get(reservation.allowanceId)
-    if (!budget) throw new Error('Spending allowance is missing.')
-    await ctx.db.patch(budget._id, { chargedMicros: budget.chargedMicros + chargedMicros - reservation.reservedMicros, updatedAt: Date.now() })
-    await ctx.db.patch(reservation._id, { chargedMicros, settledAt: Date.now() })
+    const log = await ctx.db.get('aiUsageLogs', args.logId)
+    if (!log || log.settledAt !== undefined) return null
+    if (
+      args.chargedMicros !== null &&
+      (!Number.isSafeInteger(args.chargedMicros) || args.chargedMicros < 0)
+    ) {
+      throw new Error('Invalid estimated cost.')
+    }
+    const chargedMicros = args.chargedMicros ?? log.reservedMicros
+    const allowance = await ctx.db.get('aiSpendingAllowances', log.allowanceId)
+    if (!allowance) throw new Error('Spending allowance is missing.')
+    const now = Date.now()
+    await ctx.db.patch('aiSpendingAllowances', allowance._id, {
+      chargedMicros:
+        allowance.chargedMicros + chargedMicros - log.reservedMicros,
+      updatedAt: now,
+    })
+    const { logId, ...fields } = args
+    await ctx.db.patch('aiUsageLogs', logId, {
+      ...fields,
+      chargedMicros,
+      settledAt: now,
+    })
     return null
   },
 })

@@ -1,11 +1,12 @@
 import { createRouter as createTanStackRouter } from '@tanstack/react-router'
-import { ResidentRouteError } from './features/resident-blueprint/resident-recovery'
+
+import { RouteError } from './features/site/site-shell'
 import { routeTree } from './routeTree.gen'
 
 export function getRouter() {
   const router = createTanStackRouter({
     routeTree,
-    defaultErrorComponent: ResidentRouteError,
+    defaultErrorComponent: RouteError,
     scrollRestoration: true,
     defaultPreload: 'intent',
     defaultPreloadStaleTime: 0,

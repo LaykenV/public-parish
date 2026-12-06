@@ -16,7 +16,7 @@ export const createUserGoogle = internalMutation({
     const profile = verifiedGoogleProfile(args)
     const existing = await ctx.db
       .query('users')
-      .withIndex('by_google_account_id', (query) =>
+      .withIndex('by_googleAccountId', (query) =>
         query.eq('googleAccountId', args.providerAccountId),
       )
       .unique()

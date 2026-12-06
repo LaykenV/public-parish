@@ -7,7 +7,7 @@ dist/
 .output/
 .vinxi/
 .tanstack/
-# Test-coverage output at the repo root only; convex/coverage is source.
+# Test-coverage output.
 /coverage/
 *.log
 .idea/
@@ -23,5 +23,3 @@ skills-lock.json
 # Convex local state and generated deployment artifacts
 .convex/
 
-/test-results/
-/playwright-report/

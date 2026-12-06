@@ -1,0 +1,51 @@
+const CONTACT = 'public-parish-reports@agentmail.to'
+
+const sections = [
+  {
+    title: 'Reading receipts',
+    body: 'You can read every page without an account. Public Parish does not run ad trackers or product analytics.',
+  },
+  {
+    title: 'Email alerts',
+    body: 'If you sign up for alerts, Public Parish stores a keyed hash of your email address and an encrypted copy of it, never the plain address. It also stores what you follow, how often you want email, and a record of each email it sends. AgentMail sends the email. An address that never confirms its code is deleted after 7 days. Unsubscribing stops all email and removes what you followed.',
+  },
+  {
+    title: 'Reporting an error',
+    body: 'When you report a problem with a receipt, your description and any reply address go straight to the owner by email. The database keeps only the problem type, the receipt, a hash of a random browser token used to limit abuse, and delivery status. That record is deleted after 30 days.',
+  },
+  {
+    title: 'Owner sign-in',
+    body: 'Only the owner signs in, with Google, to run the studio pages. Readers never need an account.',
+  },
+  {
+    title: 'AI processing',
+    body: 'Public records are summarized by AI models through the Convex AI Gateway. Your email address and reports are never sent to those models.',
+  },
+]
+
+export function PrivacyPage() {
+  return (
+    <article>
+      <h1 className="text-3xl font-semibold tracking-tight">Privacy</h1>
+      <p className="mt-2 text-sm text-muted-foreground">
+        Last updated December 6, 2026
+      </p>
+      <p className="mt-4">
+        Public Parish publishes what government does with public money. It does
+        not publish anything about you.
+      </p>
+      {sections.map((section) => (
+        <section className="mt-6" key={section.title}>
+          <h2 className="text-xl font-semibold">{section.title}</h2>
+          <p className="mt-2">{section.body}</p>
+        </section>
+      ))}
+      <p className="mt-8">
+        Questions or deletion requests:{' '}
+        <a className="underline" href={`mailto:${CONTACT}`}>
+          {CONTACT}
+        </a>
+      </p>
+    </article>
+  )
+}

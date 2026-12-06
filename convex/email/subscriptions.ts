@@ -1,0 +1,395 @@
+import { HOUR, MINUTE, RateLimiter } from '@convex-dev/rate-limiter'
+import type { OutboundId } from '@agentmail/convex'
+import type { Infer } from 'convex/values'
+import { ConvexError, v } from 'convex/values'
+
+import { components, internal } from '../_generated/api'
+import type { Id } from '../_generated/dataModel'
+import type { MutationCtx, QueryCtx } from '../_generated/server'
+import { action, env, internalMutation, query } from '../_generated/server'
+import {
+  followCadence,
+  followTargetType,
+  JURISDICTION_SLUGS,
+} from '../validators'
+import { agentmail, checkedRecipient, updatesInboxId } from './agentmail'
+import {
+  createOpaqueToken,
+  createVerificationCode,
+  encryptAddress,
+  hashAccessToken,
+  hashAddress,
+  hashVerificationCode,
+  normalizeEmail,
+} from './secrets'
+import { renderEmail } from './templates'
+
+export const VERIFICATION_TTL_MS = 10 * 60 * 1000
+export const VERIFICATION_MAX_ATTEMPTS = 3
+export const MANAGEMENT_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000
+export const MAX_FOLLOWS_PER_SUBSCRIBER = 50
+
+const limiter = new RateLimiter(components.rateLimiter, {
+  verificationPerAddress: { kind: 'fixed window', rate: 5, period: HOUR },
+  verificationGlobal: {
+    kind: 'token bucket',
+    rate: 60,
+    period: MINUTE,
+    capacity: 20,
+  },
+})
+
+export const followView = v.object({
+  followId: v.id('follows'),
+  targetType: followTargetType,
+  targetKey: v.string(),
+  cadence: followCadence,
+})
+
+const requestResult = v.object({
+  accepted: v.literal(true),
+  challengeId: v.string(),
+  expiresAt: v.number(),
+})
+
+const consumeResult = v.union(
+  v.object({ status: v.literal('wrong'), attemptsRemaining: v.number() }),
+  v.object({ status: v.literal('expired') }),
+  v.object({ status: v.literal('exhausted') }),
+  v.object({ status: v.literal('invalid') }),
+  v.object({ status: v.literal('verified'), follow: followView }),
+)
+
+const verifyResult = v.union(
+  v.object({ status: v.literal('wrong'), attemptsRemaining: v.number() }),
+  v.object({ status: v.literal('expired') }),
+  v.object({ status: v.literal('exhausted') }),
+  v.object({ status: v.literal('invalid') }),
+  v.object({
+    status: v.literal('verified'),
+    follow: followView,
+    managementToken: v.string(),
+  }),
+)
+
+type FollowTarget = {
+  targetType: 'jurisdiction' | 'tracker'
+  targetKey: string
+}
+
+export async function requireFollowTarget(
+  ctx: QueryCtx | MutationCtx,
+  target: FollowTarget,
+): Promise<void> {
+  if (target.targetType === 'jurisdiction') {
+    if (!(JURISDICTION_SLUGS as readonly string[]).includes(target.targetKey)) {
+      throw new ConvexError({
+        code: 'UNKNOWN_TARGET',
+        message: 'That place is not covered.',
+      })
+    }
+    return
+  }
+  const tracker = await ctx.db
+    .query('trackers')
+    .withIndex('by_slug', (q) => q.eq('slug', target.targetKey))
+    .unique()
+  if (!tracker) {
+    throw new ConvexError({
+      code: 'UNKNOWN_TARGET',
+      message: 'That tracker does not exist.',
+    })
+  }
+}
+
+// Step 1: a resident enters an email and what to follow. The address is
+// hashed and encrypted here; plain text only goes to AgentMail.
+export const requestEmailFollow = action({
+  args: {
+    email: v.string(),
+    targetType: followTargetType,
+    targetKey: v.string(),
+    cadence: followCadence,
+  },
+  returns: requestResult,
+  handler: async (ctx, args): Promise<Infer<typeof requestResult>> => {
+    const email = normalizeEmail(args.email)
+    const challengeId = createOpaqueToken(24)
+    const code = createVerificationCode()
+    const [addressHash, encryptedAddress, codeHash] = await Promise.all([
+      hashAddress(email),
+      encryptAddress(email),
+      hashVerificationCode(challengeId, code),
+    ])
+    return await ctx.runMutation(
+      internal.email.subscriptions.startVerification,
+      {
+        addressHash,
+        encryptedAddress,
+        recipient: email,
+        challengeId,
+        code,
+        codeHash,
+        targetType: args.targetType,
+        targetKey: args.targetKey,
+        cadence: args.cadence,
+      },
+    )
+  },
+})
+
+export const startVerification = internalMutation({
+  args: {
+    addressHash: v.string(),
+    encryptedAddress: v.string(),
+    recipient: v.string(),
+    challengeId: v.string(),
+    code: v.string(),
+    codeHash: v.string(),
+    targetType: followTargetType,
+    targetKey: v.string(),
+    cadence: followCadence,
+  },
+  returns: requestResult,
+  handler: async (ctx, args) => {
+    await requireFollowTarget(ctx, args)
+    const now = Date.now()
+    const expiresAt = now + VERIFICATION_TTL_MS
+    const accepted = {
+      accepted: true as const,
+      challengeId: args.challengeId,
+      expiresAt,
+    }
+    const [perAddress, global] = await Promise.all([
+      limiter.limit(ctx, 'verificationPerAddress', { key: args.addressHash }),
+      limiter.limit(ctx, 'verificationGlobal'),
+    ])
+    // Same answer either way, so the form does not reveal rate limits.
+    if (!perAddress.ok || !global.ok) return accepted
+
+    const verification = {
+      challengeId: args.challengeId,
+      codeHash: args.codeHash,
+      expiresAt,
+      attempts: 0,
+      targetType: args.targetType,
+      targetKey: args.targetKey,
+      cadence: args.cadence,
+    }
+    const existing = await ctx.db
+      .query('emailSubscribers')
+      .withIndex('by_addressHash', (q) => q.eq('addressHash', args.addressHash))
+      .unique()
+    let subscriberId: Id<'emailSubscribers'>
+    if (existing) {
+      subscriberId = existing._id
+      await ctx.db.patch('emailSubscribers', existing._id, {
+        encryptedAddress: args.encryptedAddress,
+        encryptionVersion: 1,
+        verification,
+        updatedAt: now,
+      })
+    } else {
+      subscriberId = await ctx.db.insert('emailSubscribers', {
+        addressHash: args.addressHash,
+        encryptedAddress: args.encryptedAddress,
+        encryptionVersion: 1,
+        state: 'pending',
+        verification,
+        createdAt: now,
+        updatedAt: now,
+      })
+    }
+
+    const outboundId = await agentmail.sendMessage(ctx, updatesInboxId(), {
+      to: checkedRecipient(args.recipient),
+      subject: 'Your Public Parish code',
+      text: `Your Public Parish code is ${args.code}. It expires in 10 minutes. If you did not ask for it, ignore this email.`,
+      html: renderEmail({
+        siteUrl: env.CONVEX_SITE_URL,
+        eyebrow: 'Email check',
+        title: 'Confirm your email',
+        preview:
+          'Your code for Public Parish alerts. It expires in 10 minutes.',
+        paragraphs: ['Enter this code to start getting Public Parish alerts.'],
+        code: args.code,
+        details: [
+          'This code expires in 10 minutes.',
+          'If you did not ask for it, ignore this email.',
+        ],
+      }),
+      labels: ['public-parish', 'verification'],
+    })
+    await ctx.db.insert('emailDeliveries', {
+      idempotencyKey: `verification:${args.challengeId}`,
+      subscriberId,
+      kind: 'verification',
+      receiptIds: [],
+      outboundId,
+      status: 'queued',
+      createdAt: now,
+      updatedAt: now,
+    })
+    return accepted
+  },
+})
+
+export const verificationStatus = query({
+  args: { challengeId: v.string() },
+  returns: v.union(
+    v.literal('pending'),
+    v.literal('sent'),
+    v.literal('failed'),
+    v.literal('unavailable'),
+  ),
+  handler: async (ctx, args) => {
+    const delivery = await ctx.db
+      .query('emailDeliveries')
+      .withIndex('by_idempotencyKey', (q) =>
+        q.eq('idempotencyKey', `verification:${args.challengeId}`),
+      )
+      .unique()
+    if (!delivery?.outboundId) return 'unavailable'
+    const outbound = await agentmail.status(
+      ctx,
+      delivery.outboundId as OutboundId,
+    )
+    if (!outbound) return 'unavailable'
+    if (outbound.status === 'pending') return 'pending'
+    if (outbound.status === 'failed' || outbound.status === 'bounced') {
+      return 'failed'
+    }
+    return 'sent'
+  },
+})
+
+// Step 2: the resident types the code. The management token is made here,
+// in an action, and only its hash is stored.
+export const verifyEmailFollow = action({
+  args: { challengeId: v.string(), code: v.string() },
+  returns: verifyResult,
+  handler: async (ctx, args): Promise<Infer<typeof verifyResult>> => {
+    const code = /^\d{6}$/.test(args.code.trim()) ? args.code.trim() : 'invalid'
+    const managementToken = createOpaqueToken()
+    const [codeHash, managementTokenHash] = await Promise.all([
+      hashVerificationCode(args.challengeId, code),
+      hashAccessToken(managementToken),
+    ])
+    const result = await ctx.runMutation(
+      internal.email.subscriptions.consumeVerification,
+      { challengeId: args.challengeId, codeHash, managementTokenHash },
+    )
+    if (result.status !== 'verified') return result
+    return { ...result, managementToken }
+  },
+})
+
+export const consumeVerification = internalMutation({
+  args: {
+    challengeId: v.string(),
+    codeHash: v.string(),
+    managementTokenHash: v.string(),
+  },
+  returns: consumeResult,
+  handler: async (ctx, args) => {
+    const subscriber = await ctx.db
+      .query('emailSubscribers')
+      .withIndex('by_verification_challengeId', (q) =>
+        q.eq('verification.challengeId', args.challengeId),
+      )
+      .unique()
+    const verification = subscriber?.verification
+    if (!subscriber || !verification) return { status: 'invalid' as const }
+    const now = Date.now()
+    if (verification.expiresAt <= now) {
+      await ctx.db.patch('emailSubscribers', subscriber._id, {
+        verification: undefined,
+        updatedAt: now,
+      })
+      return { status: 'expired' as const }
+    }
+    if (verification.attempts >= VERIFICATION_MAX_ATTEMPTS) {
+      return { status: 'exhausted' as const }
+    }
+    if (verification.codeHash !== args.codeHash) {
+      const attempts = verification.attempts + 1
+      await ctx.db.patch('emailSubscribers', subscriber._id, {
+        verification: { ...verification, attempts },
+        updatedAt: now,
+      })
+      return attempts >= VERIFICATION_MAX_ATTEMPTS
+        ? { status: 'exhausted' as const }
+        : {
+            status: 'wrong' as const,
+            attemptsRemaining: VERIFICATION_MAX_ATTEMPTS - attempts,
+          }
+    }
+
+    const follow = await upsertFollow(ctx, subscriber._id, verification)
+    await ctx.db.patch('emailSubscribers', subscriber._id, {
+      state: 'verified',
+      verifiedAt: subscriber.verifiedAt ?? now,
+      unsubscribedAt: undefined,
+      verification: undefined,
+      managementTokenHash: args.managementTokenHash,
+      managementTokenExpiresAt: now + MANAGEMENT_TOKEN_TTL_MS,
+      updatedAt: now,
+    })
+    return { status: 'verified' as const, follow }
+  },
+})
+
+async function upsertFollow(
+  ctx: MutationCtx,
+  subscriberId: Id<'emailSubscribers'>,
+  target: FollowTarget & { cadence: 'instant' | 'weekly' },
+) {
+  const now = Date.now()
+  const existing = await ctx.db
+    .query('follows')
+    .withIndex('by_subscriberId_and_targetType_and_targetKey', (q) =>
+      q
+        .eq('subscriberId', subscriberId)
+        .eq('targetType', target.targetType)
+        .eq('targetKey', target.targetKey),
+    )
+    .unique()
+  if (existing) {
+    await ctx.db.patch('follows', existing._id, {
+      cadence: target.cadence,
+      updatedAt: now,
+    })
+    return {
+      followId: existing._id,
+      targetType: existing.targetType,
+      targetKey: existing.targetKey,
+      cadence: target.cadence,
+    }
+  }
+  const current = await ctx.db
+    .query('follows')
+    .withIndex('by_subscriberId_and_targetType_and_targetKey', (q) =>
+      q.eq('subscriberId', subscriberId),
+    )
+    .take(MAX_FOLLOWS_PER_SUBSCRIBER)
+  if (current.length >= MAX_FOLLOWS_PER_SUBSCRIBER) {
+    throw new ConvexError({
+      code: 'TOO_MANY_FOLLOWS',
+      message: `You can follow up to ${MAX_FOLLOWS_PER_SUBSCRIBER} things.`,
+    })
+  }
+  const followId = await ctx.db.insert('follows', {
+    subscriberId,
+    targetType: target.targetType,
+    targetKey: target.targetKey,
+    cadence: target.cadence,
+    createdAt: now,
+    updatedAt: now,
+  })
+  return {
+    followId,
+    targetType: target.targetType,
+    targetKey: target.targetKey,
+    cadence: target.cadence,
+  }
+}

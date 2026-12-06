@@ -3,11 +3,7 @@ import { TanStackRouterDevtoolsPanel } from '@tanstack/react-router-devtools'
 import { TanStackDevtools } from '@tanstack/react-devtools'
 
 import ConvexProvider from '../integrations/convex/provider'
-import { ProductAnalyticsTracker } from '../features/analytics/product-analytics'
-import { BlueprintNotFound } from '../features/resident-blueprint/blueprint-page'
-import { ResidentRouteAccessibility } from '../features/resident-blueprint/resident-shell'
-
-import { ResidentLoadingProvider } from '../features/resident-blueprint/resident-loading'
+import { NotFound } from '../features/site/site-shell'
 
 import appCss from '../styles.css?url'
 
@@ -19,15 +15,16 @@ export const Route = createRootRoute({
       },
       {
         name: 'viewport',
-        content: 'width=device-width, initial-scale=1, interactive-widget=resizes-content',
+        content:
+          'width=device-width, initial-scale=1, interactive-widget=resizes-content',
       },
       {
-        title: "Public Parish | Understand Louisiana's government decisions",
+        title: 'Public Parish | What Louisiana government does with your money',
       },
       {
         name: 'description',
         content:
-          'Public Parish connects Louisiana decisions to the official record, public deadlines, and what happens next.',
+          'Plain-English receipts on Louisiana taxes, bills, and public spending. Every claim links to the official document.',
       },
       {
         name: 'theme-color',
@@ -87,10 +84,6 @@ export const Route = createRootRoute({
   shellComponent: RootDocument,
 })
 
-function NotFound() {
-  return <BlueprintNotFound />
-}
-
 function RootDocument({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
@@ -99,24 +92,18 @@ function RootDocument({ children }: { children: React.ReactNode }) {
       </head>
       <body>
         <ConvexProvider>
-          <ResidentLoadingProvider>
-            <ProductAnalyticsTracker />
-            <ResidentRouteAccessibility />
-            {children}
-            {import.meta.env.MODE !== 'browser-test' ? (
-              <TanStackDevtools
-                config={{
-                  position: 'bottom-right',
-                }}
-                plugins={[
-                  {
-                    name: 'Tanstack Router',
-                    render: <TanStackRouterDevtoolsPanel />,
-                  },
-                ]}
-              />
-            ) : null}
-          </ResidentLoadingProvider>
+          {children}
+          <TanStackDevtools
+            config={{
+              position: 'bottom-right',
+            }}
+            plugins={[
+              {
+                name: 'Tanstack Router',
+                render: <TanStackRouterDevtoolsPanel />,
+              },
+            ]}
+          />
         </ConvexProvider>
         <Scripts />
       </body>
