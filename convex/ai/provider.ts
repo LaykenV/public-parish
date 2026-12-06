@@ -10,7 +10,7 @@ import {
 } from './chatCompletions'
 import type { NormalizedCompletion } from './chatCompletions'
 import type { PricedModelId } from './models'
-import { configuredModels, providerOf } from './models'
+import { configuredModels, providerOf, servedModelAllowed } from './models'
 import type { CallLabel, Settlement } from './spending'
 import { reserveModelCall, settleModelCall } from './spending'
 import type {
@@ -26,9 +26,10 @@ import {
   TransientModelError,
 } from './types'
 
-const NO_INFERENCE_STATUSES = new Set([
-  400, 401, 403, 404, 408, 413, 422, 425, 429,
-])
+// Statuses where the provider refused before running the model. 408 is not
+// here: a timeout can arrive after inference started, so it keeps the
+// reservation charged.
+const NO_INFERENCE_STATUSES = new Set([400, 401, 403, 404, 413, 422, 425, 429])
 
 export type CompleteStructuredOptions = {
   ctx: ActionCtx
@@ -97,7 +98,19 @@ async function runRoute(
     throw error
   }
   const latencyMs = Date.now() - startedAt
-  const checked = checkCompletion(completion, options.responseValidator)
+  const contentCheck = checkCompletion(completion, options.responseValidator)
+  // Settle what the call cost first, then reject a call that a model this
+  // role may not run answered.
+  const checked: Checked = servedModelAllowed(
+    options.label.role,
+    route,
+    completion.modelId,
+  )
+    ? contentCheck
+    : {
+        kind: 'unexpected_model',
+        detail: `The provider reports that ${completion.modelId ?? 'an unnamed model'} served the call, which ${options.label.role} may not run.`,
+      }
   const settlement: Settlement = {
     outcome: checked.kind === 'success' ? 'success' : checked.kind,
     route,

@@ -48,6 +48,7 @@ export type ContentFailureKind =
   | 'missing_content'
   | 'malformed_json'
   | 'schema_invalid'
+  | 'unexpected_model'
 
 export type StructuredFailure = {
   kind: ContentFailureKind

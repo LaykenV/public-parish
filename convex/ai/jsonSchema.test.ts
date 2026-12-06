@@ -76,6 +76,9 @@ describe('strict JSON Schema from Convex validators', () => {
       expect(keys.has('maxLength')).toBe(false)
     }
     expect(keysIn(REVIEW_JSON_SCHEMA).has('minItems')).toBe(false)
-    expect(JSON.stringify(EXTRACTION_JSON_SCHEMA)).toContain('"minItems":3')
+    // Gemini gets array floors. Beats run 1 to 3.
+    expect(JSON.stringify(EXTRACTION_JSON_SCHEMA)).toContain(
+      '"minItems":1,"maxItems":3},"angle"',
+    )
   })
 })

@@ -104,8 +104,9 @@ export const configure = mutation({
   },
 })
 
-// The one-click renewal for /studio: add headroom on top of what is already
-// charged and start a fresh 90-day window. Charges stay on the books.
+// The one-click renewal for /studio. It sets the ceiling to what is already
+// charged plus up to $100 of new headroom, and starts a fresh 90-day window.
+// Charges stay on the books, so the stored ceiling can pass $100.
 export const renew = mutation({
   args: { scope: spendingScope, addUsd: v.number() },
   returns: v.null(),

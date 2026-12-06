@@ -5,6 +5,7 @@ import {
   costUsd,
   MODEL_COST_USD_PER_1M_TOKENS,
   pricedModelFor,
+  servedModelAllowed,
   providerOf,
   ratesFor,
   SUPPORTED_MODEL_IDS,
@@ -147,5 +148,50 @@ describe('rates', () => {
     expect(pricedModelFor('ai_gateway', 'google/gemini-4-neon', null)).toBe(
       'google/gemini-4-neon',
     )
+    // A different model that only shares a prefix is not the same model.
+    expect(
+      pricedModelFor(
+        'direct_openai',
+        'openai/gpt-6.1-terra',
+        'gpt-6.1-terra-mini',
+      ),
+    ).toBeNull()
+  })
+
+  test('accepts only a served model the role may run', () => {
+    expect(
+      servedModelAllowed('MODEL_REVIEW', 'ai_gateway', 'openai/gpt-6.1-terra'),
+    ).toBe(true)
+    expect(
+      servedModelAllowed('MODEL_REVIEW', 'ai_gateway', 'google/gemini-4-neon'),
+    ).toBe(false)
+    expect(
+      servedModelAllowed('MODEL_PRIMARY', 'ai_gateway', 'google/gemini-4-neon'),
+    ).toBe(true)
+    expect(
+      servedModelAllowed(
+        'MODEL_PRIMARY',
+        'ai_gateway',
+        '~google/gemini-neon-latest',
+      ),
+    ).toBe(false)
+    expect(servedModelAllowed('MODEL_REVIEW', 'ai_gateway', null)).toBe(false)
+    // Direct OpenAI: the bare ID or a dated snapshot of it.
+    expect(
+      servedModelAllowed('MODEL_REVIEW', 'direct_openai', 'gpt-6.1-terra'),
+    ).toBe(true)
+    expect(
+      servedModelAllowed(
+        'MODEL_REVIEW',
+        'direct_openai',
+        'gpt-6.1-terra-2026-11-01',
+      ),
+    ).toBe(true)
+    expect(
+      servedModelAllowed('MODEL_REVIEW', 'direct_openai', 'gpt-6.1-terra-mini'),
+    ).toBe(false)
+    expect(
+      servedModelAllowed('MODEL_PRIMARY', 'direct_openai', 'gpt-6.1-terra'),
+    ).toBe(false)
   })
 })

@@ -102,39 +102,62 @@ export type Charge = {
   note: string | null
 }
 
+function toMicros(usd: number): number {
+  // Round up to a whole micro-dollar, after dropping float noise such as
+  // 10500.000000000002.
+  return Math.ceil(Number((usd * MICROS_PER_DOLLAR).toFixed(4)))
+}
+
+function validReportedCost(usage: ModelUsage | null): number | null {
+  const reported = usage?.reportedCostUsd
+  return typeof reported === 'number' &&
+    Number.isFinite(reported) &&
+    reported >= 0
+    ? reported
+    : null
+}
+
 // null chargedMicros means "keep the full reservation".
 export function chargeFor(settlement: Settlement): Charge {
   const { usage } = settlement
+  const reported = validReportedCost(usage)
+  const priced =
+    usage === null
+      ? null
+      : pricedModelFor(
+          settlement.route,
+          settlement.requestedModel,
+          settlement.servedModel,
+        )
   if (
     usage !== null &&
     usage.promptTokens !== null &&
-    usage.completionTokens !== null
+    usage.completionTokens !== null &&
+    priced !== null
   ) {
-    const priced = pricedModelFor(
-      settlement.route,
-      settlement.requestedModel,
-      settlement.servedModel,
-    )
-    if (priced === null) {
-      return {
-        chargedMicros: null,
-        pricedModel: null,
-        estimatedUsd: null,
-        note: `Served model ${settlement.servedModel} has no rate row, so the full reservation stays charged.`,
-      }
-    }
     const estimatedUsd = costUsd(priced, usage)
     // Charge whichever is higher, our estimate or what the gateway reports.
-    const charged = Math.max(estimatedUsd, usage.reportedCostUsd ?? 0)
     return {
-      // Round up to a whole micro-dollar, after dropping float noise such as
-      // 10500.000000000002.
-      chargedMicros: Math.ceil(
-        Number((charged * MICROS_PER_DOLLAR).toFixed(4)),
-      ),
+      chargedMicros: toMicros(Math.max(estimatedUsd, reported ?? 0)),
       pricedModel: priced,
       estimatedUsd,
       note: null,
+    }
+  }
+  if (reported !== null) {
+    return {
+      chargedMicros: toMicros(reported),
+      pricedModel: priced,
+      estimatedUsd: null,
+      note: 'Token counts or a rate row were missing, so the gateway-reported cost was charged.',
+    }
+  }
+  if (usage !== null && priced === null && settlement.servedModel !== null) {
+    return {
+      chargedMicros: null,
+      pricedModel: null,
+      estimatedUsd: null,
+      note: `Served model ${settlement.servedModel} has no rate row, so the full reservation stays charged.`,
     }
   }
   if (settlement.noInference) {

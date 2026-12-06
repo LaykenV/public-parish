@@ -86,4 +86,30 @@ describe('charges', () => {
   test('keep the full reservation when no usage came back', () => {
     expect(chargeFor(settlement({ usage: null })).chargedMicros).toBeNull()
   })
+
+  test('charge the reported cost when the served model has no rate row', () => {
+    const unknown = settlement({ servedModel: 'google/gemini-9-ultra' })
+    unknown.usage = { ...unknown.usage!, reportedCostUsd: 0.0123 }
+    expect(chargeFor(unknown)).toMatchObject({
+      chargedMicros: 12_300,
+      pricedModel: null,
+      estimatedUsd: null,
+    })
+  })
+
+  test('charge the reported cost when token counts are missing', () => {
+    const partial = settlement({})
+    partial.usage = {
+      ...partial.usage!,
+      promptTokens: null,
+      reportedCostUsd: 0.004,
+    }
+    expect(chargeFor(partial).chargedMicros).toBe(4_000)
+  })
+
+  test('ignore a reported cost that is not a valid number', () => {
+    const bad = settlement({ servedModel: 'google/gemini-9-ultra' })
+    bad.usage = { ...bad.usage!, reportedCostUsd: -1 }
+    expect(chargeFor(bad).chargedMicros).toBeNull()
+  })
 })

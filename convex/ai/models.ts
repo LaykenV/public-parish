@@ -148,6 +148,34 @@ export function costUsd(modelId: PricedModelId, usage: ModelUsage): number {
   return Math.round(cost * 1e8) / 1e8
 }
 
+// Direct OpenAI echoes the bare model ID, sometimes as a dated snapshot
+// such as "gpt-6.1-terra-2026-11-01".
+const SNAPSHOT_SUFFIX = /^-\d{4}-\d{2}-\d{2}$/
+
+function directOpenAiMatches(gatewayId: PricedModelId, served: string) {
+  if (providerOf(gatewayId) !== 'openai') return false
+  const bare = gatewayId.slice('openai/'.length)
+  return (
+    served === bare ||
+    (served.startsWith(bare) && SNAPSHOT_SUFFIX.test(served.slice(bare.length)))
+  )
+}
+
+// The model the provider says served the call must be one this role may
+// run. A call that another model answered is not accepted.
+export function servedModelAllowed(
+  role: ModelRole,
+  route: 'ai_gateway' | 'direct_openai',
+  served: string | null,
+): boolean {
+  if (served === null) return false
+  const allowed = SUPPORTED_MODEL_IDS[role]
+  if (route === 'ai_gateway') {
+    return (allowed as readonly string[]).includes(served)
+  }
+  return allowed.some((modelId) => directOpenAiMatches(modelId, served))
+}
+
 // Price a call by the model that served it. The gateway echoes the gateway
 // ID. Direct OpenAI echoes the bare (sometimes dated) OpenAI ID.
 export function pricedModelFor(
@@ -161,6 +189,5 @@ export function pricedModelFor(
   }
   const gatewayForm = `openai/${served}`
   if (isPricedModelId(gatewayForm)) return gatewayForm
-  const bareRequested = requested.slice('openai/'.length)
-  return served.startsWith(`${bareRequested}-`) ? requested : null
+  return directOpenAiMatches(requested, served) ? requested : null
 }
