@@ -255,11 +255,18 @@ export const verificationStatus = query({
       delivery.outboundId as OutboundId,
     )
     if (!outbound) return 'unavailable'
-    if (outbound.status === 'pending') return 'pending'
-    if (outbound.status === 'failed' || outbound.status === 'bounced') {
-      return 'failed'
+    switch (outbound.status) {
+      case 'pending':
+        return 'pending'
+      case 'sent':
+      case 'delivered':
+        return 'sent'
+      case 'failed':
+      case 'bounced':
+      case 'rejected':
+      case 'complained':
+        return 'failed'
     }
-    return 'sent'
   },
 })
 
@@ -335,6 +342,14 @@ export const consumeVerification = internalMutation({
       managementTokenExpiresAt: now + MANAGEMENT_TOKEN_TTL_MS,
       updatedAt: now,
     })
+    await ctx.scheduler.runAfter(
+      MANAGEMENT_TOKEN_TTL_MS,
+      internal.email.management.expireManagementToken,
+      {
+        subscriberId: subscriber._id,
+        managementTokenHash: args.managementTokenHash,
+      },
+    )
     return { status: 'verified' as const, follow }
   },
 })

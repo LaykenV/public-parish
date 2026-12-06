@@ -12,9 +12,7 @@ const PLACE_NAMES: Record<string, string> = {
 }
 
 export function ManageAlertsPage({ token }: { token: string }) {
-  // The query takes the time as an argument so it does not read the clock.
-  const [now] = useState(() => Date.now())
-  const view = useQuery(api.email.management.view, { token, now })
+  const view = useQuery(api.email.management.view, { token })
   const setCadence = useMutation(api.email.management.setCadence)
   const removeFollow = useMutation(api.email.management.removeFollow)
   const unsubscribe = useMutation(api.email.management.unsubscribe)

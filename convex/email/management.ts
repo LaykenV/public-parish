@@ -2,7 +2,7 @@ import { ConvexError, v } from 'convex/values'
 
 import type { Doc } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
-import { mutation, query } from '../_generated/server'
+import { internalMutation, mutation, query } from '../_generated/server'
 import { followCadence } from '../validators'
 import { hashAccessToken } from './secrets'
 import { followView } from './subscriptions'
@@ -10,10 +10,12 @@ import { followView } from './subscriptions'
 // Everything on /email/manage/$token. The link carries a random token; only
 // its HMAC is stored, so a database read cannot rebuild a working link.
 
+// A management token works until managementTokenExpiresAt. The query cannot
+// read the clock, so a scheduled mutation clears the token hash at expiry
+// (see expireManagementToken), and mutations also check server time.
 async function subscriberForToken(
   ctx: QueryCtx | MutationCtx,
   token: string,
-  now: number,
 ): Promise<Doc<'emailSubscribers'> | null> {
   if (token.length < 20 || token.length > 100) return null
   const tokenHash = await hashAccessToken(token)
@@ -23,19 +25,19 @@ async function subscriberForToken(
       q.eq('managementTokenHash', tokenHash),
     )
     .unique()
-  if (
-    !subscriber ||
-    subscriber.managementTokenExpiresAt === undefined ||
-    subscriber.managementTokenExpiresAt <= now
-  ) {
+  if (!subscriber || subscriber.managementTokenExpiresAt === undefined) {
     return null
   }
   return subscriber
 }
 
 async function requireSubscriber(ctx: MutationCtx, token: string) {
-  const subscriber = await subscriberForToken(ctx, token, Date.now())
-  if (!subscriber) {
+  const subscriber = await subscriberForToken(ctx, token)
+  if (
+    !subscriber ||
+    subscriber.managementTokenExpiresAt === undefined ||
+    subscriber.managementTokenExpiresAt <= Date.now()
+  ) {
     throw new ConvexError({
       code: 'LINK_EXPIRED',
       message: 'This link has expired. Use the link in your newest email.',
@@ -44,9 +46,33 @@ async function requireSubscriber(ctx: MutationCtx, token: string) {
   return subscriber
 }
 
-// `now` comes from the page so the query does not read the clock.
+// Runs when a management token expires. It clears the hash only if the
+// subscriber still holds that same token, so a newer link keeps working.
+export const expireManagementToken = internalMutation({
+  args: {
+    subscriberId: v.id('emailSubscribers'),
+    managementTokenHash: v.string(),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const subscriber = await ctx.db.get('emailSubscribers', args.subscriberId)
+    if (
+      !subscriber ||
+      subscriber.managementTokenHash !== args.managementTokenHash
+    ) {
+      return null
+    }
+    await ctx.db.patch('emailSubscribers', subscriber._id, {
+      managementTokenHash: undefined,
+      managementTokenExpiresAt: undefined,
+      updatedAt: Date.now(),
+    })
+    return null
+  },
+})
+
 export const view = query({
-  args: { token: v.string(), now: v.number() },
+  args: { token: v.string() },
   returns: v.union(
     v.null(),
     v.object({
@@ -59,7 +85,7 @@ export const view = query({
     }),
   ),
   handler: async (ctx, args) => {
-    const subscriber = await subscriberForToken(ctx, args.token, args.now)
+    const subscriber = await subscriberForToken(ctx, args.token)
     if (!subscriber) return null
     const follows = await ctx.db
       .query('follows')

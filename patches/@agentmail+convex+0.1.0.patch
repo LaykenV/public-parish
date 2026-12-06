@@ -60,7 +60,7 @@ index 2db242a..d174809 100644
  //# sourceMappingURL=lib.d.ts.map
 \ No newline at end of file
 diff --git a/node_modules/@agentmail/convex/dist/component/lib.js b/node_modules/@agentmail/convex/dist/component/lib.js
-index c245802..ebd0833 100644
+index c245802..7986f23 100644
 --- a/node_modules/@agentmail/convex/dist/component/lib.js
 +++ b/node_modules/@agentmail/convex/dist/component/lib.js
 @@ -5,7 +5,7 @@ import { Workpool } from "@convex-dev/workpool";
@@ -88,7 +88,7 @@ index c245802..ebd0833 100644
              // Defensive: AgentMail's send endpoints always return JSON; guard the
              // pathological case so we surface a clear error rather than NPE on
              // null.message_id.
-@@ -458,22 +459,45 @@ async function applyEventToOutbound(ctx, messageId, event) {
+@@ -458,22 +459,57 @@ async function applyEventToOutbound(ctx, messageId, event) {
  // never delivers a follow-up delivery/bounce webhook.
  const SWEEPABLE_STATUSES = ["sent", ...TERMINAL_STATUSES];
  export const cleanupFinalizedOutbound = mutation({
@@ -135,6 +135,18 @@ index c245802..ebd0833 100644
                  }
              }
          }
++        // Delivery events that arrive after their message row is gone have no
++        // row to be swept with. Drop any event past the same retention.
++        const oldEvents = await ctx.db.query("events").order("asc").take(EVENT_LIMIT);
++        for (const event of oldEvents) {
++            if (event.receivedAt >= cutoff)
++                break;
++            await ctx.db.delete(event._id);
++        }
++        if (oldEvents.length === EVENT_LIMIT &&
++            oldEvents[EVENT_LIMIT - 1].receivedAt < cutoff) {
++            continued = true;
++        }
 +        return { deleted, continued };
      },
  });
@@ -153,7 +165,7 @@ index 47ab5db..b8f0248 100644
      let body;
      if (opts.body !== undefined) {
 diff --git a/node_modules/@agentmail/convex/dist/test.js b/node_modules/@agentmail/convex/dist/test.js
-index 4e6d6e6..5de9cfe 100644
+index 4e6d6e6..28b927b 100644
 --- a/node_modules/@agentmail/convex/dist/test.js
 +++ b/node_modules/@agentmail/convex/dist/test.js
 @@ -1,8 +1,11 @@
@@ -204,7 +216,7 @@ index b1cc7f1..8117bd7 100644
  component.use(workpool, { name: "callbackPool" });
  
 diff --git a/node_modules/@agentmail/convex/src/component/lib.ts b/node_modules/@agentmail/convex/src/component/lib.ts
-index 121dd58..821f595 100644
+index 121dd58..f21de2a 100644
 --- a/node_modules/@agentmail/convex/src/component/lib.ts
 +++ b/node_modules/@agentmail/convex/src/component/lib.ts
 @@ -24,7 +24,7 @@ import {
@@ -224,7 +236,7 @@ index 121dd58..821f595 100644
        })) as { message_id: string; thread_id: string } | null;
  
        // Defensive: AgentMail's send endpoints always return JSON; guard the
-@@ -562,21 +563,47 @@ async function applyEventToOutbound(
+@@ -562,21 +563,60 @@ async function applyEventToOutbound(
  const SWEEPABLE_STATUSES = ["sent", ...TERMINAL_STATUSES] as const;
  
  export const cleanupFinalizedOutbound = mutation({
@@ -274,6 +286,19 @@ index 121dd58..821f595 100644
          }
        }
      }
++    // Delivery events that arrive after their message row is gone have no
++    // row to be swept with. Drop any event past the same retention.
++    const oldEvents = await ctx.db.query("events").order("asc").take(EVENT_LIMIT);
++    for (const event of oldEvents) {
++      if (event.receivedAt >= cutoff) break;
++      await ctx.db.delete(event._id);
++    }
++    if (
++      oldEvents.length === EVENT_LIMIT &&
++      oldEvents[EVENT_LIMIT - 1].receivedAt < cutoff
++    ) {
++      continued = true;
++    }
 +    return { deleted, continued };
    },
  });
