@@ -4,19 +4,15 @@ import { useEffect, useId, useRef, useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
 import type { JurisdictionSlug } from '../../../convex/validators'
+import { AskButton, AskPending } from '../../components/ask-button'
 import { ExternalLink } from '../../components/external-link'
 import { PageTitle } from '../../components/section'
 import { browserToken, errorMessage } from '../../lib/browser'
 import { PLACE_LABELS } from '../../lib/labels'
 import type { AskResult } from '../../lib/types'
+import { plainQuote } from '../receipt/plain-quote'
 import { MAX_QUESTION, canAsk } from './prefill'
-
-const STARTERS = [
-  'Who got the biggest ITEP tax breaks recently?',
-  'Why are Louisiana electric bills going up?',
-  'Latest parish audit findings?',
-  "What's happening in Lafayette Parish this month?",
-]
+import { STARTERS } from './starters'
 
 type Turn = { id: number; question: string; result: AskResult }
 
@@ -83,7 +79,9 @@ export function AskPage({
   return (
     <>
       <PageTitle>Ask Louisiana public records</PageTitle>
-      <p className="lede mt-3">Answers come only from checked receipts.</p>
+      <p className="lede mt-3">
+        Answers come only from official records on file.
+      </p>
       {place ? (
         <p className="mt-6 flex flex-wrap items-center justify-between gap-x-3 rounded-(--radius-control) bg-violet-tint py-0.5 pr-2 pl-4 text-[15px]">
           <span className="flex min-h-11 items-center font-[620] text-violet-deep">
@@ -121,13 +119,7 @@ export function AskPage({
             onChange={(event) => setQuestion(event.target.value)}
             value={question}
           />
-          <button
-            className="btn btn-primary flex-none"
-            disabled={pending !== null || !canAsk(question)}
-            type="submit"
-          >
-            Ask
-          </button>
+          <AskButton busy={pending !== null} disabled={!canAsk(question)} />
         </div>
         {error ? (
           <p className="mt-2 text-[15px] font-[550] text-alert" role="alert">
@@ -151,13 +143,10 @@ export function AskPage({
           </button>
         ))}
       </div>
-      <div aria-live="polite" className="mt-10 grid gap-6">
+      <div aria-live="polite" className="mt-10">
         {pending ? (
-          <div className="card p-5 sm:p-6">
-            <p className="text-[19px] leading-snug font-[650] tracking-[-0.015em]">
-              {pending}
-            </p>
-            <p className="reading mt-2 text-ink-soft">Checking the receipts.</p>
+          <div className="border-t border-line pt-6 pb-8">
+            <AskPending label="Checking official records…" question={pending} />
           </div>
         ) : null}
         {turns.map((turn) => (
@@ -170,18 +159,23 @@ export function AskPage({
 
 function AskTurn({ turn }: { turn: Turn }) {
   const { result } = turn
+  const answered = result.outcome === 'answered'
   return (
-    <section className="card p-5 sm:p-6">
+    <section className="border-t border-line pt-6 pb-8">
       <h2 className="text-[19px] leading-snug font-[650] tracking-[-0.015em]">
         {turn.question}
       </h2>
-      <p className="reading mt-2 whitespace-pre-line">{result.answer}</p>
-      {result.outcome === 'answered' && result.citations.length > 0 ? (
+      <p
+        className={`reading mt-2 whitespace-pre-line ${answered ? '' : 'text-ink-soft'}`}
+      >
+        {result.answer}
+      </p>
+      {answered && result.citations.length > 0 ? (
         <>
           <h3 className="eyebrow mt-6">Receipts used</h3>
-          <ul className="mt-2 grid gap-3">
+          <ul className="mt-3 grid gap-5">
             {result.citations.map((citation) => (
-              <li className="rounded-[12px] bg-surface p-4" key={citation.slug}>
+              <li key={citation.slug}>
                 <Link
                   className="text-[17px] leading-snug font-[650]"
                   params={{ slug: citation.slug }}
@@ -189,8 +183,8 @@ function AskTurn({ turn }: { turn: Turn }) {
                 >
                   {citation.headline}
                 </Link>
-                <blockquote className="mt-2 text-[16px] leading-[1.6] text-ink-soft [overflow-wrap:anywhere]">
-                  “{citation.quote}”
+                <blockquote className="mt-2 border-l-2 border-violet-line pl-3 text-[16px] leading-[1.6] text-ink-soft [overflow-wrap:anywhere]">
+                  “{plainQuote(citation.quote)}”
                 </blockquote>
                 <ExternalLink
                   className="mt-1 inline-flex min-h-11 items-center text-[15px] font-[600]"

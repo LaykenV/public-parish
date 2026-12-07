@@ -162,6 +162,13 @@ test('the hero card holds the place picker, the shortcuts and the Ask bar', asyn
   await expect(
     hero.getByText('Answers come only from official records on file.'),
   ).toBeVisible()
+  // The violet glow sits behind the card again.
+  await expect(hero.locator('.hero-glow')).toHaveCount(1)
+  expect(
+    await hero
+      .locator('.hero-glow')
+      .evaluate((glow) => getComputedStyle(glow).backgroundImage),
+  ).toContain('radial-gradient')
 
   // The card is the only place chooser. Receipts keeps the topic filter.
   await expect(
@@ -374,7 +381,7 @@ test('the hero Ask bar opens /ask with the question and asks it once', async ({
     page.getByText('Answering from Rapides Parish receipts'),
   ).toBeVisible()
   // The question is already out. No second press on Ask.
-  await expect(page.getByText('Checking the receipts.')).toBeVisible()
+  await expect(page.getByText('Checking official records…')).toBeVisible()
   await expect.poll(() => actions.length).toBe(1)
   const sent = JSON.parse(actions[0]) as {
     udfPath: string
@@ -400,7 +407,7 @@ test('/ask?q= fills the box, and a question too short to ask waits', async ({
   ).toBeDisabled()
   await expect(page.getByText(/Answering from/)).toHaveCount(0)
   await page.waitForTimeout(500)
-  await expect(page.getByText('Checking the receipts.')).toHaveCount(0)
+  await expect(page.getByText('Checking official records…')).toHaveCount(0)
   expect(actions).toEqual([])
 
   // A question the router reads as a number still fills the box as text.
@@ -508,9 +515,63 @@ test('a receipt page offers Ask about this record', async ({ page }) => {
     ask.getByRole('heading', { name: 'Ask about this record' }),
   ).toBeVisible()
   await expect(
-    ask.getByRole('button', { name: 'What happens next?' }),
+    ask.getByRole('button', { name: 'What else is in this record?' }),
   ).toBeVisible()
+  await expect(
+    ask.getByRole('button', { name: 'Who pays for this?' }),
+  ).toHaveCount(0)
   await expect(ask.getByRole('button', { name: 'Ask' })).toBeDisabled()
+})
+
+test('a receipt starter shows a spinner while Ask checks the record', async ({
+  page,
+}) => {
+  const actions = await holdActions(page)
+  const path = await firstReceiptPath(page)
+  await page.goto(path)
+  const ask = page.getByTestId('inline-ask')
+  const starter = ask.getByRole('button', {
+    name: 'What else is in this record?',
+  })
+  await starter.click()
+  await expect.poll(() => actions.length).toBe(1)
+  expect(actions[0]).toContain('ask:askAboutReceipt')
+  const button = ask.getByRole('button', { name: 'Asking' })
+  await expect(button).toBeDisabled()
+  await expect(button).toHaveAttribute('aria-busy', 'true')
+  await expect(button.locator('.spinner')).toBeVisible()
+  // The button stays violet, not the grey of a plain disabled button.
+  await expect(button).toHaveCSS('background-color', 'rgb(91, 58, 158)')
+  const pending = ask.getByTestId('ask-pending')
+  await expect(pending.getByText('Checking the official record…')).toBeVisible()
+  await expect(pending.locator('.spinner')).toBeVisible()
+  await expect(starter).toBeDisabled()
+})
+
+test('/ask shows its starters and a spinner while a question is out', async ({
+  page,
+}) => {
+  const actions = await holdActions(page)
+  await page.goto('/ask')
+  await expect(
+    page.getByText('Answers come only from official records on file.'),
+  ).toBeVisible()
+  const ask = page.getByRole('button', { name: 'Ask', exact: true })
+  const box = await ask.boundingBox()
+  await page
+    .getByRole('button', { name: 'Who got the biggest tax breaks recently?' })
+    .click()
+  await expect.poll(() => actions.length).toBe(1)
+  const busy = page.getByRole('button', { name: 'Asking' })
+  await expect(busy.locator('.spinner')).toBeVisible()
+  // The button keeps its size while it spins.
+  const busyBox = await busy.boundingBox()
+  expect(busyBox?.width).toBeCloseTo(box?.width ?? 0, 0)
+  expect(busyBox?.height).toBeCloseTo(box?.height ?? 0, 0)
+  await expect(page.getByText('Checking official records…')).toBeVisible()
+  await expect(
+    page.getByTestId('ask-pending').locator('.spinner'),
+  ).toBeVisible()
 })
 
 test('the proof quotes the record with no badge and no table pipes', async ({
