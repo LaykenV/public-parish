@@ -46,7 +46,6 @@ export function HomeHero({
   return (
     <section aria-label="Introduction" className="hero-band">
       <div aria-hidden="true" className="hero-backdrop">
-        <div className="hero-glow" />
         <div className="hero-dots" />
         <svg className="hero-state" viewBox="0 0 260 240">
           <path d={LOUISIANA_OUTLINE_PATH} />
@@ -119,7 +118,7 @@ export function HomeHero({
             </button>
           </form>
           <p className="spotlight-note">
-            Answers come only from published receipts.
+            Answers come only from official records on file.
           </p>
         </div>
       </div>

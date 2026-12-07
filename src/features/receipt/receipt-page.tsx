@@ -21,6 +21,7 @@ import {
 } from '../../lib/labels'
 import type { Deadline } from '../../lib/labels'
 import type { PublicReceipt } from '../../lib/types'
+import { distinctBullets } from './distinct-bullets'
 import { Proof } from './proof'
 import { ShareActions } from './share-actions'
 
@@ -52,6 +53,10 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
   const deadline = describeDeadline(receipt.nextDeadline, localToday())
   const step = decisionStep(receipt.status)
   const note = contextNoteFor(receipt)
+  const bullets = distinctBullets(
+    receipt.plainEnglishSummary,
+    receipt.tldrBullets,
+  )
   return (
     <article>
       <div className="flex flex-wrap items-center gap-2">
@@ -77,15 +82,19 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
       )}
       <Section className="mt-12" title="In plain English">
         {receipt.plainEnglishSummary ? (
-          <p className="reading mb-6 text-[18px] leading-[1.6]">
+          <p className="reading text-[18px] leading-[1.6]">
             {receipt.plainEnglishSummary}
           </p>
         ) : null}
-        <ul className="reading dot-list">
-          {receipt.tldrBullets.map((bullet) => (
-            <li key={bullet}>{bullet}</li>
-          ))}
-        </ul>
+        {bullets.length > 0 ? (
+          <ul
+            className={`reading dot-list ${receipt.plainEnglishSummary ? 'mt-6' : ''}`}
+          >
+            {bullets.map((bullet) => (
+              <li key={bullet}>{bullet}</li>
+            ))}
+          </ul>
+        ) : null}
       </Section>
       {receipt.whoIsAffected ? (
         <Section className="mt-12" title="Who this affects">
@@ -215,13 +224,13 @@ function DeadlineLine({ deadline }: { deadline: NonNullable<Deadline> }) {
 }
 
 // General background on the process, picked by plain rules and written by
-// hand. It never speaks about this receipt, so it sits apart from the
-// checked copy above.
+// hand. It never speaks about this receipt, so a rule on its left sets it
+// apart from the checked copy above.
 function HowItWorks({ note }: { note: ContextNote }) {
   return (
     <aside
       aria-labelledby="how-it-works"
-      className="panel mt-12 p-5 sm:p-6"
+      className="mt-12 border-l-2 border-line-strong pl-5"
       data-testid="context-note"
     >
       <p className="eyebrow">How this works in Louisiana</p>
@@ -258,7 +267,7 @@ function ReceiptAsk({ slug }: { slug: string }) {
   const ask = useAction(api.ask.askAboutReceipt)
   return (
     <InlineAsk
-      lede="Answers come only from this receipt and the official record behind it."
+      lede="Answers come straight from the official record."
       linkReceipts={false}
       onAsk={(question) =>
         ask({ receiptSlug: slug, question, browserToken: browserToken() })
@@ -278,22 +287,25 @@ function PartOf({ trackerIds }: { trackerIds: PublicReceipt['trackerIds'] }) {
   if (linked.length === 0) return null
   return (
     <Section className="mt-12" title="Part of">
-      <ul className="grid gap-3">
+      <ul>
         {linked.map((tracker) => (
-          <li key={tracker._id}>
+          <li className="border-t border-line" key={tracker._id}>
             <Link
-              className="card card-link flex items-center gap-4 p-3 pr-5"
+              className="row-link flex items-center gap-4 py-4"
               params={{ slug: tracker.slug }}
               to="/tracker/$slug"
             >
               <TrackerArt
                 category={tracker.category}
-                className="w-24 flex-none rounded-[10px]"
+                className="w-20 flex-none rounded-[8px]"
                 coverUrl={tracker.coverUrl}
                 slug={tracker.slug}
               />
-              <span className="text-[17px] leading-snug font-[650] tracking-[-0.01em]">
+              <span className="min-w-0 flex-1 text-[17px] leading-snug font-[650] tracking-[-0.01em]">
                 {tracker.title}
+              </span>
+              <span aria-hidden="true" className="row-link-arrow flex-none">
+                →
               </span>
             </Link>
           </li>
