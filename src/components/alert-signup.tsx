@@ -3,10 +3,12 @@ import { useAction, useMutation } from 'convex/react'
 import { useId, useState } from 'react'
 
 import { api } from '../../convex/_generated/api'
+import type { FollowCadence } from '../../convex/validators'
 import { errorMessage } from '../lib/browser'
 import type { FollowTarget } from '../lib/types'
+import { CadencePicker } from './cadence-picker'
 
-type Cadence = 'instant' | 'weekly'
+type Cadence = FollowCadence
 type Step =
   | { name: 'email' }
   | {
@@ -22,15 +24,19 @@ const SEND_FAILED = 'That did not go through. Try again in a minute.'
 
 // Email, then a 6-digit code, then done. One code check covers every pick:
 // the first target is confirmed with the code and the rest are added with
-// the token that comes back.
+// the token that comes back. With allowCadenceChoice, the form shows the
+// Instant, Weekly, Both picker and starts on `cadence`; without it, the
+// caller decides how often.
 export function AlertSignup({
   targets,
-  cadence,
+  cadence = 'both',
+  allowCadenceChoice = false,
   disabled = false,
   buttonLabel = 'Get alerts',
 }: {
   targets: Array<FollowTarget>
-  cadence: Cadence
+  cadence?: Cadence
+  allowCadenceChoice?: boolean
   disabled?: boolean
   buttonLabel?: string
 }) {
@@ -43,6 +49,8 @@ export function AlertSignup({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [needsNewCode, setNeedsNewCode] = useState(false)
+  const [chosen, setChosen] = useState<Cadence>(cadence)
+  const active = allowCadenceChoice ? chosen : cadence
   const id = useId()
 
   const sendCode = async (picks: Array<FollowTarget>, how: Cadence) => {
@@ -72,7 +80,7 @@ export function AlertSignup({
       setError('Enter a valid email address.')
       return
     }
-    void sendCode(targets, cadence)
+    void sendCode(targets, active)
   }
 
   const submitCode = async (event: React.FormEvent) => {
@@ -225,6 +233,16 @@ export function AlertSignup({
 
   return (
     <form noValidate onSubmit={submitEmail}>
+      {allowCadenceChoice ? (
+        <div className="mb-3">
+          <CadencePicker
+            legend="How often"
+            onChange={setChosen}
+            showLegend
+            value={chosen}
+          />
+        </div>
+      ) : null}
       <label className="sr-only" htmlFor={`${id}-email`}>
         Email address
       </label>

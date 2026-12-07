@@ -12,6 +12,7 @@ import {
   followCadence,
   followTargetType,
   heatSignal,
+  inboundEmailOutcome,
   ingestionRunStatus,
   jurisdictionSlug,
   modelRole,
@@ -295,6 +296,21 @@ export default defineSchema({
     .index('by_idempotencyKey', ['idempotencyKey'])
     .index('by_unsubscribeTokenHash', ['unsubscribeTokenHash'])
     .index('by_subscriberId_and_createdAt', ['subscriberId', 'createdAt']),
+
+  // One row per inbound email, so a webhook retry never answers twice. No
+  // address or body is kept here.
+  inboundEmailEvents: defineTable({
+    messageId: v.string(),
+    eventId: v.string(),
+    outcome: inboundEmailOutcome,
+    reason: v.optional(v.string()),
+    receiptId: v.optional(v.id('receipts')),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index('by_messageId', ['messageId'])
+    .index('by_eventId', ['eventId'])
+    .index('by_createdAt', ['createdAt']),
 
   askLogs: defineTable({
     question: v.string(),

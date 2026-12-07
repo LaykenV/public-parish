@@ -4,7 +4,7 @@ import { ConvexError, v } from 'convex/values'
 
 import { components, internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
-import type { ActionCtx, QueryCtx } from './_generated/server'
+import type { ActionCtx, MutationCtx, QueryCtx } from './_generated/server'
 import {
   action,
   env,
@@ -73,7 +73,7 @@ const askOutcome = v.union(
   v.literal('failed'),
 )
 
-const askResult = v.object({
+export const askResult = v.object({
   outcome: askOutcome,
   answer: v.string(),
   citations: v.array(
@@ -86,7 +86,7 @@ const askResult = v.object({
     }),
   ),
 })
-type AskResult = Infer<typeof askResult>
+export type AskResult = Infer<typeof askResult>
 
 const retrieved = v.object({
   receiptId: v.id('receipts'),
@@ -211,9 +211,14 @@ export const checkRate = internalMutation({
       key: args.browserHash,
     })
     if (!perBrowser.ok) return false
-    return (await limiter.limit(ctx, 'askGlobal')).ok
+    return await spendGlobalAskToken(ctx)
   },
 })
+
+// Every Ask, on the web or by email, spends from the same hourly pool.
+export async function spendGlobalAskToken(ctx: MutationCtx): Promise<boolean> {
+  return (await limiter.limit(ctx, 'askGlobal')).ok
+}
 
 function toRetrieved(row: Doc<'receipts'>): Retrieved | null {
   if (row.reviewState !== 'verified' || row.publishedAt === undefined) {
@@ -633,7 +638,9 @@ export function recordExcerpt(
   return `${text.slice(0, header)}\n[...]\n${text.slice(start, start + span)}${tail}`
 }
 
-type Asker = { question: string; browserHash: string }
+// Who asked: the cleaned question and a hash that stands for the asker in
+// askLogs (a browser token on the web, the sender's address hash by email).
+export type Asker = { question: string; browserHash: string }
 
 // Checks the question and the browser, then spends one rate-limit token.
 async function startAsk(
@@ -862,6 +869,36 @@ async function answerFromReceipts(
   )
 }
 
+// Ask across all receipts, or one place's. Web Ask and email replies share it.
+export async function answerGeneral(
+  ctx: ActionCtx,
+  asker: Asker,
+  jurisdiction?: JurisdictionSlug,
+): Promise<AskResult> {
+  const { receipts, trackers } = await ctx.runQuery(internal.ask.retrieve, {
+    question: asker.question,
+    ...(jurisdiction === undefined ? {} : { jurisdictionSlug: jurisdiction }),
+  })
+  if (receipts.length === 0) {
+    return await finish(
+      ctx,
+      asker,
+      { outcome: 'no_receipts', answer: NOTHING_ON_FILE, citations: [] },
+      [],
+    )
+  }
+  const sections: Array<[string, string]> = [
+    ...civicSection(asker.question, {
+      text: trackers.map((tracker) => tracker.title).join('\n'),
+      categories: parseQuestion(asker.question).categories,
+    }),
+  ]
+  if (trackers.length > 0) {
+    sections.push(['TRACKERS', JSON.stringify(trackers.map(trackerForModel))])
+  }
+  return await answerFromReceipts(ctx, asker, receipts, SYSTEM_PROMPT, sections)
+}
+
 export const ask = action({
   args: {
     question: v.string(),
@@ -871,36 +908,7 @@ export const ask = action({
   returns: askResult,
   handler: async (ctx, args): Promise<AskResult> => {
     const asker = await startAsk(ctx, args)
-    const { receipts, trackers } = await ctx.runQuery(internal.ask.retrieve, {
-      question: asker.question,
-      ...(args.jurisdictionSlug === undefined
-        ? {}
-        : { jurisdictionSlug: args.jurisdictionSlug }),
-    })
-    if (receipts.length === 0) {
-      return await finish(
-        ctx,
-        asker,
-        { outcome: 'no_receipts', answer: NOTHING_ON_FILE, citations: [] },
-        [],
-      )
-    }
-    const sections: Array<[string, string]> = [
-      ...civicSection(asker.question, {
-        text: trackers.map((tracker) => tracker.title).join('\n'),
-        categories: parseQuestion(asker.question).categories,
-      }),
-    ]
-    if (trackers.length > 0) {
-      sections.push(['TRACKERS', JSON.stringify(trackers.map(trackerForModel))])
-    }
-    return await answerFromReceipts(
-      ctx,
-      asker,
-      receipts,
-      SYSTEM_PROMPT,
-      sections,
-    )
+    return await answerGeneral(ctx, asker, args.jurisdictionSlug)
   },
 })
 
@@ -910,6 +918,88 @@ export const ask = action({
 // receipt's own checked citation when none is (a table row copied without
 // its | marks, or an answer that is only civic background). Dollar figures
 // are not rechecked, for the reason answerFromReceipts gives.
+export async function answerAboutReceipt(
+  ctx: ActionCtx,
+  asker: Asker,
+  receiptSlug: string,
+): Promise<AskResult> {
+  const found = await ctx.runQuery(internal.ask.receiptContext, {
+    slug: receiptSlug.slice(0, 200),
+  })
+  if (found === null || found.recordText.length === 0) {
+    return await finish(
+      ctx,
+      asker,
+      { outcome: 'no_receipts', answer: RECEIPT_MISSING, citations: [] },
+      found ? [found.receipt.receiptId] : [],
+    )
+  }
+  const { receipt, recordText } = found
+  const ids = [receipt.receiptId]
+  const reply = await callModel<Infer<typeof recordAnswer>>(
+    ctx,
+    RECORD_SYSTEM_PROMPT,
+    [
+      ['QUESTION', asker.question],
+      [
+        'RECEIPT',
+        JSON.stringify({
+          ...withoutLinks(receipt),
+          whoIsAffected: found.whoIsAffected,
+          nextDeadline: found.nextDeadline,
+        }),
+      ],
+      ...civicSection(asker.question, {
+        text: receiptText(receipt),
+        categories: [receipt.category],
+      }),
+      ['RECORD', recordExcerpt(recordText, found.quotes)],
+    ],
+    'ask_record_answer',
+    RECORD_ANSWER_SCHEMA,
+    recordAnswer,
+  )
+  if (reply.kind === 'failed') {
+    return await finish(ctx, asker, failed(), ids, reply.model)
+  }
+  const answer = limitWords(reply.parsed.answer, MAX_RECORD_ANSWER_WORDS).slice(
+    0,
+    1_500,
+  )
+  const quotes = reply.parsed.quotes
+    .map((quote) => quote.trim())
+    .filter(
+      (quote) =>
+        quote.length >= 8 &&
+        quote.length <= 600 &&
+        appearsInRecord(quote, recordText),
+    )
+  if (!reply.parsed.covered || answer.length === 0) {
+    return await finish(
+      ctx,
+      asker,
+      { outcome: 'refused', answer: RECORD_NOT_COVERED, citations: [] },
+      ids,
+      reply.model,
+    )
+  }
+  return await finish(
+    ctx,
+    asker,
+    {
+      outcome: 'answered',
+      answer,
+      citations: [
+        quotes.length > 0
+          ? citationOf(receipt, quotes[0])
+          : citationOf(receipt),
+      ],
+    },
+    ids,
+    reply.model,
+  )
+}
+
 export const askAboutReceipt = action({
   args: {
     receiptSlug: v.string(),
@@ -919,81 +1009,7 @@ export const askAboutReceipt = action({
   returns: askResult,
   handler: async (ctx, args): Promise<AskResult> => {
     const asker = await startAsk(ctx, args)
-    const found = await ctx.runQuery(internal.ask.receiptContext, {
-      slug: args.receiptSlug.slice(0, 200),
-    })
-    if (found === null || found.recordText.length === 0) {
-      return await finish(
-        ctx,
-        asker,
-        { outcome: 'no_receipts', answer: RECEIPT_MISSING, citations: [] },
-        found ? [found.receipt.receiptId] : [],
-      )
-    }
-    const { receipt, recordText } = found
-    const ids = [receipt.receiptId]
-    const reply = await callModel<Infer<typeof recordAnswer>>(
-      ctx,
-      RECORD_SYSTEM_PROMPT,
-      [
-        ['QUESTION', asker.question],
-        [
-          'RECEIPT',
-          JSON.stringify({
-            ...withoutLinks(receipt),
-            whoIsAffected: found.whoIsAffected,
-            nextDeadline: found.nextDeadline,
-          }),
-        ],
-        ...civicSection(asker.question, {
-          text: receiptText(receipt),
-          categories: [receipt.category],
-        }),
-        ['RECORD', recordExcerpt(recordText, found.quotes)],
-      ],
-      'ask_record_answer',
-      RECORD_ANSWER_SCHEMA,
-      recordAnswer,
-    )
-    if (reply.kind === 'failed') {
-      return await finish(ctx, asker, failed(), ids, reply.model)
-    }
-    const answer = limitWords(
-      reply.parsed.answer,
-      MAX_RECORD_ANSWER_WORDS,
-    ).slice(0, 1_500)
-    const quotes = reply.parsed.quotes
-      .map((quote) => quote.trim())
-      .filter(
-        (quote) =>
-          quote.length >= 8 &&
-          quote.length <= 600 &&
-          appearsInRecord(quote, recordText),
-      )
-    if (!reply.parsed.covered || answer.length === 0) {
-      return await finish(
-        ctx,
-        asker,
-        { outcome: 'refused', answer: RECORD_NOT_COVERED, citations: [] },
-        ids,
-        reply.model,
-      )
-    }
-    return await finish(
-      ctx,
-      asker,
-      {
-        outcome: 'answered',
-        answer,
-        citations: [
-          quotes.length > 0
-            ? citationOf(receipt, quotes[0])
-            : citationOf(receipt),
-        ],
-      },
-      ids,
-      reply.model,
-    )
+    return await answerAboutReceipt(ctx, asker, args.receiptSlug)
   },
 })
 

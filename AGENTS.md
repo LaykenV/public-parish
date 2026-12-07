@@ -19,8 +19,9 @@ and the model roles (`MODEL_PRIMARY_ID`, `MODEL_REVIEW_ID`) are in `main`.
 The backend for Wave 3 is built: 8 sources in `convex/sources/registry.ts`
 (run one with `npx convex run sources/run:runSource '{"slug":"lpsc"}'`),
 six seeded trackers with rule-based linking (`convex/trackerLinks.ts`),
-instant and weekly email alerts (`convex/email/alerts.ts`), Ask
-(`convex/ask.ts`), and the studio radar API (`GET /api/studio/radar`). The
+instant, weekly, or both email alerts (`convex/email/alerts.ts`), Ask
+(`convex/ask.ts`), replies to alert emails answered by Ask
+(`convex/email/inbound.ts`), and the studio radar API (`GET /api/studio/radar`). The
 source cron runs only when `SOURCE_MONITORING_ENABLED` is `true`. The v2
 pages are built: home, `/receipt`, `/tracker`, `/ask`, `/following`, the
 email pages, and the owner-only `/studio`. `npm run test:e2e` runs a

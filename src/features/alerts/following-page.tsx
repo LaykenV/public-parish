@@ -2,7 +2,10 @@ import { useQuery } from 'convex/react'
 import { useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
-import type { JurisdictionSlug } from '../../../convex/validators'
+import type {
+  FollowCadence,
+  JurisdictionSlug,
+} from '../../../convex/validators'
 import { AlertSignup } from '../../components/alert-signup'
 import { PageTitle, Section } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
@@ -25,7 +28,7 @@ export function FollowingPage({
   const [trackerSlugs, setTrackerSlugs] = useState<Array<string>>(
     tracker ? [tracker] : [],
   )
-  const [cadence, setCadence] = useState<'instant' | 'weekly'>('instant')
+  const [cadence, setCadence] = useState<FollowCadence>('both')
 
   // Ignore a ?tracker= that is not a real tracker.
   const knownTrackers = trackerSlugs.filter(
@@ -104,6 +107,7 @@ export function FollowingPage({
             [
               ['instant', 'Instant (major items only)'],
               ['weekly', 'Weekly roundup'],
+              ['both', 'Both (instant + weekly roundup)'],
             ] as const
           ).map(([value, label]) => (
             <label className="choice" key={value}>

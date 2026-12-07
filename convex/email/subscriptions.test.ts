@@ -16,7 +16,7 @@ const AES_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(1)))
 const ADDRESS = 'resident@example.com'
 const AGENTMAIL_SEND = /\/inboxes\/[^/]+\/messages\/send$/
 
-type SentMail = { to: unknown; text: string }
+type SentMail = { to: unknown; text: string; html?: string }
 
 // Stubs the AgentMail API. `status` decides how the send endpoint answers.
 function stubAgentMail(status: number) {
@@ -55,12 +55,15 @@ function codeIn(mail: SentMail): string {
   return match[1]
 }
 
-async function request(t: ReturnType<typeof setup>) {
+async function request(
+  t: ReturnType<typeof setup>,
+  cadence: 'instant' | 'weekly' | 'both' = 'weekly',
+) {
   return await t.action(api.email.subscriptions.requestEmailFollow, {
     email: ADDRESS,
     targetType: 'jurisdiction',
     targetKey: 'rapides-parish',
-    cadence: 'weekly',
+    cadence,
   })
 }
 
@@ -148,6 +151,24 @@ describe('email verification', () => {
         code,
       }),
     ).toEqual({ status: 'invalid' })
+  })
+
+  test('a both follow verifies, and the code email points at the public site', async () => {
+    vi.stubEnv('PUBLIC_SITE_URL', 'https://www.publicparish.com')
+    const sent = stubAgentMail(200)
+    const t = setup()
+    const { challengeId } = await request(t, 'both')
+    await sendAll(t)
+    expect(sent[0].html).toContain(
+      'https://www.publicparish.com/brand/pelican-email.png',
+    )
+    expect(sent[0].html).not.toContain('test-deployment.convex.site')
+    expect(
+      await t.action(api.email.subscriptions.verifyEmailFollow, {
+        challengeId,
+        code: codeIn(sent[0]),
+      }),
+    ).toMatchObject({ status: 'verified', follow: { cadence: 'both' } })
   })
 
   test('an expired code is refused and cleared', async () => {
@@ -239,6 +260,22 @@ describe('adding follows after one email check', () => {
       'louisiana:instant',
       'rapides-parish:weekly',
     ])
+  })
+
+  test('setCadence switches a follow between instant, weekly, and both', async () => {
+    const t = setup()
+    const { token } = await verifiedToken(t)
+    const first = await t.mutation(api.email.management.view, { token })
+    const followId = first!.follows[0].followId
+    for (const cadence of ['both', 'instant', 'weekly'] as const) {
+      await t.mutation(api.email.management.setCadence, {
+        token,
+        followId,
+        cadence,
+      })
+      const view = await t.mutation(api.email.management.view, { token })
+      expect(view?.follows[0].cadence).toBe(cadence)
+    }
   })
 
   test('refuses an unknown target, too many targets, and a bad token', async () => {

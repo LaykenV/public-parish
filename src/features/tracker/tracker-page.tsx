@@ -76,8 +76,9 @@ export function TrackerPage({
         </h2>
         <div className="mt-4">
           <AlertSignup
+            allowCadenceChoice
             buttonLabel="Alert me"
-            cadence="instant"
+            cadence="both"
             targets={[{ targetType: 'tracker', targetKey: tracker.slug }]}
           />
         </div>

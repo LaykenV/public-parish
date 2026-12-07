@@ -3,6 +3,7 @@ import type { FunctionReturnType } from 'convex/server'
 import { useCallback, useEffect, useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
+import { CadencePicker } from '../../components/cadence-picker'
 import { PageTitle } from '../../components/section'
 import { PLACE_LABELS, PLACES } from '../../lib/labels'
 
@@ -19,6 +20,7 @@ export function ManageAlertsPage({ token }: { token: string }) {
   const trackers = useQuery(api.trackers.featured)
   const [view, setView] = useState<AlertsView | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
+  const [saving, setSaving] = useState<Follow['followId'] | null>(null)
 
   const reload = useCallback(async () => {
     try {
@@ -90,30 +92,21 @@ export function ManageAlertsPage({ token }: { token: string }) {
             <p className="text-[18px] leading-snug font-[650] tracking-[-0.015em]">
               {nameOf(follow)}
             </p>
-            <p className="mt-1 text-[15px] text-ink-soft">
-              {follow.cadence === 'instant'
-                ? 'Instant email for major items'
-                : 'Weekly roundup'}
-            </p>
+            <div className="mt-3">
+              <CadencePicker
+                disabled={saving === follow.followId}
+                legend={`How often for ${nameOf(follow)}`}
+                onChange={(cadence) => {
+                  if (cadence === follow.cadence) return
+                  setSaving(follow.followId)
+                  void run(() =>
+                    setCadence({ token, followId: follow.followId, cadence }),
+                  ).finally(() => setSaving(null))
+                }}
+                value={follow.cadence}
+              />
+            </div>
             <div className="mt-3 flex flex-wrap gap-2">
-              <button
-                className="btn btn-secondary"
-                onClick={() =>
-                  run(() =>
-                    setCadence({
-                      token,
-                      followId: follow.followId,
-                      cadence:
-                        follow.cadence === 'instant' ? 'weekly' : 'instant',
-                    }),
-                  )
-                }
-                type="button"
-              >
-                {follow.cadence === 'instant'
-                  ? 'Switch to weekly'
-                  : 'Switch to instant'}
-              </button>
               <button
                 className="btn btn-secondary"
                 onClick={() =>
