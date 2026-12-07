@@ -23,7 +23,9 @@ import {
 // Every query here reads through an index that starts with
 // reviewState = 'verified'. Pending and flagged receipts are never public.
 
-const DEFAULT_FEED_MIN_HEAT = 50
+// The feed shows every verified receipt by default, hottest first. A caller
+// can still pass minHeat to hide routine filings.
+const DEFAULT_FEED_MIN_HEAT = 1
 
 export const publicReceipt = v.object({
   _id: v.id('receipts'),
@@ -33,6 +35,7 @@ export const publicReceipt = v.object({
   sourceName: v.string(),
   category: receiptCategory,
   headline: v.string(),
+  plainEnglishSummary: v.optional(v.string()),
   tldrBullets: v.array(v.string()),
   moneyImpact: storedMoneyImpact,
   whoIsAffected: v.optional(v.string()),
@@ -69,6 +72,9 @@ async function toPublicList(ctx: QueryCtx, receipts: Array<Doc<'receipts'>>) {
       sourceName,
       category: receipt.category,
       headline: receipt.headline,
+      ...(receipt.plainEnglishSummary === undefined
+        ? {}
+        : { plainEnglishSummary: receipt.plainEnglishSummary }),
       tldrBullets: receipt.tldrBullets,
       moneyImpact: receipt.moneyImpact,
       ...(receipt.whoIsAffected === undefined
@@ -86,8 +92,8 @@ async function toPublicList(ctx: QueryCtx, receipts: Array<Doc<'receipts'>>) {
   return views
 }
 
-// Home feed: hottest first, newest first on ties. minHeat 1 shows routine
-// filings too. A place, a category, or both narrow it.
+// Home feed: hottest first, newest first on ties. Routine filings show too,
+// below the hot ones. A place, a category, or both narrow it.
 export const feed = query({
   args: {
     jurisdictionSlug: v.optional(jurisdictionSlug),
@@ -159,9 +165,6 @@ export const overview = query({
         jurisdictionSlug,
         category: receiptCategory,
         receipts: v.number(),
-        // Receipts under the default feed heat. The feed hides them until
-        // the reader asks for routine filings.
-        routine: v.number(),
         dollars: v.number(),
       }),
     ),
@@ -191,7 +194,6 @@ export const overview = query({
         jurisdictionSlug: Doc<'receipts'>['jurisdictionSlug']
         category: Doc<'receipts'>['category']
         receipts: number
-        routine: number
         dollars: number
       }
     >()
@@ -212,13 +214,11 @@ export const overview = query({
           jurisdictionSlug: place,
           category: receipt.category,
           receipts: 0,
-          routine: 0,
           dollars: 0,
         }
         cells.set(key, cell)
       }
       cell.receipts += 1
-      if (receipt.citizenHeatScore < DEFAULT_FEED_MIN_HEAT) cell.routine += 1
 
       let sources = placeSources.get(place)
       if (!sources) {

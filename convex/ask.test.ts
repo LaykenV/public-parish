@@ -3,6 +3,7 @@ import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { api } from './_generated/api'
+import { limitWords, recordExcerpt } from './ask'
 import {
   overrideGatewayTokenMinterForTests,
   resetGatewayTokenMinterForTests,
@@ -12,7 +13,15 @@ import { modules } from './test.setup'
 
 const BROWSER = 'browser-token-0123456789'
 
-function stubModel(answer: { answer: string; usedSlugs: string[] }) {
+const RECORD = [
+  '[[Page 1]]',
+  'LOUISIANA PUBLIC SERVICE COMMISSION',
+  'The Commission approved the rate increase for Entergy Louisiana customers.',
+  'Residential bills rise by $5 a month starting January 1, 2027.',
+  'Entergy must file a compliance report by March 1, 2027.',
+].join('\n')
+
+function stubModel(answer: Record<string, unknown>) {
   const calls: Array<Record<string, unknown>> = []
   vi.stubGlobal(
     'fetch',
@@ -66,7 +75,7 @@ async function setup() {
       url: 'https://lpsc.louisiana.gov/docs/minutes/oct.pdf',
       title: 'Minutes',
       contentHash: 'h',
-      extractedText: 'text',
+      extractedText: RECORD,
       extractedTextTruncated: false,
       fetchedAt: 0,
       status: 'extracted',
@@ -101,6 +110,33 @@ async function setup() {
       promptVersions: { extraction: 'x', review: 'y' },
       publishedAt: Date.now(),
       searchText: 'Entergy bills go up rate increase electric',
+    })
+    const trackerId = await ctx.db.insert('trackers', {
+      slug: 'louisiana-utility-bill-hikes',
+      title: 'Louisiana Utility & Electric Bill Hikes (LPSC)',
+      jurisdictionSlug: 'louisiana',
+      category: 'utilities',
+      summaryPlainEnglish: 'Utility bills.',
+      totalDollarsLabel: 'No running total yet',
+      statusLabel: 'Watching for new records',
+      updatedAt: 0,
+    })
+    await ctx.db.insert('trackers', {
+      slug: 'empty-story',
+      title: 'Empty story',
+      jurisdictionSlug: 'louisiana',
+      category: 'other',
+      summaryPlainEnglish: 'Nothing yet.',
+      totalDollarsLabel: 'No running total yet',
+      statusLabel: 'Watching for new records',
+      updatedAt: 0,
+    })
+    const receipt = (await ctx.db.query('receipts').first())!
+    await ctx.db.patch('receipts', receipt._id, { trackerIds: [trackerId] })
+    await ctx.db.insert('trackerReceipts', {
+      trackerId,
+      receiptId: receipt._id,
+      publishedAt: receipt.publishedAt!,
     })
   })
   return t
@@ -173,5 +209,181 @@ describe('ask', () => {
     })
     expect(result).toMatchObject({ outcome: 'refused', citations: [] })
     expect(result.answer).not.toContain('$90')
+  })
+})
+
+describe('askAboutReceipt', () => {
+  const ask = (t: Awaited<ReturnType<typeof setup>>, question: string) =>
+    t.action(api.ask.askAboutReceipt, {
+      receiptSlug: 'entergy-rate-increase',
+      question,
+      browserToken: BROWSER,
+    })
+
+  test('answers from the record and cites the passage it copied', async () => {
+    const calls = stubModel({
+      answer: 'Residential bills rise by $5 a month starting January 1, 2027.',
+      covered: true,
+      quotes: [
+        'Residential bills rise by $5 a month starting January 1, 2027.',
+      ],
+    })
+    const t = await setup()
+    const result = await ask(t, 'When does the increase start?')
+    expect(result).toEqual({
+      outcome: 'answered',
+      answer: 'Residential bills rise by $5 a month starting January 1, 2027.',
+      citations: [
+        {
+          slug: 'entergy-rate-increase',
+          headline: 'Entergy bills go up $5 a month',
+          receiptUrl:
+            'https://test-deployment.convex.site/receipt/entergy-rate-increase',
+          pdfUrl: 'https://lpsc.louisiana.gov/docs/minutes/oct.pdf',
+          quote:
+            'Residential bills rise by $5 a month starting January 1, 2027.',
+        },
+      ],
+    })
+    // The model reads the record itself, inside the fence.
+    expect(JSON.stringify(calls[0].messages)).toContain(
+      'Entergy must file a compliance report',
+    )
+    const [row] = await logs(t)
+    expect(row).toMatchObject({ outcome: 'answered' })
+    expect(row.receiptIds).toHaveLength(1)
+  })
+
+  test('a quote that is not in the record is refused', async () => {
+    stubModel({
+      answer: 'Entergy gets a bonus.',
+      covered: true,
+      quotes: ['Entergy receives a performance bonus.'],
+    })
+    const t = await setup()
+    const result = await ask(t, 'Does Entergy get a bonus?')
+    expect(result).toMatchObject({ outcome: 'refused', citations: [] })
+    expect(result.answer).not.toContain('bonus')
+  })
+
+  test('a dollar figure the record never states is refused', async () => {
+    stubModel({
+      answer: 'Bills rise by $9 a month.',
+      covered: true,
+      quotes: ['Residential bills rise by $5 a month'],
+    })
+    const t = await setup()
+    const result = await ask(t, 'How much do bills rise?')
+    expect(result.outcome).toBe('refused')
+  })
+
+  test('a question the record does not cover is refused', async () => {
+    stubModel({ answer: 'Not in the record.', covered: false, quotes: [] })
+    const t = await setup()
+    expect((await ask(t, 'Who voted no?')).outcome).toBe('refused')
+  })
+
+  test('an unknown receipt costs no model call', async () => {
+    const calls = stubModel({ answer: 'x', covered: true, quotes: [] })
+    const t = await setup()
+    const result = await t.action(api.ask.askAboutReceipt, {
+      receiptSlug: 'no-such-receipt',
+      question: 'What is this?',
+      browserToken: BROWSER,
+    })
+    expect(result.outcome).toBe('no_receipts')
+    expect(calls).toHaveLength(0)
+  })
+
+  test('shares the per-browser rate limit with Ask', async () => {
+    stubModel({ answer: 'Not in the record.', covered: false, quotes: [] })
+    const t = await setup()
+    for (let index = 0; index < 5; index += 1) {
+      await ask(t, `Question number ${index}?`)
+    }
+    await expect(
+      t.action(api.ask.ask, {
+        question: 'One more question?',
+        browserToken: BROWSER,
+      }),
+    ).rejects.toThrow(/Too many questions/)
+  })
+})
+
+describe('askAboutTracker', () => {
+  test('answers across the tracker and keeps only receipts it handed over', async () => {
+    const calls = stubModel({
+      answer: 'Entergy bills go up $5 a month.',
+      usedSlugs: ['entergy-rate-increase', 'made-up-receipt'],
+    })
+    const t = await setup()
+    const result = await t.action(api.ask.askAboutTracker, {
+      trackerSlug: 'louisiana-utility-bill-hikes',
+      question: 'How much are bills going up?',
+      browserToken: BROWSER,
+    })
+    expect(result.outcome).toBe('answered')
+    expect(result.citations.map((citation) => citation.slug)).toEqual([
+      'entergy-rate-increase',
+    ])
+    expect(JSON.stringify(calls[0].messages)).toContain(
+      'Louisiana Utility & Electric Bill Hikes',
+    )
+  })
+
+  test('a figure that is in no receipt is refused', async () => {
+    stubModel({
+      answer: 'Bills went up $90 a month.',
+      usedSlugs: ['entergy-rate-increase'],
+    })
+    const t = await setup()
+    const result = await t.action(api.ask.askAboutTracker, {
+      trackerSlug: 'louisiana-utility-bill-hikes',
+      question: 'How much are bills going up?',
+      browserToken: BROWSER,
+    })
+    expect(result).toMatchObject({ outcome: 'refused', citations: [] })
+  })
+
+  test('a tracker with no receipts costs no model call', async () => {
+    const calls = stubModel({ answer: 'x', usedSlugs: [] })
+    const t = await setup()
+    const result = await t.action(api.ask.askAboutTracker, {
+      trackerSlug: 'empty-story',
+      question: 'What is going on?',
+      browserToken: BROWSER,
+    })
+    expect(result.outcome).toBe('no_receipts')
+    expect(calls).toHaveLength(0)
+  })
+})
+
+describe('recordExcerpt', () => {
+  test('sends a short record whole', () => {
+    expect(recordExcerpt('short record', ['short'], 100)).toBe('short record')
+  })
+
+  test('starts at the top when the quote is near it', () => {
+    const text = `quote here ${'x'.repeat(500)}`
+    const excerpt = recordExcerpt(text, ['quote here'], 100)
+    expect(excerpt.startsWith('quote here')).toBe(true)
+    expect(excerpt.endsWith('[...]')).toBe(true)
+  })
+
+  test('centers on a quote past the window', () => {
+    const text = `${'a'.repeat(1_000)} the key passage ${'b'.repeat(1_000)}`
+    const excerpt = recordExcerpt(text, ['the key passage'], 200)
+    expect(excerpt).toContain('the key passage')
+    expect(excerpt.startsWith('[...]')).toBe(true)
+    expect(excerpt.length).toBeLessThanOrEqual(200 + 12)
+  })
+})
+
+describe('limitWords', () => {
+  test('keeps whole sentences under the cap', () => {
+    expect(limitWords('One two three. Four five six. Seven eight.', 6)).toBe(
+      'One two three. Four five six.',
+    )
+    expect(limitWords('Short answer.', 6)).toBe('Short answer.')
   })
 })

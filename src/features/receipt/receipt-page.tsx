@@ -1,10 +1,15 @@
 import { Link } from '@tanstack/react-router'
-import { useQuery } from 'convex/react'
+import { useAction, useQuery } from 'convex/react'
 
 import { api } from '../../../convex/_generated/api'
+import { ExternalLink } from '../../components/external-link'
+import { InlineAsk } from '../../components/inline-ask'
 import { HeatTag } from '../../components/receipt-entry'
 import { PageTitle, Section } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
+import { browserToken } from '../../lib/browser'
+import { contextNoteFor } from '../../lib/context-notes'
+import type { ContextNote } from '../../lib/context-notes'
 import { formatAmountShort, formatTimestamp } from '../../lib/format'
 import {
   DECISION_STEPS,
@@ -46,6 +51,7 @@ export function ReceiptPage({
 function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
   const deadline = describeDeadline(receipt.nextDeadline, localToday())
   const step = decisionStep(receipt.status)
+  const note = contextNoteFor(receipt)
   return (
     <article>
       <div className="flex flex-wrap items-center gap-2">
@@ -70,6 +76,11 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
         <DecisionStatus deadline={deadline} receipt={receipt} step={step} />
       )}
       <Section className="mt-12" title="In plain English">
+        {receipt.plainEnglishSummary ? (
+          <p className="reading mb-6 text-[18px] leading-[1.6]">
+            {receipt.plainEnglishSummary}
+          </p>
+        ) : null}
         <ul className="reading dot-list">
           {receipt.tldrBullets.map((bullet) => (
             <li key={bullet}>{bullet}</li>
@@ -81,6 +92,8 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
           <p className="reading">{receipt.whoIsAffected}</p>
         </Section>
       ) : null}
+      {note ? <HowItWorks note={note} /> : null}
+      <ReceiptAsk slug={receipt.slug} />
       <PartOf trackerIds={receipt.trackerIds} />
       <Proof citations={receipt.citations} />
       <ShareActions receipt={receipt} />
@@ -139,27 +152,29 @@ function DecisionStatus({
     <div className="mt-10">
       <ol aria-label="Decision status" className="flex items-start">
         {DECISION_STEPS.map((name, index) => {
-          // Only the step the record supports is marked. An approval can
-          // come from a signature with no vote, so earlier steps are never
-          // shown as done.
+          // Steps before the current one read as passed: a solid dot and a
+          // violet line. No check mark, since an approval can come from a
+          // signature with no vote. Steps after it stay gray.
           const current = index === step
+          const passed = index < step
           const label =
             index === 2 && step === 2 ? STATUS_LABELS[receipt.status] : name
           return (
             <li
               aria-current={current ? 'step' : undefined}
               className="relative flex flex-1 flex-col items-center text-center"
+              data-state={current ? 'current' : passed ? 'passed' : 'ahead'}
               key={name}
             >
               {index > 0 ? (
                 <span
                   aria-hidden="true"
-                  className="absolute top-[7px] right-1/2 h-0.5 w-full bg-line"
+                  className={`absolute top-[7px] right-1/2 h-0.5 w-full ${index <= step ? 'bg-violet' : 'bg-line'}`}
                 />
               ) : null}
               <span
                 aria-hidden="true"
-                className={`relative z-10 size-4 rounded-full border-2 ${current ? 'border-violet bg-violet ring-4 ring-violet-tint' : 'border-line-strong bg-canvas'}`}
+                className={`relative z-10 size-4 rounded-full border-2 ${current ? 'border-violet bg-violet ring-4 ring-violet-tint' : passed ? 'border-violet bg-violet' : 'border-line-strong bg-canvas'}`}
               />
               <span
                 className={`mt-2 text-[14px] leading-tight ${current ? 'font-[650] text-ink' : 'text-ink-soft'}`}
@@ -199,14 +214,67 @@ function DeadlineLine({ deadline }: { deadline: NonNullable<Deadline> }) {
   )
 }
 
+// General background on the process, picked by plain rules and written by
+// hand. It never speaks about this receipt, so it sits apart from the
+// checked copy above.
+function HowItWorks({ note }: { note: ContextNote }) {
+  return (
+    <aside
+      aria-labelledby="how-it-works"
+      className="panel mt-12 p-5 sm:p-6"
+      data-testid="context-note"
+    >
+      <p className="eyebrow">How this works in Louisiana</p>
+      <h2
+        className="mt-1 text-[18px] font-[650] tracking-[-0.015em]"
+        id="how-it-works"
+      >
+        {note.title}
+      </h2>
+      <div className="mt-3 grid gap-3 text-[16px] leading-[1.6] text-ink-soft">
+        {note.paragraphs.map((paragraph) => (
+          <p key={paragraph}>{paragraph}</p>
+        ))}
+      </div>
+      {note.source ? (
+        <ExternalLink
+          className="mt-2 inline-flex min-h-11 items-center text-[15px] font-[600]"
+          href={note.source.href}
+        >
+          {note.source.label}
+        </ExternalLink>
+      ) : null}
+    </aside>
+  )
+}
+
+const RECEIPT_STARTERS = [
+  'Who pays for this?',
+  'What happens next?',
+  'What else is in this record?',
+]
+
+function ReceiptAsk({ slug }: { slug: string }) {
+  const ask = useAction(api.ask.askAboutReceipt)
+  return (
+    <InlineAsk
+      lede="Answers come only from this receipt and the official record behind it."
+      linkReceipts={false}
+      onAsk={(question) =>
+        ask({ receiptSlug: slug, question, browserToken: browserToken() })
+      }
+      starters={RECEIPT_STARTERS}
+      title="Ask about this record"
+    />
+  )
+}
+
 function PartOf({ trackerIds }: { trackerIds: PublicReceipt['trackerIds'] }) {
   const trackers = useQuery(
-    api.trackers.featured,
-    trackerIds.length > 0 ? {} : 'skip',
+    api.trackers.byIds,
+    trackerIds.length > 0 ? { ids: trackerIds } : 'skip',
   )
-  const linked = (trackers ?? []).filter((tracker) =>
-    trackerIds.includes(tracker._id),
-  )
+  const linked = trackers ?? []
   if (linked.length === 0) return null
   return (
     <Section className="mt-12" title="Part of">
@@ -221,6 +289,7 @@ function PartOf({ trackerIds }: { trackerIds: PublicReceipt['trackerIds'] }) {
               <TrackerArt
                 category={tracker.category}
                 className="w-24 flex-none rounded-[10px]"
+                coverUrl={tracker.coverUrl}
                 slug={tracker.slug}
               />
               <span className="text-[17px] leading-snug font-[650] tracking-[-0.01em]">

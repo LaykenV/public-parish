@@ -13,7 +13,7 @@ import {
 import type { Statement } from './statements'
 import { STATEMENT_IDS } from './statements'
 
-export const REVIEW_PROMPT_VERSION = 'review-2026-12-06.6'
+export const REVIEW_PROMPT_VERSION = 'review-2026-12-06.7'
 
 export const claimStatus = literals('supported', 'unsupported', 'contradicted')
 
@@ -90,6 +90,7 @@ Return exactly one result for every statement id you were given, and no other id
 
 Statements that need more
 - The receipt is about one decision or finding: the one the headline, money_amount, and money_summary describe. The record may cover other items too.
+- plain_summary: a short plain-English paragraph of several sentences. Check every sentence like any other statement. A general explanation of how a program or agency works is unsupported unless the record itself says it.
 - money_amount: the record states this exact dollar figure for that decision or finding.
 - status: the draft gives that decision or finding one status label, not about the record as a whole. The labels mean:
 ${statusLines}

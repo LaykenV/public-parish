@@ -10,14 +10,16 @@ import { amountExact } from './money'
 // part of a draft becomes a statement with a stable ID, and the reviewer has
 // to answer for each ID. A missing answer flags the receipt.
 
-export const MAX_STATEMENT_BULLETS = 3
+export const MAX_STATEMENT_BULLETS = 4
 export const MAX_STATEMENT_BEATS = 3
 
 export const STATEMENT_IDS = [
   'headline',
+  'plain_summary',
   'bullet_1',
   'bullet_2',
   'bullet_3',
+  'bullet_4',
   'money_amount',
   'money_summary',
   'who_affected',
@@ -79,6 +81,11 @@ export function formatUsd(amount: number): string {
 
 export function draftStatements(draft: ReceiptDraft): Statement[] {
   const statements: Statement[] = [{ id: 'headline', text: draft.headline }]
+  // Empty only on a draft rebuilt from a receipt saved before the summary
+  // existed. There is nothing to check then.
+  if (draft.plainEnglishSummary.trim().length > 0) {
+    statements.push({ id: 'plain_summary', text: draft.plainEnglishSummary })
+  }
   draft.tldrBullets.slice(0, MAX_STATEMENT_BULLETS).forEach((bullet, index) => {
     statements.push({ id: `bullet_${index + 1}` as StatementId, text: bullet })
   })

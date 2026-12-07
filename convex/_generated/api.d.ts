@@ -51,7 +51,9 @@ import type * as sources_registry from "../sources/registry.js";
 import type * as sources_run from "../sources/run.js";
 import type * as sources_store from "../sources/store.js";
 import type * as studio from "../studio.js";
+import type * as trackerLifecycle from "../trackerLifecycle.js";
 import type * as trackerLinks from "../trackerLinks.js";
+import type * as trackerStats from "../trackerStats.js";
 import type * as trackers from "../trackers.js";
 import type * as validators from "../validators.js";
 
@@ -105,7 +107,9 @@ declare const fullApi: ApiFromModules<{
   "sources/run": typeof sources_run;
   "sources/store": typeof sources_store;
   studio: typeof studio;
+  trackerLifecycle: typeof trackerLifecycle;
   trackerLinks: typeof trackerLinks;
+  trackerStats: typeof trackerStats;
   trackers: typeof trackers;
   validators: typeof validators;
 }>;

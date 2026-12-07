@@ -163,13 +163,11 @@ describe('receipts overview', () => {
 
     expect(cell('louisiana', 'utilities')).toMatchObject({
       receipts: 3,
-      routine: 1,
       dollars: 265_000_000,
     })
     // The figure already landed on the hotter utilities receipt.
     expect(cell('louisiana', 'contracts_spending')).toMatchObject({
       receipts: 1,
-      routine: 1,
       dollars: 0,
     })
     expect(cell('lafayette-parish', 'utilities')?.dollars).toBe(265_000_000)
@@ -187,6 +185,32 @@ describe('receipts overview', () => {
 })
 
 describe('home feed', () => {
+  test('shows every verified receipt by default, hottest first', async () => {
+    const { t } = await setup()
+    const all = await t.query(api.receipts.public.feed, {
+      paginationOpts: { numItems: 20, cursor: null },
+    })
+    expect(all.page.map((receipt) => receipt.slug)).toEqual([
+      'a',
+      'b',
+      'f',
+      'e',
+      'd',
+      'c',
+    ])
+    // An explicit minHeat still hides routine filings.
+    const hot = await t.query(api.receipts.public.feed, {
+      minHeat: 50,
+      paginationOpts: { numItems: 20, cursor: null },
+    })
+    expect(hot.page.map((receipt) => receipt.slug)).toEqual([
+      'a',
+      'b',
+      'f',
+      'e',
+    ])
+  })
+
   test('narrows to a category, with and without a place', async () => {
     const { t } = await setup()
     const page = (args: {

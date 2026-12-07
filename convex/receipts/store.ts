@@ -165,6 +165,91 @@ export const completeDocument = internalMutation({
   },
 })
 
+// A verified receipt with no plain-English summary and its record, for
+// pipeline.backfillPlainSummary. null when there is nothing to fill.
+export const receiptForSummary = internalQuery({
+  args: { receiptId: v.id('receipts') },
+  returns: v.union(
+    v.null(),
+    v.object({
+      receipt: schema.doc('receipts'),
+      document: documentForPipeline,
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const receipt = await ctx.db.get('receipts', args.receiptId)
+    if (
+      !receipt ||
+      receipt.reviewState !== 'verified' ||
+      receipt.plainEnglishSummary !== undefined
+    ) {
+      return null
+    }
+    const document = await ctx.db.get('sourceDocuments', receipt.documentId)
+    const source = document && (await ctx.db.get('sources', document.sourceId))
+    if (!document || !source) return null
+    return {
+      receipt,
+      document: {
+        documentId: document._id,
+        sourceId: source._id,
+        sourceName: source.name,
+        jurisdictionSlug: source.jurisdictionSlug,
+        sourceCategory: source.category,
+        title: document.title,
+        url: document.url,
+        publishedDate: document.publishedDate ?? null,
+        text: document.extractedText,
+        textTruncated: document.extractedTextTruncated,
+      },
+    }
+  },
+})
+
+// The most receipts one backfill reads while looking for missing summaries.
+const SUMMARY_SCAN_LIMIT = 500
+
+export const receiptsMissingSummary = internalQuery({
+  args: { limit: v.number() },
+  returns: v.array(v.id('receipts')),
+  handler: async (ctx, args) => {
+    const limit = Math.min(Math.max(Math.floor(args.limit), 1), 50)
+    const rows = await ctx.db
+      .query('receipts')
+      .withIndex('by_reviewState_and_citizenHeatScore', (q) =>
+        q.eq('reviewState', 'verified'),
+      )
+      .order('desc')
+      .take(SUMMARY_SCAN_LIMIT)
+    return rows
+      .filter((row) => row.plainEnglishSummary === undefined)
+      .slice(0, limit)
+      .map((row) => row._id)
+  },
+})
+
+// Saves a checked summary on a verified receipt that still has none, and
+// adds it to the search text.
+export const setPlainSummary = internalMutation({
+  args: { receiptId: v.id('receipts'), plainEnglishSummary: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const receipt = await ctx.db.get('receipts', args.receiptId)
+    if (
+      !receipt ||
+      receipt.reviewState !== 'verified' ||
+      receipt.plainEnglishSummary !== undefined
+    ) {
+      return false
+    }
+    await ctx.db.patch('receipts', receipt._id, {
+      plainEnglishSummary: args.plainEnglishSummary,
+      searchText: `${receipt.searchText}\n${args.plainEnglishSummary}`,
+    })
+    return true
+  },
+})
+
 // Receipts a reviewer failure left pending, hottest first, for Wave 3 to
 // retry with pipeline.retryReview.
 export const pendingReviews = internalQuery({

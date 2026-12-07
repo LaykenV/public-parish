@@ -12,10 +12,13 @@ import { reviewState } from '../validators'
 import {
   buildExtractionMessages,
   buildRepairMessage,
+  buildSummaryMessage,
   EXTRACTION_JSON_SCHEMA,
   EXTRACTION_PROMPT_VERSION,
   extractionResult,
   MAX_RECEIPTS_PER_DOCUMENT,
+  SUMMARY_JSON_SCHEMA,
+  summaryResult,
 } from './extractionPrompt'
 import type { ExtractionResult, FailedDraft } from './extractionPrompt'
 import {
@@ -27,10 +30,14 @@ import {
 import type { ReviewResult } from './reviewPrompt'
 import { deriveCitations } from './locators'
 import { draftStatements } from './statements'
+import type { Statement } from './statements'
 import type { documentForPipeline } from './store'
 import {
   checkDraft,
+  checkPlainSummary,
+  checkReview,
   decideReviewState,
+  EMPTY_SUMMARY_PROBLEM,
   normalizeDraft,
   slugify,
 } from './validation'
@@ -284,9 +291,15 @@ export async function reviewAndDecide(
   ctx: ActionCtx,
   document: Pick<PipelineDocument, 'documentId' | 'text'>,
   draft: ReceiptDraft,
+  // A receipt saved before the summary existed has none. Its retry is not
+  // flagged for that.
+  options: { summaryOptional?: boolean } = {},
 ): Promise<ReviewedDraft> {
   const statements = draftStatements(draft)
-  const draftProblems = checkDraft(draft, document.text)
+  const draftProblems = checkDraft(draft, document.text).filter(
+    (problem) =>
+      !(options.summaryOptional && problem === EMPTY_SUMMARY_PROBLEM),
+  )
   const decide = (review: ReviewInput) =>
     decideReviewState({
       draft,
@@ -298,8 +311,16 @@ export async function reviewAndDecide(
   if (draftProblems.length > 0) {
     return { decision: decide({ kind: 'skipped' }), reviewModel: null }
   }
-  let review: ReviewInput
-  let reviewModel: string | null = null
+  const { review, reviewModel } = await runReviewer(ctx, document, statements)
+  return { decision: decide(review), reviewModel }
+}
+
+// One call to the reviewer, which never runs on the extraction model.
+async function runReviewer(
+  ctx: ActionCtx,
+  document: Pick<PipelineDocument, 'documentId' | 'text'>,
+  statements: Statement[],
+): Promise<{ review: ReviewInput; reviewModel: string | null }> {
   try {
     const outcome = await completeStructured({
       ctx,
@@ -319,22 +340,27 @@ export async function reviewAndDecide(
       responseValidator: reviewResult,
     })
     if (outcome.outcome === 'success') {
-      review = {
-        kind: 'finished',
-        result: outcome.result.parsed as ReviewResult,
+      return {
+        review: {
+          kind: 'finished',
+          result: outcome.result.parsed as ReviewResult,
+        },
+        reviewModel: outcome.result.modelId,
       }
-      reviewModel = outcome.result.modelId
-    } else {
-      review = {
+    }
+    return {
+      review: {
         kind: 'failed',
         detail: `${outcome.failure.kind}: ${outcome.failure.detail}`,
-      }
-      reviewModel = outcome.failure.modelId
+      },
+      reviewModel: outcome.failure.modelId,
     }
   } catch (error) {
-    review = { kind: 'failed', detail: errorText(error) }
+    return {
+      review: { kind: 'failed', detail: errorText(error) },
+      reviewModel: null,
+    }
   }
-  return { decision: decide(review), reviewModel }
 }
 
 export function receiptFields(
@@ -350,6 +376,9 @@ export function receiptFields(
     jurisdictionSlug: document.jurisdictionSlug,
     category: draft.category,
     headline: draft.headline,
+    ...(draft.plainEnglishSummary.trim().length === 0
+      ? {}
+      : { plainEnglishSummary: draft.plainEnglishSummary }),
     tldrBullets: draft.tldrBullets,
     moneyImpact: {
       summary: draft.moneyImpact.summary,
@@ -399,6 +428,7 @@ export function receiptFields(
     },
     searchText: [
       draft.headline,
+      draft.plainEnglishSummary,
       ...draft.tldrBullets,
       draft.moneyImpact.summary,
       draft.whoIsAffected ?? '',
@@ -420,6 +450,7 @@ export function draftFromReceipt(receipt: Doc<'receipts'>): ReceiptDraft {
   return {
     headline: receipt.headline,
     category: receipt.category,
+    plainEnglishSummary: receipt.plainEnglishSummary ?? '',
     tldrBullets: receipt.tldrBullets,
     moneyImpact: {
       amountUsd: receipt.moneyImpact.amountUsd ?? null,
@@ -466,6 +497,7 @@ export const retryReview = internalAction({
       ctx,
       { documentId: found.receipt.documentId, text: found.documentText },
       draft,
+      { summaryOptional: found.receipt.plainEnglishSummary === undefined },
     )
     const { decision } = reviewed
     const applied = await ctx.runMutation(
@@ -491,6 +523,146 @@ export const retryReview = internalAction({
     }
   },
 })
+
+export const summaryBackfillResult = v.object({
+  status: v.union(
+    v.literal('updated'),
+    v.literal('skipped'),
+    v.literal('rejected'),
+    v.literal('failed'),
+  ),
+  detail: v.string(),
+})
+type SummaryBackfillResult = Infer<typeof summaryBackfillResult>
+
+// Writes the plain-English summary for one verified receipt saved before
+// summaries existed. The receipt keeps its slug, citations, and every other
+// field, so links from videos keep working. The extraction model writes
+// only the summary, code checks its length and dollar figures, and the
+// reviewer checks it against the record like any other statement. Nothing
+// is saved unless all of that passes. Spends from the sources allowance.
+//   npx convex run receipts/pipeline:backfillPlainSummary '{"receiptId":"..."}'
+export const backfillPlainSummary = internalAction({
+  args: { receiptId: v.id('receipts') },
+  returns: summaryBackfillResult,
+  handler: async (ctx, args): Promise<SummaryBackfillResult> =>
+    await backfillSummaryFor(ctx, args.receiptId),
+})
+
+// The same for up to `limit` verified receipts with no summary, hottest
+// first, one at a time.
+//   npx convex run receipts/pipeline:backfillPlainSummaries '{"limit":10}'
+export const backfillPlainSummaries = internalAction({
+  args: { limit: v.number() },
+  returns: v.object({
+    updated: v.number(),
+    rejected: v.number(),
+    failed: v.number(),
+    skipped: v.number(),
+  }),
+  handler: async (ctx, args) => {
+    const ids = await ctx.runQuery(
+      internal.receipts.store.receiptsMissingSummary,
+      { limit: args.limit },
+    )
+    const counts = { updated: 0, rejected: 0, failed: 0, skipped: 0 }
+    for (const receiptId of ids) {
+      const result = await backfillSummaryFor(ctx, receiptId)
+      counts[result.status] += 1
+    }
+    return counts
+  },
+})
+
+async function backfillSummaryFor(
+  ctx: ActionCtx,
+  receiptId: Id<'receipts'>,
+): Promise<SummaryBackfillResult> {
+  const found = await ctx.runQuery(internal.receipts.store.receiptForSummary, {
+    receiptId,
+  })
+  if (found === null) {
+    return {
+      status: 'skipped',
+      detail: 'The receipt is missing, not verified, or already has a summary.',
+    }
+  }
+  const { receipt, document } = found
+  const fence = randomCode()
+  let summary: string
+  try {
+    const outcome = await completeStructured({
+      ctx,
+      label: {
+        scope: 'sources',
+        role: 'MODEL_PRIMARY',
+        purpose: 'receipt_extraction',
+        documentId: document.documentId,
+      },
+      request: {
+        messages: [
+          ...buildExtractionMessages(
+            {
+              sourceName: document.sourceName,
+              jurisdictionSlug: document.jurisdictionSlug,
+              sourceCategory: document.sourceCategory,
+              title: document.title,
+              url: document.url,
+              publishedDate: document.publishedDate,
+              text: document.text,
+              textTruncated: document.textTruncated,
+            },
+            fence,
+          ),
+          buildSummaryMessage(draftFromReceipt(receipt), fence),
+        ],
+        schemaName: 'receipt_summary',
+        jsonSchema: SUMMARY_JSON_SCHEMA,
+        reasoningEffort: EXTRACTION_REASONING_EFFORT,
+        maxCompletionTokens: EXTRACTION_MAX_COMPLETION_TOKENS,
+      },
+      responseValidator: summaryResult,
+    })
+    if (outcome.outcome === 'failed') {
+      return {
+        status: 'failed',
+        detail: `Extraction ${outcome.failure.kind}: ${outcome.failure.detail}`,
+      }
+    }
+    summary = (
+      outcome.result.parsed as Infer<typeof summaryResult>
+    ).plainEnglishSummary.trim()
+  } catch (error) {
+    return { status: 'failed', detail: errorText(error) }
+  }
+
+  const problems = checkPlainSummary(summary, document.text)
+  if (problems.length > 0) {
+    return { status: 'rejected', detail: problems.join(' ') }
+  }
+  const statements: Statement[] = [{ id: 'plain_summary', text: summary }]
+  const { review } = await runReviewer(ctx, document, statements)
+  if (review.kind !== 'finished') {
+    return {
+      status: 'failed',
+      detail: review.kind === 'failed' ? review.detail : 'Review did not run.',
+    }
+  }
+  const checked = checkReview(review.result, statements, document.text)
+  if (checked.problems.length > 0) {
+    return { status: 'rejected', detail: checked.problems.join(' ') }
+  }
+  const saved = await ctx.runMutation(internal.receipts.store.setPlainSummary, {
+    receiptId,
+    plainEnglishSummary: summary,
+  })
+  return saved
+    ? { status: 'updated', detail: summary }
+    : {
+        status: 'skipped',
+        detail: 'The receipt changed while the summary was written.',
+      }
+}
 
 // A random code for attempt IDs and for the marker lines around untrusted
 // text, so a document cannot fake the end of its own fence.

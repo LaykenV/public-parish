@@ -1,11 +1,13 @@
 import { Link } from '@tanstack/react-router'
-import { useQuery } from 'convex/react'
+import { useAction, useQuery } from 'convex/react'
 
 import { api } from '../../../convex/_generated/api'
 import { AlertSignup } from '../../components/alert-signup'
+import { InlineAsk } from '../../components/inline-ask'
 import { EntryPlaceholders, ReceiptEntry } from '../../components/receipt-entry'
 import { PageTitle, Section } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
+import { browserToken } from '../../lib/browser'
 import { formatAmountCompact } from '../../lib/format'
 import { CATEGORY_LABELS, PLACE_SHORT } from '../../lib/labels'
 import type { Tracker } from '../../lib/types'
@@ -40,21 +42,28 @@ export function TrackerPage({
   }
   return (
     <article>
-      <span className="chip">
-        {PLACE_SHORT[tracker.jurisdictionSlug]} ·{' '}
-        {CATEGORY_LABELS[tracker.category]}
-      </span>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="chip">
+          {PLACE_SHORT[tracker.jurisdictionSlug]} ·{' '}
+          {CATEGORY_LABELS[tracker.category]}
+        </span>
+        {tracker.archivedAt === undefined ? null : (
+          <span className="chip">No new records lately</span>
+        )}
+      </div>
       <div className="mt-4">
         <PageTitle>{tracker.title}</PageTitle>
       </div>
       <TrackerArt
         category={tracker.category}
         className="mt-6 rounded-(--radius-card) border border-line"
+        coverUrl={tracker.coverUrl}
         eager
         slug={tracker.slug}
       />
       <Scoreboard tracker={tracker} />
       <p className="reading mt-10">{tracker.summaryPlainEnglish}</p>
+      <TrackerAsk slug={tracker.slug} />
       <section
         aria-labelledby="tracker-alerts"
         className="panel-violet mt-12 p-6"
@@ -75,6 +84,27 @@ export function TrackerPage({
       </section>
       <TrackerReceipts slug={tracker.slug} />
     </article>
+  )
+}
+
+const TRACKER_STARTERS = [
+  'What is the latest?',
+  'How much money is involved?',
+  'What happens next?',
+]
+
+function TrackerAsk({ slug }: { slug: string }) {
+  const ask = useAction(api.ask.askAboutTracker)
+  return (
+    <InlineAsk
+      lede="Answers come only from the checked receipts on this story."
+      linkReceipts
+      onAsk={(question) =>
+        ask({ trackerSlug: slug, question, browserToken: browserToken() })
+      }
+      starters={TRACKER_STARTERS}
+      title="Ask about this story"
+    />
   )
 }
 

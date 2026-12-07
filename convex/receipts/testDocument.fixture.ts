@@ -18,6 +18,8 @@ export function cleanDraft(
   return {
     headline: 'Parish pays $1.25 million to repave Main Street',
     category: 'contracts_spending',
+    plainEnglishSummary:
+      'The Parish Council hired Gulf Paving LLC to repave Main Street. The work runs from First to Fifth Avenue and begins February 1, 2027.',
     tldrBullets: [
       'The Parish Council hired Gulf Paving LLC for $1,250,000.',
       'The work covers Main Street from First to Fifth Avenue.',
@@ -62,6 +64,7 @@ export function cleanDraft(
 // A passage from TEST_DOCUMENT_TEXT for each kind of statement, so a stubbed
 // reviewer can answer for every ID with text that is really there.
 const PASSAGES: Partial<Record<StatementId, string>> = {
+  plain_summary: 'to repave Main Street between First and Fifth Avenue',
   deadline: 'A public hearing on the second phase is set for January 15, 2027',
   bullet_2: 'to repave Main Street between First and Fifth Avenue',
   who_affected: 'to repave Main Street between First and Fifth Avenue',

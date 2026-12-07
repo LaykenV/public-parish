@@ -1,6 +1,6 @@
 import { Link, useNavigate } from '@tanstack/react-router'
 import { usePaginatedQuery, useQuery } from 'convex/react'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 
 import { api } from '../../../convex/_generated/api'
 import type {
@@ -157,19 +157,7 @@ export function HomePage({
             </button>
           </p>
         ) : null}
-        <Feed
-          capped={overview?.capped ?? false}
-          place={place}
-          routine={
-            summary
-              ? activeTopic
-                ? (summary.categories.find((c) => c.category === activeTopic)
-                    ?.routine ?? 0)
-                : summary.routine
-              : undefined
-          }
-          topic={activeTopic}
-        >
+        <Feed place={place} topic={activeTopic}>
           <div
             aria-label="Filter by place"
             className="scroll-row -mx-4 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0"
@@ -266,7 +254,11 @@ function TrackerCards({ overview }: { overview: Overview | undefined }) {
             params={{ slug: tracker.slug }}
             to="/tracker/$slug"
           >
-            <TrackerArt category={tracker.category} slug={tracker.slug} />
+            <TrackerArt
+              category={tracker.category}
+              coverUrl={tracker.coverUrl}
+              slug={tracker.slug}
+            />
             <span className="flex flex-1 flex-col items-start gap-3 p-5">
               <span className="text-[18px] leading-[1.3] font-[650] tracking-[-0.02em]">
                 {tracker.title}
@@ -295,60 +287,34 @@ function TrackerCards({ overview }: { overview: Overview | undefined }) {
   )
 }
 
+// Every verified receipt, hottest first. Major ones carry a highlight, and
+// routine filings follow below them.
 function Feed({
   place,
   topic,
-  routine,
-  capped,
   children,
 }: {
   place: JurisdictionSlug | undefined
   topic: ReceiptCategory | undefined
-  routine: number | undefined
-  // The overview hit its read limit, so `routine` may be short. The toggle
-  // then always shows, without a count.
-  capped: boolean
   // The place and topic filters, between the title and the list.
   children: React.ReactNode
 }) {
-  const [showRoutine, setShowRoutine] = useState(false)
   const { results, status, loadMore } = usePaginatedQuery(
     api.receipts.public.feed,
     {
       ...(place ? { jurisdictionSlug: place } : {}),
       ...(topic ? { category: topic } : {}),
-      minHeat: showRoutine ? 1 : 50,
     },
     { initialNumItems: PAGE_SIZE },
   )
-  const hasRoutine = routine !== undefined && routine > 0
   return (
-    <Section
-      aside={
-        showRoutine || hasRoutine || capped ? (
-          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-[15px] text-ink-soft">
-            <input
-              checked={showRoutine}
-              className="size-[18px] accent-violet"
-              onChange={(event) => setShowRoutine(event.target.checked)}
-              type="checkbox"
-            />
-            Show routine filings
-            {hasRoutine && !capped ? ` (${routine})` : ''}
-          </label>
-        ) : null
-      }
-      className=""
-      title="Receipts"
-    >
+    <Section className="" title="Receipts">
       <div className="mb-6">{children}</div>
       {status === 'LoadingFirstPage' ? (
         <EntryPlaceholders />
       ) : results.length === 0 ? (
         <p className="panel px-5 py-8 text-center text-[17px] text-ink-soft">
-          {(hasRoutine || capped) && !showRoutine
-            ? 'Nothing major here yet. Routine filings are one tap away.'
-            : 'No checked receipts here yet.'}
+          No checked receipts here yet.
         </p>
       ) : (
         <>
