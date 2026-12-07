@@ -23,6 +23,7 @@ import type { Deadline } from '../../lib/labels'
 import type { PublicReceipt } from '../../lib/types'
 import { distinctBullets } from './distinct-bullets'
 import { Proof } from './proof'
+import { receiptStartersFor } from './receipt-starters'
 import { ShareActions } from './share-actions'
 
 export function ReceiptPage({
@@ -102,7 +103,7 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
         </Section>
       ) : null}
       {note ? <HowItWorks note={note} /> : null}
-      <ReceiptAsk slug={receipt.slug} />
+      <ReceiptAsk receipt={receipt} />
       <PartOf trackerIds={receipt.trackerIds} />
       <Proof citations={receipt.citations} />
       <ShareActions receipt={receipt} />
@@ -257,14 +258,9 @@ function HowItWorks({ note }: { note: ContextNote }) {
   )
 }
 
-const RECEIPT_STARTERS = [
-  'Who pays for this?',
-  'What happens next?',
-  'What else is in this record?',
-]
-
-function ReceiptAsk({ slug }: { slug: string }) {
+function ReceiptAsk({ receipt }: { receipt: PublicReceipt }) {
   const ask = useAction(api.ask.askAboutReceipt)
+  const slug = receipt.slug
   return (
     <InlineAsk
       lede="Answers come straight from the official record."
@@ -272,7 +268,7 @@ function ReceiptAsk({ slug }: { slug: string }) {
       onAsk={(question) =>
         ask({ receiptSlug: slug, question, browserToken: browserToken() })
       }
-      starters={RECEIPT_STARTERS}
+      starters={receiptStartersFor(receipt)}
       title="Ask about this record"
     />
   )

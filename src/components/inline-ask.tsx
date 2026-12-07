@@ -1,8 +1,10 @@
 import { Link } from '@tanstack/react-router'
 import { useId, useState } from 'react'
 
+import { plainQuote } from '../features/receipt/plain-quote'
 import { errorMessage } from '../lib/browser'
 import type { AskResult } from '../lib/types'
+import { AskButton, AskPending } from './ask-button'
 import { ExternalLink } from './external-link'
 
 // A small Ask box for one receipt or one tracker. The caller runs the
@@ -93,13 +95,10 @@ export function InlineAsk({
             placeholder="Type a question"
             value={question}
           />
-          <button
-            className="btn btn-primary flex-none"
-            disabled={pending !== null || question.trim().length < 3}
-            type="submit"
-          >
-            Ask
-          </button>
+          <AskButton
+            busy={pending !== null}
+            disabled={question.trim().length < 3}
+          />
         </div>
         {error ? (
           <p className="mt-2 text-[15px] font-[550] text-alert" role="alert">
@@ -110,10 +109,10 @@ export function InlineAsk({
       <div aria-live="polite">
         {pending ? (
           <div className="mt-6 rounded-[12px] bg-surface p-4 sm:p-5">
-            <p className="text-[16px] font-[650]">{pending}</p>
-            <p className="mt-1 text-[15px] text-ink-soft">
-              Checking the record.
-            </p>
+            <AskPending
+              label="Checking the official record…"
+              question={pending}
+            />
           </div>
         ) : answer ? (
           <Answer
@@ -156,7 +155,7 @@ function Answer({
                 </Link>
               ) : null}
               <blockquote className="mt-1 border-l-2 border-violet-line pl-3 text-[15px] leading-[1.6] text-ink-soft [overflow-wrap:anywhere]">
-                “{citation.quote}”
+                “{plainQuote(citation.quote)}”
               </blockquote>
               <ExternalLink
                 className="mt-1 inline-flex min-h-11 items-center text-[15px] font-[600]"

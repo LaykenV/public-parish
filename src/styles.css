@@ -276,6 +276,39 @@
     opacity: 1;
   }
 
+  /* A button with work in progress stays violet and keeps its size: the
+     label hides in place and a spinner sits on top of it. */
+  .btn-primary[aria-busy='true']:disabled {
+    background: var(--color-violet);
+    color: #fff;
+  }
+
+  .btn-busy-label {
+    display: grid;
+    place-items: center;
+  }
+
+  .btn-busy-label > * {
+    grid-area: 1 / 1;
+  }
+
+  .spinner {
+    display: inline-block;
+    width: 1.1em;
+    height: 1.1em;
+    flex: none;
+    border: 2px solid currentcolor;
+    border-right-color: transparent;
+    border-radius: 9999px;
+    animation: pp-spin 0.7s linear infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .spinner {
+      animation-duration: 1.6s;
+    }
+  }
+
   /* A text-only action, with a full-size hit area. */
   .link-quiet {
     display: inline-flex;
@@ -574,6 +607,12 @@
 
   .scroll-row::-webkit-scrollbar {
     display: none;
+  }
+}
+
+@keyframes pp-spin {
+  to {
+    transform: rotate(360deg);
   }
 }
 

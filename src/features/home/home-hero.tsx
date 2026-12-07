@@ -46,6 +46,7 @@ export function HomeHero({
   return (
     <section aria-label="Introduction" className="hero-band">
       <div aria-hidden="true" className="hero-backdrop">
+        <div className="hero-glow" />
         <div className="hero-dots" />
         <svg className="hero-state" viewBox="0 0 260 240">
           <path d={LOUISIANA_OUTLINE_PATH} />

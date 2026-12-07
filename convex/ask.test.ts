@@ -2,8 +2,9 @@ import rateLimiterTest from '@convex-dev/rate-limiter/test'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
-import { api } from './_generated/api'
-import { limitWords, recordExcerpt } from './ask'
+import { api, internal } from './_generated/api'
+import type { Doc } from './_generated/dataModel'
+import { MAX_RESULTS, limitWords, recordExcerpt } from './ask'
 import {
   overrideGatewayTokenMinterForTests,
   resetGatewayTokenMinterForTests,
@@ -142,7 +143,30 @@ async function setup() {
   return t
 }
 
-const logs = (t: Awaited<ReturnType<typeof setup>>) =>
+type Harness = Awaited<ReturnType<typeof setup>>
+
+// Adds a verified receipt that reuses the seeded source and document.
+async function addReceipt(
+  t: Harness,
+  fields: Pick<
+    Doc<'receipts'>,
+    'slug' | 'headline' | 'jurisdictionSlug' | 'category' | 'searchText'
+  > &
+    Partial<Doc<'receipts'>>,
+) {
+  await t.run(async (ctx) => {
+    const seed = (await ctx.db.query('receipts').first())!
+    const { _id: _seedId, _creationTime: _seedTime, ...base } = seed
+    await ctx.db.insert('receipts', {
+      ...base,
+      trackerIds: [],
+      citizenHeatScore: 50,
+      ...fields,
+    })
+  })
+}
+
+const logs = (t: Harness) =>
   t.run(async (ctx) => await ctx.db.query('askLogs').collect())
 
 beforeEach(() => {
@@ -159,18 +183,50 @@ afterEach(() => {
 })
 
 describe('ask', () => {
-  test('no matching receipts means no model call', async () => {
+  test('a place with no receipts on file means no model call', async () => {
     const calls = stubModel({ answer: 'x', usedSlugs: [] })
     const t = await setup()
     const result = await t.action(api.ask.ask, {
       question: 'What about the zoo budget?',
       browserToken: BROWSER,
+      jurisdictionSlug: 'rapides-parish',
     })
     expect(result).toMatchObject({ outcome: 'no_receipts', citations: [] })
     expect(calls).toHaveLength(0)
     expect((await logs(t)).map((row) => row.outcome)).toEqual(['no_receipts'])
   })
 
+  test('the ITEP starter reads tax break receipts that never say ITEP', async () => {
+    const calls = stubModel({
+      answer:
+        'Entergy seeks a $57,037,500 first-year tax break in St. Charles Parish. The state board has not voted yet.',
+      usedSlugs: ['entergy-st-charles-tax-break'],
+    })
+    const t = await setup()
+    await addReceipt(t, {
+      slug: 'entergy-st-charles-tax-break',
+      headline:
+        'Entergy seeks $57,037,500 first-year tax break in St. Charles Parish',
+      jurisdictionSlug: 'louisiana',
+      category: 'tax_breaks',
+      status: 'proposed',
+      searchText:
+        'Entergy 80% ad valorem tax relief 20260133-ITE St. Charles first year',
+    })
+    const result = await t.action(api.ask.ask, {
+      question: 'Who got the biggest ITEP tax breaks recently?',
+      browserToken: BROWSER,
+    })
+    expect(result.outcome).toBe('answered')
+    expect(result.citations.map((citation) => citation.slug)).toEqual([
+      'entergy-st-charles-tax-break',
+    ])
+    // The tax break leads what the model reads.
+    const sent = JSON.stringify(calls[0].messages)
+    expect(sent.indexOf('entergy-st-charles-tax-break')).toBeLessThan(
+      sent.indexOf('entergy-rate-increase'),
+    )
+  })
   test('an invented citation is dropped and the real one is kept', async () => {
     const calls = stubModel({
       answer: 'Entergy bills go up about $5 a month.',
@@ -209,6 +265,103 @@ describe('ask', () => {
     })
     expect(result).toMatchObject({ outcome: 'refused', citations: [] })
     expect(result.answer).not.toContain('$90')
+  })
+})
+
+describe('retrieve', () => {
+  const retrieve = (
+    t: Harness,
+    question: string,
+    jurisdictionSlug?: Doc<'receipts'>['jurisdictionSlug'],
+  ) =>
+    t.query(internal.ask.retrieve, {
+      question,
+      ...(jurisdictionSlug ? { jurisdictionSlug } : {}),
+    })
+
+  test('a place named in the question pulls its receipts first', async () => {
+    const t = await setup()
+    await addReceipt(t, {
+      slug: 'lafayette-drainage',
+      headline: 'Lafayette dedicates $29 million for drainage',
+      jurisdictionSlug: 'lafayette-parish',
+      category: 'coastal_infra',
+      citizenHeatScore: 40,
+      searchText: 'drainage flood projects capital budget',
+    })
+    const found = await retrieve(
+      t,
+      "What's happening in Lafayette Parish this month?",
+    )
+    expect(found.map((receipt) => receipt.slug)).toEqual([
+      'lafayette-drainage',
+      // Only two receipts exist, so the hottest one fills in after it.
+      'entergy-rate-increase',
+    ])
+  })
+
+  test('a broad question still gets the hottest receipts', async () => {
+    const t = await setup()
+    const found = await retrieve(t, "What's the biggest thing happening now?")
+    expect(found.map((receipt) => receipt.slug)).toEqual([
+      'entergy-rate-increase',
+    ])
+  })
+
+  test('a place the caller passes limits every read', async () => {
+    const t = await setup()
+    await addReceipt(t, {
+      slug: 'rapides-budget',
+      headline: 'Rapides Parish 2027 operating budget on the agenda',
+      jurisdictionSlug: 'rapides-parish',
+      category: 'contracts_spending',
+      searchText: 'Rapides operating budget 2027',
+    })
+    // The question is about electric bills statewide, but the page asks
+    // only about Rapides.
+    const found = await retrieve(
+      t,
+      'Why are Entergy electric bills going up?',
+      'rapides-parish',
+    )
+    expect(found.map((receipt) => receipt.slug)).toEqual(['rapides-budget'])
+  })
+
+  test('category matches outrank hotter receipts and the list stays bounded', async () => {
+    const t = await setup()
+    for (let index = 0; index < 14; index += 1) {
+      await addReceipt(t, {
+        slug: `audit-${index}`,
+        headline: `Audit finding number ${index}`,
+        jurisdictionSlug: 'louisiana',
+        category: 'audit_waste',
+        citizenHeatScore: 10 + index,
+        searchText: `report number ${index}`,
+      })
+    }
+    const found = await retrieve(t, 'Latest parish audit findings?')
+    expect(found).toHaveLength(MAX_RESULTS)
+    expect(found.map((receipt) => receipt.slug)).not.toContain(
+      'entergy-rate-increase',
+    )
+    // Hottest audit first.
+    expect(found[0].slug).toBe('audit-13')
+  })
+
+  test('receipts that are not verified never come back', async () => {
+    const t = await setup()
+    await addReceipt(t, {
+      slug: 'pending-tax-break',
+      headline: 'Pending tax break',
+      jurisdictionSlug: 'louisiana',
+      category: 'tax_breaks',
+      reviewState: 'pending',
+      searchText: 'tax break exemption',
+    })
+    const found = await retrieve(t, 'Any tax breaks?')
+    expect(found.map((receipt) => receipt.slug)).toEqual([
+      'entergy-rate-increase',
+    ])
   })
 })
 
