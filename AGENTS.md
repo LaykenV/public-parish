@@ -32,7 +32,11 @@ still runs v1 until the cutover.
 - Every published claim resolves to a stored source document and a precise
   citation: the quote, the page or section, and the URL. No evidence, no claim.
 - Don't take sides. Never recommend a vote.
-- Ask answers only from published receipts.
+- Ask states a specific filing, vote, company action, or dollar figure only
+  from published receipts, their trackers, or the record behind a receipt.
+  It may explain general Louisiana process (ITEP, LPSC rate cases, public
+  comment) from the checked notes in `convex/civicContext.ts`, and labels
+  that as background.
 - No secrets or subscriber data in logs, docs, or the client.
 - Anything residents read is at an 8th-grade level. Lead with dollars and
   bills. No parliamentary jargon.

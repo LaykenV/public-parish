@@ -1,6 +1,12 @@
 import { describe, expect, test } from 'vitest'
 
-import { MAX_SEARCH_TERMS, parseQuestion, questionWords } from './askQuery'
+import {
+  MAX_SEARCH_TERMS,
+  MAX_SIGNAL_TERMS,
+  parseQuestion,
+  questionWords,
+  signalTerms,
+} from './askQuery'
 
 describe('questionWords', () => {
   test('lowercases, drops apostrophes and keeps dollar figures whole', () => {
@@ -98,5 +104,40 @@ describe('parseQuestion', () => {
     const terms = parseQuestion(question).terms.split(' ')
     expect(terms).toHaveLength(MAX_SEARCH_TERMS)
     expect(new Set(terms).size).toBe(MAX_SEARCH_TERMS)
+  })
+
+  test('conversational filler is not searched', () => {
+    expect(
+      parseQuestion('Tell me about the Meta data center in Richland Parish'),
+    ).toEqual({
+      terms: 'meta data center richland',
+      categories: ['industry_land'],
+      jurisdictionSlug: undefined,
+    })
+    expect(
+      parseQuestion(
+        "Please explain how Louisiana's utility rate hikes work and what they mean for people",
+      ).terms,
+    ).toBe('utility rate hikes they')
+  })
+})
+
+describe('signalTerms', () => {
+  test('picks the longest words first, at least four letters', () => {
+    expect(signalTerms('meta data center richland')).toEqual([
+      'richland',
+      'center',
+      'meta',
+      'data',
+    ])
+    expect(signalTerms('itep tax breaks')).toEqual(['breaks', 'itep'])
+  })
+
+  test('caps the words and skips one-word terms and dollar figures', () => {
+    expect(
+      signalTerms('entergy spacex amazon charles vermilion bossier'),
+    ).toHaveLength(MAX_SIGNAL_TERMS)
+    expect(signalTerms('richland')).toEqual([])
+    expect(signalTerms('$57,037,500 entergy')).toEqual(['entergy'])
   })
 })

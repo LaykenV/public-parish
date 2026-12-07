@@ -19,9 +19,14 @@ export const MAX_SEARCH_TERMS = 16
 // A question that trips many categories reads the first three it names.
 export const MAX_CATEGORIES = 3
 
+// Words that say nothing about which record fits. Conversational filler
+// ("tell", "explain", "how does it work") goes too, so "Tell me about the
+// Meta data center" searches "meta data center", not "tell".
 const STOP_WORDS = new Set([
   'a',
   'about',
+  'affect',
+  'affects',
   'all',
   'an',
   'and',
@@ -34,14 +39,18 @@ const STOP_WORDS = new Set([
   'biggest',
   'by',
   'can',
+  'could',
   'did',
   'do',
   'does',
+  'explain',
+  'find',
   'for',
   'from',
   'get',
   'gets',
   'getting',
+  'give',
   'going',
   'got',
   'happen',
@@ -56,10 +65,16 @@ const STOP_WORDS = new Set([
   'it',
   'its',
   'latest',
+  'list',
   'louisiana',
+  'louisianas',
+  'many',
   'me',
+  'mean',
+  'means',
   'month',
   'most',
+  'much',
   'my',
   'new',
   'now',
@@ -69,17 +84,23 @@ const STOP_WORDS = new Set([
   'our',
   'parish',
   'parishes',
+  'people',
+  'please',
   'recent',
   'recently',
+  'residents',
   'right',
   's',
+  'should',
+  'show',
   'so',
+  'tell',
+  'that',
   'the',
   'there',
   'thing',
   'things',
   'this',
-  'that',
   'to',
   'up',
   'was',
@@ -95,6 +116,10 @@ const STOP_WORDS = new Set([
   'why',
   'will',
   'with',
+  'work',
+  'working',
+  'works',
+  'would',
   'year',
   'you',
 ])
@@ -253,4 +278,28 @@ export function parseQuestion(question: string): AskQuery {
     .join(' ')
 
   return { terms, categories, jurisdictionSlug: place?.[1] }
+}
+
+// The most single words Ask also searches one at a time.
+export const MAX_SIGNAL_TERMS = 4
+// Shorter words are too common to search alone.
+const MIN_SIGNAL_LENGTH = 4
+
+// The question's highest-signal words, longest first: up to
+// MAX_SIGNAL_TERMS words of at least MIN_SIGNAL_LENGTH characters. Empty
+// when the terms have fewer than two words, since the full search already
+// covers one. Dollar figures stay out, since search text spells them many
+// ways.
+export function signalTerms(terms: string): Array<string> {
+  const words = terms.split(' ').filter((word) => word.length > 0)
+  if (words.length < 2) return []
+  return words
+    .filter((word) => word.length >= MIN_SIGNAL_LENGTH && /^[a-z]/.test(word))
+    .map((word, at) => ({ word, at }))
+    .sort(
+      (left, right) =>
+        right.word.length - left.word.length || left.at - right.at,
+    )
+    .slice(0, MAX_SIGNAL_TERMS)
+    .map((entry) => entry.word)
 }

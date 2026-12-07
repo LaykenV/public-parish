@@ -20,3 +20,8 @@ export function parseQuestion(value: unknown): string | undefined {
 export function canAsk(question: string): boolean {
   return question.trim().length >= MIN_QUESTION
 }
+
+// An answered question with no receipt behind it is civic background, such
+// as what ITEP is. Say so instead of showing an empty sources list.
+export const BACKGROUND_NOTE =
+  'General background on how Louisiana government works. No record on file is cited.'

@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { useId, useState } from 'react'
 
+import { BACKGROUND_NOTE } from '../features/ask/prefill'
 import { plainQuote } from '../features/receipt/plain-quote'
 import { errorMessage } from '../lib/browser'
 import type { AskResult } from '../lib/types'
@@ -142,6 +143,9 @@ function Answer({
     >
       <p className="text-[16px] font-[650]">{question}</p>
       <p className="reading mt-2 whitespace-pre-line">{result.answer}</p>
+      {answered && result.citations.length === 0 ? (
+        <p className="mt-3 text-[15px] text-ink-soft">{BACKGROUND_NOTE}</p>
+      ) : null}
       {answered
         ? result.citations.map((citation) => (
             <div className="mt-4" key={citation.slug}>
