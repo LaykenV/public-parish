@@ -263,17 +263,16 @@ export type Candidate = {
   trackerBoost: number
 }
 
-// How well a receipt fits the question. A tracker the question names
-// counts most, since its receipts are the story the resident means. A
-// category or place counts more than one word match, since searchText
-// rarely uses the words residents do ("ITEP", "happening"), but several
-// distinct words add up.
+// How well a receipt fits the question. A receipt that matches the full
+// question or several distinct words (such as "Entergy" + "Charles" on a
+// St. Charles tax break) outranks a receipt that only shares one category
+// or tracker word (such as generic Entergy utility filings).
 const fit = (candidate: Candidate) =>
   candidate.trackerBoost +
   (candidate.categoryMatch ? 2 : 0) +
   (candidate.placeMatch ? 2 : 0) +
-  (candidate.searchHit ? 1 : 0) +
-  Math.min(candidate.termHits, 3)
+  (candidate.searchHit ? 4 : 0) +
+  Math.min(candidate.termHits, 4) * 2
 
 // Best fit first, then hottest, then newest.
 export function rankCandidates(candidates: Array<Candidate>): Array<Candidate> {
