@@ -97,7 +97,7 @@ function TrackerAsk({ slug }: { slug: string }) {
   const ask = useAction(api.ask.askAboutTracker)
   return (
     <InlineAsk
-      lede="Answers come only from the checked receipts on this story."
+      lede="Answers come only from the official records on this story."
       linkReceipts
       onAsk={(question) =>
         ask({ trackerSlug: slug, question, browserToken: browserToken() })

@@ -160,7 +160,7 @@ test('the hero card holds the place picker, the shortcuts and the Ask bar', asyn
   ).toBeVisible()
   await expect(ask.getByRole('button', { name: 'Ask' })).toBeVisible()
   await expect(
-    hero.getByText('Answers come only from published receipts.'),
+    hero.getByText('Answers come only from official records on file.'),
   ).toBeVisible()
 
   // The card is the only place chooser. Receipts keeps the topic filter.
@@ -511,6 +511,21 @@ test('a receipt page offers Ask about this record', async ({ page }) => {
     ask.getByRole('button', { name: 'What happens next?' }),
   ).toBeVisible()
   await expect(ask.getByRole('button', { name: 'Ask' })).toBeDisabled()
+})
+
+test('the proof quotes the record with no badge and no table pipes', async ({
+  page,
+}) => {
+  const path = await firstReceiptPath(page)
+  await page.goto(path)
+  const proof = page.getByRole('region', { name: 'The proof' })
+  await expect(
+    proof.getByText('Quoted directly from the official record.'),
+  ).toBeVisible({ timeout: 20_000 })
+  await expect(page.getByText('Verified', { exact: true })).toHaveCount(0)
+  for (const quote of await proof.locator('blockquote').allTextContents()) {
+    expect(quote).not.toMatch(/^“\s*\|/)
+  }
 })
 
 test('a tracker page offers Ask about this story', async ({ page }) => {

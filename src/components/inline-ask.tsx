@@ -51,16 +51,13 @@ export function InlineAsk({
   return (
     <section
       aria-labelledby={`${id}-title`}
-      className="card mt-12 p-5 sm:p-6"
+      className="mt-12 border-t border-line pt-10"
       data-testid="inline-ask"
     >
-      <h2
-        className="text-[19px] font-[650] tracking-[-0.015em]"
-        id={`${id}-title`}
-      >
+      <h2 className="title-section" id={`${id}-title`}>
         {title}
       </h2>
-      <p className="mt-1 text-[15px] text-ink-soft">{lede}</p>
+      <p className="mt-1 text-[16px] text-ink-soft">{lede}</p>
       <div className="mt-4 flex flex-wrap gap-2">
         {starters.map((starter) => (
           <button
@@ -112,7 +109,7 @@ export function InlineAsk({
       </form>
       <div aria-live="polite">
         {pending ? (
-          <div className="mt-5 rounded-[12px] bg-surface p-4">
+          <div className="mt-6 rounded-[12px] bg-surface p-4 sm:p-5">
             <p className="text-[16px] font-[650]">{pending}</p>
             <p className="mt-1 text-[15px] text-ink-soft">
               Checking the record.
@@ -142,7 +139,7 @@ function Answer({
   const answered = result.outcome === 'answered'
   return (
     <div
-      className={`mt-5 rounded-[12px] p-4 ${answered ? 'bg-violet-tint' : 'bg-surface'}`}
+      className={`mt-6 rounded-[12px] p-4 sm:p-5 ${answered ? 'bg-violet-tint' : 'bg-surface'}`}
     >
       <p className="text-[16px] font-[650]">{question}</p>
       <p className="reading mt-2 whitespace-pre-line">{result.answer}</p>

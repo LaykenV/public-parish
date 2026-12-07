@@ -199,6 +199,33 @@
     }
   }
 
+  /* A row in a list split by hairlines, with no box around it. On hover the
+     title turns violet and the arrow moves a little to the right. */
+  .row-link {
+    color: var(--color-ink);
+    text-decoration: none;
+    transition: color 140ms ease;
+  }
+
+  .row-link-arrow {
+    color: var(--color-ink-soft);
+    font-size: 18px;
+    transition:
+      color 140ms ease,
+      translate 140ms ease;
+  }
+
+  @media (hover: hover) {
+    .row-link:hover {
+      color: var(--color-violet-deep);
+    }
+
+    .row-link:hover .row-link-arrow {
+      color: var(--color-violet);
+      translate: 3px 0;
+    }
+  }
+
   .btn {
     display: inline-flex;
     min-height: 48px;
