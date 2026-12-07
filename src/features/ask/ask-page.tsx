@@ -11,7 +11,7 @@ import { browserToken, errorMessage } from '../../lib/browser'
 import { PLACE_LABELS } from '../../lib/labels'
 import type { AskResult } from '../../lib/types'
 import { plainQuote } from '../receipt/plain-quote'
-import { MAX_QUESTION, canAsk } from './prefill'
+import { BACKGROUND_NOTE, MAX_QUESTION, canAsk } from './prefill'
 import { STARTERS } from './starters'
 
 type Turn = { id: number; question: string; result: AskResult }
@@ -170,6 +170,9 @@ function AskTurn({ turn }: { turn: Turn }) {
       >
         {result.answer}
       </p>
+      {answered && result.citations.length === 0 ? (
+        <p className="mt-3 text-[15px] text-ink-soft">{BACKGROUND_NOTE}</p>
+      ) : null}
       {answered && result.citations.length > 0 ? (
         <>
           <h3 className="eyebrow mt-6">Receipts used</h3>

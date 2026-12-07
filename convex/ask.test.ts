@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { api, internal } from './_generated/api'
 import type { Doc } from './_generated/dataModel'
-import { MAX_RESULTS, limitWords, recordExcerpt } from './ask'
+import { MAX_RECORD_CHARS, MAX_RESULTS, limitWords, recordExcerpt } from './ask'
 import {
   overrideGatewayTokenMinterForTests,
   resetGatewayTokenMinterForTests,
@@ -166,6 +166,54 @@ async function addReceipt(
   })
 }
 
+const ITEP_RECORD = [
+  '[[Page 1]]',
+  'BOARD OF COMMERCE AND INDUSTRY',
+  '| COMPANY | APPLICATION | FIRST YEAR OF EXEMPTION (ESTIMATE) | TAXES PAID |',
+  '| --- | --- | --- | --- |',
+  '| Entergy Louisiana, LLC | 20260133-ITE | $57,037,500 | $14,259,375 |',
+].join('\n')
+
+// An ITEP receipt on its own record, a Firecrawl table whose column header
+// says the figure is an estimate.
+async function addItepReceipt(t: Harness) {
+  await t.run(async (ctx) => {
+    const seed = (await ctx.db.query('receipts').first())!
+    const documentId = await ctx.db.insert('sourceDocuments', {
+      sourceId: seed.sourceId,
+      url: 'https://www.opportunitylouisiana.gov/itep/dec.pdf',
+      title: 'Board agenda',
+      contentHash: 'itep',
+      extractedText: ITEP_RECORD,
+      extractedTextTruncated: false,
+      fetchedAt: 0,
+      status: 'extracted',
+    })
+    const { _id: _seedId, _creationTime: _seedTime, ...base } = seed
+    await ctx.db.insert('receipts', {
+      ...base,
+      documentId,
+      slug: 'entergy-st-charles-itep',
+      headline: 'Entergy seeks $57,037,500 first-year tax break',
+      category: 'tax_breaks',
+      status: 'proposed',
+      moneyImpact: {
+        amountUsd: 57_037_500,
+        summary: 'An estimated $57,037,500 in the first year.',
+      },
+      citations: [
+        {
+          quote: 'FIRST YEAR OF EXEMPTION (ESTIMATE)',
+          pageOrSection: 'Page 1',
+          url: 'https://www.opportunitylouisiana.gov/itep/dec.pdf',
+        },
+      ],
+      trackerIds: [],
+      searchText: 'Entergy ITEP St. Charles',
+    })
+  })
+}
+
 const logs = (t: Harness) =>
   t.run(async (ctx) => await ctx.db.query('askLogs').collect())
 
@@ -184,7 +232,7 @@ afterEach(() => {
 
 describe('ask', () => {
   test('a place with no receipts on file means no model call', async () => {
-    const calls = stubModel({ answer: 'x', usedSlugs: [] })
+    const calls = stubModel({ answer: 'x', covered: true, usedSlugs: [] })
     const t = await setup()
     const result = await t.action(api.ask.ask, {
       question: 'What about the zoo budget?',
@@ -200,6 +248,7 @@ describe('ask', () => {
     const calls = stubModel({
       answer:
         'Entergy seeks a $57,037,500 first-year tax break in St. Charles Parish. The state board has not voted yet.',
+      covered: true,
       usedSlugs: ['entergy-st-charles-tax-break'],
     })
     const t = await setup()
@@ -230,6 +279,7 @@ describe('ask', () => {
   test('an invented citation is dropped and the real one is kept', async () => {
     const calls = stubModel({
       answer: 'Entergy bills go up about $5 a month.',
+      covered: true,
       usedSlugs: ['entergy-rate-increase', 'made-up-receipt'],
     })
     const t = await setup()
@@ -257,7 +307,11 @@ describe('ask', () => {
   })
 
   test('an answer whose only citation is invented is refused', async () => {
-    stubModel({ answer: 'Bills went up $90.', usedSlugs: ['made-up-receipt'] })
+    stubModel({
+      answer: 'Bills went up $90.',
+      covered: true,
+      usedSlugs: ['made-up-receipt'],
+    })
     const t = await setup()
     const result = await t.action(api.ask.ask, {
       question: 'Why are Entergy bills going up?',
@@ -266,18 +320,143 @@ describe('ask', () => {
     expect(result).toMatchObject({ outcome: 'refused', citations: [] })
     expect(result.answer).not.toContain('$90')
   })
+
+  test('a civic question is answered from the notes with no receipt cited', async () => {
+    const calls = stubModel({
+      answer:
+        'In Louisiana, ITEP lets a manufacturer skip part of its local property tax for a set number of years. Property taxes pay for parish schools, the sheriff, and parish government, so that money is not collected.',
+      covered: true,
+      usedSlugs: [],
+    })
+    const t = await setup()
+    const result = await t.action(api.ask.ask, {
+      question: 'What is ITEP and how does it affect local schools?',
+      browserToken: BROWSER,
+    })
+    expect(result.outcome).toBe('answered')
+    expect(result.citations).toEqual([])
+    expect(result.answer).toContain('parish schools')
+    const sent = JSON.stringify(calls[0].messages)
+    expect(sent).toContain('BEGIN CIVIC CONTEXT')
+    expect(sent).toContain('Industrial Tax Exemption Program')
+    const [row] = await logs(t)
+    expect(row).toMatchObject({ outcome: 'answered', receiptIds: [] })
+  })
+
+  test('the meeting question gets the Open Meetings note', async () => {
+    const calls = stubModel({
+      answer:
+        'In Louisiana, a parish council must let the public comment before it votes on an agenda item.',
+      covered: true,
+      usedSlugs: [],
+    })
+    const t = await setup()
+    const result = await t.action(api.ask.ask, {
+      question: 'How do I speak at a parish council meeting?',
+      browserToken: BROWSER,
+    })
+    expect(result.outcome).toBe('answered')
+    expect(JSON.stringify(calls[0].messages)).toContain(
+      'Speaking at public meetings',
+    )
+  })
+
+  test('an off-topic question the model marks not covered is refused', async () => {
+    stubModel({
+      answer: 'It will be sunny and 75 degrees.',
+      covered: false,
+      usedSlugs: [],
+    })
+    const t = await setup()
+    const result = await t.action(api.ask.ask, {
+      question: 'What is the weather tomorrow?',
+      browserToken: BROWSER,
+    })
+    expect(result).toMatchObject({ outcome: 'refused', citations: [] })
+    expect(result.answer).not.toContain('sunny')
+  })
+
+  test('a tracker the question names goes to the model with its receipts', async () => {
+    const calls = stubModel({
+      answer:
+        'In this filing, Entergy Louisiana asks the LPSC to approve three gas plants to power the Meta data center.',
+      covered: true,
+      usedSlugs: ['entergy-meta-power-plants'],
+    })
+    const t = await setup()
+    await addMetaTracker(t)
+    const result = await t.action(api.ask.ask, {
+      question: 'Tell me about the Meta data center in Richland Parish',
+      browserToken: BROWSER,
+    })
+    expect(result.outcome).toBe('answered')
+    expect(result.citations.map((citation) => citation.slug)).toEqual([
+      'entergy-meta-power-plants',
+    ])
+    const sent = JSON.stringify(calls[0].messages)
+    expect(sent).toContain('BEGIN TRACKERS')
+    expect(sent).toContain('Meta’s Richland Parish data center')
+  })
 })
 
+// Seeds the Meta tracker and the LPSC receipt linked to it. The receipt is
+// a utilities receipt that never says "Richland" or "data center", and a
+// hotter SpaceX land receipt is the decoy.
+async function addMetaTracker(t: Harness) {
+  await addReceipt(t, {
+    slug: 'entergy-meta-power-plants',
+    headline: 'Entergy asks to build three gas plants for Meta Platforms',
+    jurisdictionSlug: 'louisiana',
+    category: 'utilities',
+    citizenHeatScore: 60,
+    searchText: 'Entergy Louisiana Meta Platforms gas plants LPSC docket',
+  })
+  await addReceipt(t, {
+    slug: 'spacex-land-deal',
+    headline: 'SpaceX gets a land lease near the port',
+    jurisdictionSlug: 'louisiana',
+    category: 'industry_land',
+    citizenHeatScore: 99,
+    searchText: 'SpaceX land lease industrial center',
+  })
+  await t.run(async (ctx) => {
+    const trackerId = await ctx.db.insert('trackers', {
+      slug: 'meta-richland-parish-data-center',
+      title: 'Meta’s Richland Parish data center',
+      jurisdictionSlug: 'louisiana',
+      category: 'industry_land',
+      summaryPlainEnglish:
+        'Meta is building a large data center near Holly Ridge. Entergy wants new gas plants to power it.',
+      totalDollarsLabel: '$3.2 billion in power plants',
+      statusLabel: 'Approved by the LPSC',
+      nextMilestone: 'Plants due online in 2028',
+      featuredRank: 1,
+      updatedAt: 0,
+    })
+    const receipt = (await ctx.db
+      .query('receipts')
+      .withIndex('by_slug', (q) => q.eq('slug', 'entergy-meta-power-plants'))
+      .unique())!
+    await ctx.db.insert('trackerReceipts', {
+      trackerId,
+      receiptId: receipt._id,
+      publishedAt: receipt.publishedAt!,
+    })
+  })
+}
+
 describe('retrieve', () => {
-  const retrieve = (
+  const retrieve = async (
     t: Harness,
     question: string,
     jurisdictionSlug?: Doc<'receipts'>['jurisdictionSlug'],
   ) =>
-    t.query(internal.ask.retrieve, {
-      question,
-      ...(jurisdictionSlug ? { jurisdictionSlug } : {}),
-    })
+    (
+      await t.query(internal.ask.retrieve, {
+        question,
+        ...(jurisdictionSlug ? { jurisdictionSlug } : {}),
+      })
+    ).receipts
 
   test('a place named in the question pulls its receipts first', async () => {
     const t = await setup()
@@ -348,6 +527,77 @@ describe('retrieve', () => {
     expect(found[0].slug).toBe('audit-13')
   })
 
+  test('a tracker the question names pulls its receipts first', async () => {
+    const t = await setup()
+    await addMetaTracker(t)
+    const found = await t.query(internal.ask.retrieve, {
+      question: 'Tell me about the Meta data center in Richland Parish',
+    })
+    expect(found.receipts[0].slug).toBe('entergy-meta-power-plants')
+    expect(found.trackers[0]).toEqual({
+      title: 'Meta’s Richland Parish data center',
+      category: 'industry_land',
+      summaryPlainEnglish:
+        'Meta is building a large data center near Holly Ridge. Entergy wants new gas plants to power it.',
+      totalDollarsLabel: '$3.2 billion in power plants',
+      statusLabel: 'Approved by the LPSC',
+      nextMilestone: 'Plants due online in 2028',
+    })
+  })
+
+  test('an archived or out-of-scope tracker is not matched', async () => {
+    const t = await setup()
+    await addMetaTracker(t)
+    await t.run(async (ctx) => {
+      const tracker = (await ctx.db
+        .query('trackers')
+        .withIndex('by_slug', (q) =>
+          q.eq('slug', 'meta-richland-parish-data-center'),
+        )
+        .unique())!
+      await ctx.db.patch('trackers', tracker._id, { archivedAt: 1 })
+    })
+    const found = await t.query(internal.ask.retrieve, {
+      question: 'Tell me about the Meta data center in Richland Parish',
+    })
+    expect(found.trackers.map((tracker) => tracker.title)).not.toContain(
+      'Meta’s Richland Parish data center',
+    )
+    const scoped = await t.query(internal.ask.retrieve, {
+      question: 'What is happening with electric bills?',
+      jurisdictionSlug: 'rapides-parish',
+    })
+    expect(scoped.trackers).toEqual([])
+  })
+
+  test('a receipt that has more of the question’s words ranks first', async () => {
+    const t = await setup()
+    await addReceipt(t, {
+      slug: 'vermilion-solar',
+      headline: 'Solar farm asks for a tax break in Vermilion Parish',
+      jurisdictionSlug: 'louisiana',
+      category: 'other',
+      citizenHeatScore: 20,
+      searchText: 'solar farm Vermilion Parish property',
+    })
+    await addReceipt(t, {
+      slug: 'caddo-solar',
+      headline: 'Caddo Parish solar panels for the courthouse',
+      jurisdictionSlug: 'louisiana',
+      category: 'other',
+      citizenHeatScore: 95,
+      searchText: 'solar panels courthouse Caddo',
+    })
+    const found = await retrieve(
+      t,
+      'Tell me about the solar farm going in Vermilion',
+    )
+    expect(found.slice(0, 2).map((receipt) => receipt.slug)).toEqual([
+      'vermilion-solar',
+      'caddo-solar',
+    ])
+  })
+
   test('receipts that are not verified never come back', async () => {
     const t = await setup()
     await addReceipt(t, {
@@ -407,27 +657,65 @@ describe('askAboutReceipt', () => {
     expect(row.receiptIds).toHaveLength(1)
   })
 
-  test('a quote that is not in the record is refused', async () => {
+  test('a quote that is not in the record falls back to the receipt citation', async () => {
     stubModel({
-      answer: 'Entergy gets a bonus.',
+      answer: 'The Commission approved the rate increase.',
       covered: true,
       quotes: ['Entergy receives a performance bonus.'],
     })
     const t = await setup()
-    const result = await ask(t, 'Does Entergy get a bonus?')
-    expect(result).toMatchObject({ outcome: 'refused', citations: [] })
-    expect(result.answer).not.toContain('bonus')
+    const result = await ask(t, 'What did the Commission decide?')
+    expect(result.outcome).toBe('answered')
+    expect(result.citations).toHaveLength(1)
+    // The receipt's own checked quote, never the made-up one.
+    expect(result.citations[0].quote).toBe('approved the rate increase')
   })
 
-  test('a dollar figure the record never states is refused', async () => {
-    stubModel({
-      answer: 'Bills rise by $9 a month.',
+  test('keeps an estimated figure and a table row copied without its pipes', async () => {
+    const calls = stubModel({
+      answer:
+        'Entergy seeks an estimated $57,037,500 first-year tax break. The record lists $14,259,375 in taxes it would still pay.',
       covered: true,
-      quotes: ['Residential bills rise by $5 a month'],
+      quotes: ['Entergy Louisiana LLC 20260133-ITE $57,037,500 $14,259,375'],
     })
     const t = await setup()
-    const result = await ask(t, 'How much do bills rise?')
-    expect(result.outcome).toBe('refused')
+    await addItepReceipt(t)
+    const result = await t.action(api.ask.askAboutReceipt, {
+      receiptSlug: 'entergy-st-charles-itep',
+      question: 'What are the exact dollar numbers?',
+      browserToken: BROWSER,
+    })
+    expect(result.outcome).toBe('answered')
+    expect(result.answer).toContain('estimated $57,037,500')
+    expect(result.citations).toEqual([
+      expect.objectContaining({
+        slug: 'entergy-st-charles-itep',
+        quote: 'FIRST YEAR OF EXEMPTION (ESTIMATE)',
+      }),
+    ])
+    const sent = JSON.stringify(calls[0].messages)
+    expect(sent).toContain('BEGIN CIVIC CONTEXT')
+    expect(sent).toContain('Industrial Tax Exemption Program')
+  })
+
+  test('a civic question about the receipt cites the receipt', async () => {
+    stubModel({
+      answer:
+        'In Louisiana, property taxes pay for parish schools, the sheriff, and parish government. An exemption means that money is not collected.',
+      covered: true,
+      quotes: [],
+    })
+    const t = await setup()
+    await addItepReceipt(t)
+    const result = await t.action(api.ask.askAboutReceipt, {
+      receiptSlug: 'entergy-st-charles-itep',
+      question: 'Who pays for this?',
+      browserToken: BROWSER,
+    })
+    expect(result.outcome).toBe('answered')
+    expect(result.citations.map((citation) => citation.slug)).toEqual([
+      'entergy-st-charles-itep',
+    ])
   })
 
   test('a question the record does not cover is refused', async () => {
@@ -467,6 +755,7 @@ describe('askAboutTracker', () => {
   test('answers across the tracker and keeps only receipts it handed over', async () => {
     const calls = stubModel({
       answer: 'Entergy bills go up $5 a month.',
+      covered: true,
       usedSlugs: ['entergy-rate-increase', 'made-up-receipt'],
     })
     const t = await setup()
@@ -484,10 +773,30 @@ describe('askAboutTracker', () => {
     )
   })
 
-  test('a figure that is in no receipt is refused', async () => {
+  test('a civic answer on a tracker stands with no receipt cited', async () => {
+    const calls = stubModel({
+      answer:
+        'In Louisiana, a utility asks the Public Service Commission for a rate change. The Commission can approve it, change it, or turn it down.',
+      covered: true,
+      usedSlugs: [],
+    })
+    const t = await setup()
+    const result = await t.action(api.ask.askAboutTracker, {
+      trackerSlug: 'louisiana-utility-bill-hikes',
+      question: 'How do utility rate hikes work?',
+      browserToken: BROWSER,
+    })
+    expect(result).toMatchObject({ outcome: 'answered', citations: [] })
+    const sent = JSON.stringify(calls[0].messages)
+    expect(sent).toContain('BEGIN TRACKER')
+    expect(sent).toContain('Utility rates (LPSC)')
+  })
+
+  test('an answer resting only on a made-up receipt is refused', async () => {
     stubModel({
       answer: 'Bills went up $90 a month.',
-      usedSlugs: ['entergy-rate-increase'],
+      covered: true,
+      usedSlugs: ['made-up-receipt'],
     })
     const t = await setup()
     const result = await t.action(api.ask.askAboutTracker, {
@@ -499,7 +808,7 @@ describe('askAboutTracker', () => {
   })
 
   test('a tracker with no receipts costs no model call', async () => {
-    const calls = stubModel({ answer: 'x', usedSlugs: [] })
+    const calls = stubModel({ answer: 'x', covered: true, usedSlugs: [] })
     const t = await setup()
     const result = await t.action(api.ask.askAboutTracker, {
       trackerSlug: 'empty-story',
@@ -523,12 +832,45 @@ describe('recordExcerpt', () => {
     expect(excerpt.endsWith('[...]')).toBe(true)
   })
 
-  test('centers on a quote past the window', () => {
+  test('keeps the top and centers on a quote past the window', () => {
     const text = `${'a'.repeat(1_000)} the key passage ${'b'.repeat(1_000)}`
     const excerpt = recordExcerpt(text, ['the key passage'], 200)
     expect(excerpt).toContain('the key passage')
-    expect(excerpt.startsWith('[...]')).toBe(true)
-    expect(excerpt.length).toBeLessThanOrEqual(200 + 12)
+    expect(excerpt.startsWith('a'.repeat(50))).toBe(true)
+    expect(excerpt.length).toBeLessThanOrEqual(200 + 14)
+  })
+
+  test('a long PDF keeps its header and a table row past 18,000 characters', () => {
+    const header =
+      'BOARD OF COMMERCE AND INDUSTRY\nMeeting of December 3, 2026\nLaSalle Building, Baton Rouge\nPost Office Box 94185\n'
+    const row = '| Entergy Louisiana, LLC | 20260133-ITE | $57,037,500 |'
+    const filler = (length: number) =>
+      Array.from({ length: Math.ceil(length / 50) }, (_, index) =>
+        `| Other company ${String(index).padStart(5, '0')} | renewal row |`.padEnd(
+          49,
+        ),
+      )
+        .join('\n')
+        .slice(0, length)
+    const before = `${header}${filler(18_200 - header.length)}\n`
+    const text = `${before}${row}\n${filler(30_000 - before.length - row.length)}`
+    expect(text.length).toBeGreaterThan(29_000)
+    expect(text.indexOf(row)).toBeGreaterThan(18_000)
+    // The first citation is only the cover page address.
+    const excerpt = recordExcerpt(text, [
+      'Post Office Box 94185',
+      'Entergy Louisiana, LLC | 20260133-ITE | $57,037,500',
+    ])
+    expect(excerpt).toContain('BOARD OF COMMERCE AND INDUSTRY')
+    expect(excerpt).toContain('Meeting of December 3, 2026')
+    expect(excerpt).toContain(row)
+    expect(excerpt.length).toBeLessThanOrEqual(MAX_RECORD_CHARS + 20)
+  })
+
+  test('the header and the window join into one span when they meet', () => {
+    const text = `${'h'.repeat(60)}${'x'.repeat(30)} deep quote here ${'y'.repeat(400)}`
+    const excerpt = recordExcerpt(text, ['deep quote here'], 240)
+    expect(excerpt).toBe(`${text.slice(0, 240)}\n[...]`)
   })
 })
 
