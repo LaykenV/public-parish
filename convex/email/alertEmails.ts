@@ -17,16 +17,25 @@ export function siteBase(siteUrl: string): string {
   return siteUrl.trim().replace(/\/$/, '')
 }
 
-// Receipt links go to the public site when PUBLIC_SITE_URL is set (prod:
-// https://www.publicparish.com), else to the deployment's own site URL.
+// Every link and image in an email goes to the public site when
+// PUBLIC_SITE_URL is set (prod: https://www.publicparish.com), else to the
+// deployment's own site URL.
+export function publicSiteBase(siteUrl: string): string {
+  return siteBase(env.PUBLIC_SITE_URL ?? '') || siteBase(siteUrl)
+}
+
 export function receiptUrl(siteUrl: string, slug: string): string {
-  const base = siteBase(env.PUBLIC_SITE_URL ?? '') || siteBase(siteUrl)
-  return `${base}/receipt/${encodeURIComponent(slug)}`
+  return `${publicSiteBase(siteUrl)}/receipt/${encodeURIComponent(slug)}`
 }
 
 export function manageUrl(siteUrl: string, token: string): string {
-  return `${siteBase(siteUrl)}/email/manage/${encodeURIComponent(token)}`
+  return `${publicSiteBase(siteUrl)}/email/manage/${encodeURIComponent(token)}`
 }
+
+export const INSTANT_REPLY_LINE =
+  'Have a question about this record? Just reply to this email.'
+export const WEEKLY_REPLY_LINE =
+  'Have a question about any of these? Just reply to this email.'
 
 export function instantEmail(
   siteUrl: string,
@@ -48,17 +57,23 @@ export function instantEmail(
       `Read the receipt: ${link}`,
       `Official record: ${receipt.sourceUrl}`,
       '',
+      INSTANT_REPLY_LINE,
+      '',
       why,
       `Change or stop these emails: ${manage}`,
     ].join('\n'),
     html: renderEmail({
-      siteUrl,
+      siteUrl: publicSiteBase(siteUrl),
       eyebrow: 'Public Parish alert',
       title: receipt.headline,
       preview: receipt.moneySummary,
       paragraphs: [receipt.moneySummary, ...receipt.tldrBullets],
       action: { label: 'Read the receipt', href: link },
-      details: [`Official record: ${receipt.sourceUrl}`, why],
+      details: [
+        `Official record: ${receipt.sourceUrl}`,
+        INSTANT_REPLY_LINE,
+        why,
+      ],
       managementUrl: manage,
       unsubscribeUrl: manage,
     }),
@@ -85,16 +100,18 @@ export function weeklyEmail(
       `This week: ${count}.`,
       '',
       ...items.flatMap((item) => [item, '']),
+      WEEKLY_REPLY_LINE,
+      '',
       why,
       `Change or stop these emails: ${manage}`,
     ].join('\n'),
     html: renderEmail({
-      siteUrl,
+      siteUrl: publicSiteBase(siteUrl),
       eyebrow: 'Weekly roundup',
       title: `This week: ${count}`,
       preview: receipts[0]?.headline ?? count,
       paragraphs: items,
-      details: [why],
+      details: [WEEKLY_REPLY_LINE, why],
       managementUrl: manage,
       unsubscribeUrl: manage,
     }),

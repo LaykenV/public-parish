@@ -138,7 +138,8 @@ export const trackerRule = v.object({
 export type TrackerRule = Infer<typeof trackerRule>
 
 export const followTargetType = literals('jurisdiction', 'tracker')
-export const followCadence = literals('instant', 'weekly')
+// 'both' gets instant alerts and the Monday roundup.
+export const followCadence = literals('instant', 'weekly', 'both')
 export type FollowCadence = Infer<typeof followCadence>
 
 export const emailSubscriberState = literals(
@@ -151,8 +152,20 @@ export const emailDeliveryKind = literals(
   'verification',
   'instant_alert',
   'weekly_roundup',
+  'ask_reply',
+  'unsubscribe_confirmation',
 )
 export const emailDeliveryStatus = literals('queued', 'sent', 'failed')
+
+// What happened to a reply that reached the alerts inbox.
+export const inboundEmailOutcome = literals(
+  'ignored',
+  'rate_limited',
+  'queued',
+  'replied',
+  'unsubscribed',
+  'failed',
+)
 
 export const spendingScope = literals('sources', 'ask')
 export type SpendingScope = Infer<typeof spendingScope>

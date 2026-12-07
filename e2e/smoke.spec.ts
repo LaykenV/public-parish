@@ -598,3 +598,38 @@ test('a tracker page offers Ask about this story', async ({ page }) => {
   await ask.getByLabel('Your question').fill('What is the latest?')
   await expect(ask.getByRole('button', { name: 'Ask' })).toBeEnabled()
 })
+
+test('the home alert form picks Instant, Weekly, or Both, starting on Both', async ({
+  page,
+}) => {
+  const actions = await holdActions(page)
+  await page.goto('/')
+  const form = page
+    .locator('form')
+    .filter({ has: page.getByRole('group', { name: 'How often' }) })
+  const often = form.getByRole('group', { name: 'How often' })
+  await expect(often.getByRole('radio')).toHaveCount(3)
+  await expect(often.getByRole('radio', { name: /^Both/ })).toBeChecked()
+  await often.getByText('Weekly', { exact: true }).click()
+  await expect(often.getByRole('radio', { name: /^Weekly/ })).toBeChecked()
+  await form.getByLabel('Email address').fill('resident@example.com')
+  await form.getByRole('button', { name: 'Get alerts' }).click()
+  await expect.poll(() => actions.length).toBe(1)
+  const sent = JSON.parse(actions[0]) as {
+    udfPath: string
+    args: Array<Record<string, unknown>>
+  }
+  expect(sent.udfPath).toBe('email/subscriptions:requestEmailFollow')
+  expect(sent.args[0]).toMatchObject({ cadence: 'weekly' })
+})
+
+test('/following offers all three cadences and starts on Both', async ({
+  page,
+}) => {
+  await page.goto('/following')
+  const often = page.getByRole('group', { name: 'How often' })
+  await expect(often.getByRole('radio')).toHaveCount(3)
+  await expect(
+    often.getByRole('radio', { name: 'Both (instant + weekly roundup)' }),
+  ).toBeChecked()
+})

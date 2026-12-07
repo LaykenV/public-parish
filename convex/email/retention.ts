@@ -8,6 +8,8 @@ const SUBSCRIBER_BATCH = 50
 // its delivery rows are gone, so no row is left pointing at nothing.
 export const DELIVERY_BATCH = 200
 const PENDING_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
+export const INBOUND_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+const INBOUND_BATCH = 200
 
 // An address that never finished the email check is deleted after a week.
 export const removeUnverifiedSubscribers = internalMutation({
@@ -76,5 +78,30 @@ export const removeFinalizedAgentMailPayloads = internalMutation({
       )
     }
     return result
+  },
+})
+
+// Inbound reply records only exist to stop a retry from answering twice.
+// AgentMail stops retrying within a day, so a month is plenty.
+export const removeOldInboundEvents = internalMutation({
+  args: {},
+  returns: v.object({ deleted: v.number(), continued: v.boolean() }),
+  handler: async (ctx) => {
+    const old = await ctx.db
+      .query('inboundEmailEvents')
+      .withIndex('by_createdAt', (q) =>
+        q.lte('createdAt', Date.now() - INBOUND_RETENTION_MS),
+      )
+      .take(INBOUND_BATCH)
+    for (const row of old) await ctx.db.delete('inboundEmailEvents', row._id)
+    const continued = old.length === INBOUND_BATCH
+    if (continued) {
+      await ctx.scheduler.runAfter(
+        0,
+        internal.email.retention.removeOldInboundEvents,
+        {},
+      )
+    }
+    return { deleted: old.length, continued }
   },
 })

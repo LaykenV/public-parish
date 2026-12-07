@@ -19,6 +19,13 @@ crons.interval(
 )
 
 crons.interval(
+  'remove old inbound email records',
+  { hours: 24 },
+  internal.email.retention.removeOldInboundEvents,
+  {},
+)
+
+crons.interval(
   'remove expired receipt report metadata',
   { hours: 24 },
   internal.sourceReports.reports.removeExpiredMetadata,

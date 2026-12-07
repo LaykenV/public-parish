@@ -7,12 +7,14 @@ import { components, internal } from '../_generated/api'
 import type { Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { action, env, internalMutation, query } from '../_generated/server'
+import type { FollowCadence } from '../validators'
 import {
   followCadence,
   followTargetType,
   JURISDICTION_SLUGS,
 } from '../validators'
 import { agentmail, checkedRecipient, updatesInboxId } from './agentmail'
+import { publicSiteBase } from './alertEmails'
 import {
   createOpaqueToken,
   createVerificationCode,
@@ -206,7 +208,7 @@ export const startVerification = internalMutation({
       subject: 'Your Public Parish code',
       text: `Your Public Parish code is ${args.code}. It expires in 10 minutes. If you did not ask for it, ignore this email.`,
       html: renderEmail({
-        siteUrl: env.CONVEX_SITE_URL,
+        siteUrl: publicSiteBase(env.CONVEX_SITE_URL),
         eyebrow: 'Email check',
         title: 'Confirm your email',
         preview:
@@ -357,7 +359,7 @@ export const consumeVerification = internalMutation({
 export async function upsertFollow(
   ctx: MutationCtx,
   subscriberId: Id<'emailSubscribers'>,
-  target: FollowTarget & { cadence: 'instant' | 'weekly' },
+  target: FollowTarget & { cadence: FollowCadence },
 ) {
   const now = Date.now()
   const existing = await ctx.db

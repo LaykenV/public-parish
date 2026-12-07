@@ -231,7 +231,7 @@ export const unsubscribeFromDelivery = mutation({
   },
 })
 
-async function stopAllEmail(
+export async function stopAllEmail(
   ctx: MutationCtx,
   subscriber: Doc<'emailSubscribers'>,
 ) {

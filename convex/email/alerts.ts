@@ -67,21 +67,28 @@ async function recentVerified(
     .take(50)
 }
 
+// Follows that get this kind of email. A 'both' follow gets each one.
 async function followers(
   ctx: QueryCtx,
   targetType: 'jurisdiction' | 'tracker',
   targetKey: string,
-  cadence: 'instant' | 'weekly',
+  kind: 'instant' | 'weekly',
 ) {
-  return await ctx.db
-    .query('follows')
-    .withIndex('by_targetType_and_targetKey_and_cadence', (q) =>
-      q
-        .eq('targetType', targetType)
-        .eq('targetKey', targetKey)
-        .eq('cadence', cadence),
+  const rows: Doc<'follows'>[] = []
+  for (const cadence of [kind, 'both'] as const) {
+    rows.push(
+      ...(await ctx.db
+        .query('follows')
+        .withIndex('by_targetType_and_targetKey_and_cadence', (q) =>
+          q
+            .eq('targetType', targetType)
+            .eq('targetKey', targetKey)
+            .eq('cadence', cadence),
+        )
+        .take(FOLLOWS_PER_TARGET)),
     )
-    .take(FOLLOWS_PER_TARGET)
+  }
+  return rows
 }
 
 // Returns the subscriber, or null when they should get no mail or already
@@ -143,7 +150,8 @@ export const instantPlan = internalQuery({
   },
 })
 
-// One job per subscriber with weekly follows and something new to read.
+// One job per subscriber with weekly or both follows and something new to
+// read.
 export const weeklyPlan = internalQuery({
   args: { now: v.number(), weekKey: v.string() },
   returns: v.array(job),

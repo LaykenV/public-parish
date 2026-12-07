@@ -42,7 +42,7 @@
 .hero-glow {
   background: radial-gradient(
     ellipse 60% 62% at 50% 34%,
-    rgb(124 92 205 / 34%),
+    rgb(124 92 205 / 12%),
     transparent 72%
   );
 }

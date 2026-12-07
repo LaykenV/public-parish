@@ -6,6 +6,7 @@ import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { internal } from '../_generated/api'
 import { env, internalMutation, mutation, query } from '../_generated/server'
 import { agentmail } from '../email/agentmail'
+import { publicSiteBase } from '../email/alertEmails'
 import { normalizeEmail } from '../email/secrets'
 import { sha256HexOfText } from '../lib/hashing'
 import { sourceReportCategory } from '../validators'
@@ -277,7 +278,7 @@ function reportConfig(): {
   const inboxId = env.AGENTMAIL_REPORTS_INBOX_ID?.trim()
   const recipient = env.ADMIN_EMAIL?.trim()
   if (!inboxId || !recipient) throw reportError('unavailable')
-  const siteOrigin = env.CONVEX_SITE_URL.trim().replace(/\/$/, '')
+  const siteOrigin = publicSiteBase(env.CONVEX_SITE_URL)
   return { inboxId, recipient: normalizeEmail(recipient), siteOrigin }
 }
 

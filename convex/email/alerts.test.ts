@@ -6,14 +6,14 @@ import { internal } from '../_generated/api'
 import type { Id } from '../_generated/dataModel'
 import schema from '../schema'
 import { modules } from '../test.setup'
-import { receiptUrl } from './alertEmails'
+import { manageUrl, publicSiteBase, receiptUrl } from './alertEmails'
 import { encryptAddress } from './secrets'
 
 const HMAC_KEY = btoa(String.fromCharCode(...new Uint8Array(32)))
 const AES_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(1)))
 const SITE = 'https://test-deployment.convex.site'
 
-type SentMail = { to: unknown; subject: string; text: string }
+type SentMail = { to: unknown; subject: string; text: string; html: string }
 
 function stubAgentMail() {
   const sent: SentMail[] = []
@@ -104,7 +104,7 @@ async function addReceipt(
 async function addSubscriber(
   { t }: Setup,
   address: string,
-  cadence: 'instant' | 'weekly',
+  cadence: 'instant' | 'weekly' | 'both',
   state: 'verified' | 'unsubscribed' = 'verified',
 ): Promise<Id<'emailSubscribers'>> {
   const encryptedAddress = await encryptAddress(address)
@@ -174,6 +174,42 @@ describe('instant alerts', () => {
     )
     expect(sent[0].text).toMatch(new RegExp(`${SITE}/email/manage/[\\w-]{20,}`))
     expect(sent[0].text).not.toContain('Headline routine')
+    expect(sent[0].text).toContain(
+      'Have a question about this record? Just reply to this email.',
+    )
+  })
+
+  test('a both follower gets the instant alert too', async () => {
+    const sent = stubAgentMail()
+    const env = await setup()
+    await addReceipt(env, 'hot-tax', 85)
+    await addSubscriber(env, 'both@example.com', 'both')
+
+    expect(
+      await env.t.action(internal.email.alertRuns.sendInstantAlerts, {}),
+    ).toEqual({ sent: 1, skipped: 0 })
+    await flush(env.t)
+    expect(sent.map((mail) => mail.to)).toEqual(['both@example.com'])
+  })
+
+  test('links, the manage link, and the logo use PUBLIC_SITE_URL', async () => {
+    vi.stubEnv('PUBLIC_SITE_URL', 'https://www.publicparish.com')
+    const sent = stubAgentMail()
+    const env = await setup()
+    await addReceipt(env, 'hot-tax', 85)
+    await addSubscriber(env, 'follower@example.com', 'instant')
+
+    await env.t.action(internal.email.alertRuns.sendInstantAlerts, {})
+    await flush(env.t)
+    const [mail] = sent
+    expect(mail.text).toContain('https://www.publicparish.com/receipt/hot-tax')
+    expect(mail.text).toMatch(
+      /https:\/\/www\.publicparish\.com\/email\/manage\/[\w-]{20,}/,
+    )
+    expect(mail.html).toContain(
+      'https://www.publicparish.com/brand/pelican-email.png',
+    )
+    expect(mail.text + mail.html).not.toContain(SITE)
   })
 })
 
@@ -202,6 +238,23 @@ describe('weekly roundup', () => {
     )
     expect(text).not.toContain('Headline old')
     expect(text).toContain(`${SITE}/receipt/hot`)
+    expect(text).toContain(
+      'Have a question about any of these? Just reply to this email.',
+    )
+  })
+
+  test('a both follower gets the roundup, and an instant-only one does not', async () => {
+    const sent = stubAgentMail()
+    const env = await setup()
+    await addReceipt(env, 'warm', 60)
+    await addSubscriber(env, 'both@example.com', 'both')
+    await addSubscriber(env, 'instant@example.com', 'instant')
+
+    expect(
+      await env.t.action(internal.email.alertRuns.sendWeeklyRoundups, {}),
+    ).toEqual({ sent: 1, skipped: 0 })
+    await flush(env.t)
+    expect(sent.map((mail) => mail.to)).toEqual(['both@example.com'])
   })
 })
 
@@ -211,5 +264,9 @@ describe('receipt links', () => {
     expect(receiptUrl(SITE, 'a b')).toBe(`${SITE}/receipt/a%20b`)
     vi.stubEnv('PUBLIC_SITE_URL', 'https://www.publicparish.com/')
     expect(receiptUrl(SITE, 'a')).toBe('https://www.publicparish.com/receipt/a')
+    expect(manageUrl(SITE, 'tok')).toBe(
+      'https://www.publicparish.com/email/manage/tok',
+    )
+    expect(publicSiteBase(SITE)).toBe('https://www.publicparish.com')
   })
 })

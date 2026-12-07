@@ -89,7 +89,8 @@ export function HomePage({
           <div className="mt-6 text-left">
             {/* All Louisiana follows every place. */}
             <AlertSignup
-              cadence="instant"
+              allowCadenceChoice
+              cadence="both"
               targets={(place ? [place] : PLACES).map((slug) => ({
                 targetType: 'jurisdiction',
                 targetKey: slug,
