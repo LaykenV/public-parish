@@ -23,28 +23,80 @@ export const Route = createRootRoute({
           'width=device-width, initial-scale=1, interactive-widget=resizes-content',
       },
       {
-        title: 'Public Parish | What Louisiana government does with your money',
+        title: 'Public Parish | Understand what Louisiana’s government is deciding',
       },
       {
         name: 'description',
         content:
-          'Plain-English receipts on Louisiana taxes, bills, and public spending. Every claim links to the official document.',
+          'Plain English. Every claim linked to the official PDF. Built by Layken Varholdt.',
       },
       {
         name: 'theme-color',
         content: '#FFFFFF',
       },
       {
+        property: 'og:type',
+        content: 'website',
+      },
+      {
+        property: 'og:site_name',
+        content: 'Public Parish',
+      },
+      {
+        property: 'og:locale',
+        content: 'en_US',
+      },
+      {
+        property: 'og:url',
+        content: 'https://www.publicparish.com/',
+      },
+      {
+        property: 'og:title',
+        content: 'Understand what Louisiana’s government is deciding.',
+      },
+      {
+        property: 'og:description',
+        content:
+          'Plain English. Every claim linked to the official PDF. Built by Layken Varholdt.',
+      },
+      {
         property: 'og:image',
-        content: 'https://www.publicparish.com/brand/share.png',
+        content: 'https://www.publicparish.com/brand/share.png?v=20261207',
+      },
+      {
+        property: 'og:image:width',
+        content: '1200',
+      },
+      {
+        property: 'og:image:height',
+        content: '630',
       },
       {
         property: 'og:image:alt',
-        content: 'Public Parish, a violet pelican with a folded-paper wing.',
+        content:
+          'Public Parish: Understand what Louisiana’s government is deciding. Plain English. Every claim linked to the official PDF.',
       },
       {
         name: 'twitter:card',
         content: 'summary_large_image',
+      },
+      {
+        name: 'twitter:title',
+        content: 'Understand what Louisiana’s government is deciding.',
+      },
+      {
+        name: 'twitter:description',
+        content:
+          'Plain English. Every claim linked to the official PDF. Built by Layken Varholdt.',
+      },
+      {
+        name: 'twitter:image',
+        content: 'https://www.publicparish.com/brand/share.png?v=20261207',
+      },
+      {
+        name: 'twitter:image:alt',
+        content:
+          'Public Parish: Understand what Louisiana’s government is deciding. Plain English. Every claim linked to the official PDF.',
       },
     ],
     links: [
