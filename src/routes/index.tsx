@@ -1,6 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 
 import { SiteShell } from '../components/site-shell'
+import { HomeHero } from '../features/home/home-hero'
 import { HomePage } from '../features/home/home-page'
 import { parseCategory, parsePlace } from '../lib/labels'
 
@@ -16,7 +17,7 @@ export const Route = createFileRoute('/')({
 function Home() {
   const { place, topic } = Route.useSearch()
   return (
-    <SiteShell width="wide">
+    <SiteShell hero={<HomeHero place={place} topic={topic} />} width="wide">
       <HomePage place={place} topic={topic} />
     </SiteShell>
   )

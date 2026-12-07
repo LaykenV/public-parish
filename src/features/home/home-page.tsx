@@ -1,6 +1,5 @@
-import { Link, useNavigate } from '@tanstack/react-router'
+import { Link } from '@tanstack/react-router'
 import { usePaginatedQuery, useQuery } from 'convex/react'
-import { useLayoutEffect, useRef } from 'react'
 
 import { api } from '../../../convex/_generated/api'
 import type {
@@ -8,7 +7,6 @@ import type {
   ReceiptCategory,
 } from '../../../convex/validators'
 import { AlertSignup } from '../../components/alert-signup'
-import { ExternalLink } from '../../components/external-link'
 import { EntryPlaceholders, ReceiptEntry } from '../../components/receipt-entry'
 import { Section } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
@@ -18,25 +16,14 @@ import {
   PLACE_SHORT,
   describeTracked,
 } from '../../lib/labels'
-import { LouisianaRelief } from './louisiana-relief'
-import { summarize } from './overview'
 import type { Overview } from './overview'
 import { TopicStrip } from './topic-strip'
-import { useCenterPressed } from './use-center-pressed'
+import { useHomeFilters } from './use-home-filters'
 
 const PAGE_SIZE = 6
 
-// Below this width the map stacks over the page, as `lg:` does.
-const STACKED = '(max-width: 1023.98px)'
-
-const PLACE_PILLS: Array<{
-  label: string
-  place: JurisdictionSlug | undefined
-}> = [
-  { label: 'All Louisiana', place: undefined },
-  ...PLACES.map((place) => ({ label: PLACE_SHORT[place], place })),
-]
-
+// Everything under the home hero. The hero card picks the place, so this
+// page only says which place is showing and offers the way back.
 export function HomePage({
   place,
   topic,
@@ -44,87 +31,12 @@ export function HomePage({
   place: JurisdictionSlug | undefined
   topic: ReceiptCategory | undefined
 }) {
-  const navigate = useNavigate({ from: '/' })
-  const receipts = useRef<HTMLDivElement>(null)
-  const pillRow = useRef<HTMLDivElement>(null)
-  useCenterPressed(pillRow, place)
-  // Picking a place hides or shows the trackers above the pills. The pill
-  // row is held where the reader pressed it, so the page does not jump.
-  const held = useRef<number | undefined>(undefined)
-  // A map pin sits above the receipts. On a phone they are below the fold,
-  // so a pin brings them up.
-  const reveal = useRef(false)
-  useLayoutEffect(() => {
-    const top = held.current
-    held.current = undefined
-    if (top !== undefined && pillRow.current) {
-      window.scrollBy({
-        top: pillRow.current.getBoundingClientRect().top - top,
-        behavior: 'instant',
-      })
-    }
-    if (!reveal.current) return
-    reveal.current = false
-    if (!place || !window.matchMedia(STACKED).matches) return
-    receipts.current?.scrollIntoView({
-      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
-        ? 'instant'
-        : 'smooth',
-      block: 'start',
-    })
-  }, [place])
-  const overview = useQuery(api.receipts.public.overview)
-  const summary = overview ? summarize(overview, place) : undefined
-  // A topic with nothing in this place is dropped, so the feed is never
-  // filtered by a chip the reader cannot see.
-  const activeTopic =
-    topic && summary && !summary.categories.some((c) => c.category === topic)
-      ? undefined
-      : topic
-
-  const show = (next: {
-    place: JurisdictionSlug | undefined
-    topic: ReceiptCategory | undefined
-  }) =>
-    void navigate({
-      search: {
-        ...(next.place ? { place: next.place } : {}),
-        ...(next.topic ? { topic: next.topic } : {}),
-      },
-      replace: true,
-      resetScroll: false,
-    })
+  const { overview, summary, activeTopic, show } = useHomeFilters(place, topic)
 
   return (
     <>
-      <div className="grid grid-cols-[minmax(0,1fr)] items-center gap-x-8 gap-y-6 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
-        <div>
-          <h1 className="max-w-[14ch] text-[clamp(2.375rem,10vw,4.25rem)] leading-[1.04] font-[680] tracking-[-0.045em] lg:text-[clamp(3rem,5.2vw,4.25rem)]">
-            Understand what Louisiana&rsquo;s government is deciding.
-          </h1>
-          <p className="lede mt-5 max-w-[36ch]">
-            Plain English. Every claim linked to the official PDF. Built by{' '}
-            <ExternalLink href="https://www.varholdt.com">
-              Layken Varholdt
-            </ExternalLink>
-            .
-          </p>
-        </div>
-        <div className="mx-auto w-full max-w-[480px] lg:max-w-none">
-          <LouisianaRelief
-            counts={overview ? receiptsByPlace(overview) : undefined}
-            onSelect={(next) => {
-              reveal.current = next !== undefined
-              show({ place: next, topic: activeTopic })
-            }}
-            selected={place}
-          />
-          <p className="text-center text-[13px] text-ink-soft">
-            Verified receipts by parish. Tap one to filter.
-          </p>
-        </div>
-      </div>
-
+      {/* With a place picked the trackers step aside, so its receipts sit
+          right under the hero card. */}
       {place ? null : (
         <Section
           className="mt-14 sm:mt-20"
@@ -138,7 +50,6 @@ export function HomePage({
       <div
         className={`scroll-mt-4 ${place ? 'mt-8 sm:mt-12' : 'mt-14 sm:mt-20'}`}
         id="receipts"
-        ref={receipts}
       >
         {place ? (
           <p className="-mx-4 mb-6 flex flex-wrap items-center justify-between gap-x-3 bg-violet-tint px-4 py-0.5 text-[15px] sm:mx-0 sm:rounded-(--radius-control) sm:pr-2">
@@ -158,30 +69,6 @@ export function HomePage({
           </p>
         ) : null}
         <Feed place={place} topic={activeTopic}>
-          <div
-            aria-label="Filter by place"
-            className="scroll-row -mx-4 flex gap-2 overflow-x-auto px-4 pb-1 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0"
-            ref={pillRow}
-            role="group"
-          >
-            {PLACE_PILLS.map((pill) => (
-              <button
-                aria-pressed={pill.place === place}
-                className="pill px-3.5"
-                key={pill.label}
-                onClick={(event) => {
-                  if (pill.place === place) return
-                  held.current =
-                    event.currentTarget.parentElement?.getBoundingClientRect()
-                      .top
-                  show({ place: pill.place, topic: activeTopic })
-                }}
-                type="button"
-              >
-                {pill.label}
-              </button>
-            ))}
-          </div>
           <TopicStrip
             onTopic={(next) => show({ place, topic: next })}
             summary={summary}
@@ -213,16 +100,6 @@ export function HomePage({
       </section>
     </>
   )
-}
-
-function receiptsByPlace(overview: Overview) {
-  const counts: Partial<Record<JurisdictionSlug, number>> = {}
-  for (const place of PLACES) counts[place] = 0
-  for (const cell of overview.cells) {
-    counts[cell.jurisdictionSlug] =
-      (counts[cell.jurisdictionSlug] ?? 0) + cell.receipts
-  }
-  return counts
 }
 
 function TrackerCards({ overview }: { overview: Overview | undefined }) {
@@ -296,7 +173,7 @@ function Feed({
 }: {
   place: JurisdictionSlug | undefined
   topic: ReceiptCategory | undefined
-  // The place and topic filters, between the title and the list.
+  // The topic filter, between the title and the list.
   children: React.ReactNode
 }) {
   const { results, status, loadMore } = usePaginatedQuery(

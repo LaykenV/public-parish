@@ -7,7 +7,6 @@ import { tanstackStart } from '@tanstack/react-start/plugin/vite'
 
 import viteReact from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
-import { wgslVitePlugin } from '@vgpu/wgsl/loader-vite'
 
 // The tracker slugs that have artwork in public/trackers. A tracker without
 // a file shows a gradient and never requests a missing image.
@@ -37,7 +36,6 @@ const config = defineConfig(({ command, mode }) => {
     plugins: [
       devtools(),
       tailwindcss(),
-      wgslVitePlugin(),
       tanstackStart({
         spa: {
           enabled: true,

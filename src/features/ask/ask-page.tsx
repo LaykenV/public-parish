@@ -1,12 +1,15 @@
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { useAction } from 'convex/react'
-import { useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
+import type { JurisdictionSlug } from '../../../convex/validators'
 import { ExternalLink } from '../../components/external-link'
 import { PageTitle } from '../../components/section'
 import { browserToken, errorMessage } from '../../lib/browser'
+import { PLACE_LABELS } from '../../lib/labels'
 import type { AskResult } from '../../lib/types'
+import { MAX_QUESTION, canAsk } from './prefill'
 
 const STARTERS = [
   'Who got the biggest ITEP tax breaks recently?',
@@ -17,40 +20,86 @@ const STARTERS = [
 
 type Turn = { id: number; question: string; result: AskResult }
 
-export function AskPage() {
+export function AskPage({
+  linkedQuestion,
+  place,
+}: {
+  // The ?q= question from a link, such as the Ask bar on the home page. It
+  // fills the box and, when it is long enough to ask, runs once.
+  linkedQuestion?: string
+  // The ?place= filter. Answers then come from that place's receipts only.
+  place?: JurisdictionSlug
+}) {
   const ask = useAction(api.ask.ask)
-  const [question, setQuestion] = useState('')
+  const navigate = useNavigate()
+  const [question, setQuestion] = useState(linkedQuestion ?? '')
   const [turns, setTurns] = useState<Array<Turn>>([])
   const [pending, setPending] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const id = useId()
+  // True while a question is out, for callers that hold an old `pending`.
+  const busy = useRef(false)
+  // The linked question that already ran, so it never runs twice.
+  const asked = useRef<string | null>(null)
 
   const run = async (text: string) => {
     const trimmed = text.trim()
-    if (!trimmed || pending) return
+    if (!trimmed || busy.current) return
+    busy.current = true
     setPending(trimmed)
     setError(null)
     try {
       const result = await ask({
         question: trimmed,
         browserToken: browserToken(),
+        ...(place ? { jurisdictionSlug: place } : {}),
       })
       setTurns((current) => [
         { id: Date.now(), question: trimmed, result },
         ...current,
       ])
-      setQuestion('')
+      // Keep whatever the reader typed while this one was out.
+      setQuestion((current) => (current.trim() === trimmed ? '' : current))
     } catch (caught) {
       setError(errorMessage(caught, 'Ask did not answer. Try again later.'))
     } finally {
+      busy.current = false
       setPending(null)
     }
   }
+
+  // Ask the linked question once. React StrictMode runs an effect twice on
+  // mount, and the ref keeps the second pass from asking again.
+  useEffect(() => {
+    if (!linkedQuestion || !canAsk(linkedQuestion)) return
+    const key = `${linkedQuestion}|${place ?? ''}`
+    if (asked.current === key) return
+    asked.current = key
+    setQuestion(linkedQuestion)
+    void run(linkedQuestion)
+    // `run` reads `place`, so this pass holds the right one.
+  }, [linkedQuestion, place])
 
   return (
     <>
       <PageTitle>Ask Louisiana public records</PageTitle>
       <p className="lede mt-3">Answers come only from checked receipts.</p>
+      {place ? (
+        <p className="mt-6 flex flex-wrap items-center justify-between gap-x-3 rounded-(--radius-control) bg-violet-tint py-0.5 pr-2 pl-4 text-[15px]">
+          <span className="flex min-h-11 items-center font-[620] text-violet-deep">
+            Answering from{' '}
+            {place === 'louisiana' ? 'statewide' : PLACE_LABELS[place]} receipts
+          </span>
+          <button
+            className="link-quiet px-2 text-violet-deep decoration-violet-line hover:text-violet-deep hover:decoration-current"
+            // The question leaves the link too, so it is not asked again.
+            onClick={() => void navigate({ to: '/ask', replace: true })}
+            type="button"
+          >
+            Ask all of Louisiana
+          </button>
+        </p>
+      ) : null}
       <form
         className="mt-8"
         onSubmit={(event) => {
@@ -68,13 +117,13 @@ export function AskPage() {
           <input
             className="field"
             id={`${id}-question`}
-            maxLength={300}
+            maxLength={MAX_QUESTION}
             onChange={(event) => setQuestion(event.target.value)}
             value={question}
           />
           <button
             className="btn btn-primary flex-none"
-            disabled={pending !== null || question.trim().length < 3}
+            disabled={pending !== null || !canAsk(question)}
             type="submit"
           >
             Ask
