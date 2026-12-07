@@ -44,8 +44,7 @@
     "convex-helpers": "0.1.123",
     "react": "19.2.8",
     "react-dom": "19.2.8",
-    "tailwindcss": "4.3.3",
-    "vgpu": "0.3.1"
+    "tailwindcss": "4.3.3"
   },
   "devDependencies": {
     "@edge-runtime/vm": "5.0.0",

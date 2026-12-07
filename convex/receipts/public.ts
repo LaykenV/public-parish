@@ -153,7 +153,7 @@ export const feed = query({
 // sign. Move to a stored rollup before the table gets near it.
 const OVERVIEW_SCAN_LIMIT = 500
 
-// Counts and dollars behind the home map, the money bar, and the tracker
+// Counts and dollars behind the home picker, the money bar, and the tracker
 // cards. Several receipts often cite the same dollar figure (an agenda, the
 // minutes, a press release), so a figure counts once per place, and once per
 // tracker. It lands on the category of the hottest receipt that names it.

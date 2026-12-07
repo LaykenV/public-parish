@@ -1,5 +1,5 @@
 @import 'tailwindcss';
-@import './features/home/louisiana-relief.css';
+@import './features/home/home-hero.css';
 
 /* Latin subset only, served from this site. */
 @font-face {
@@ -159,13 +159,18 @@
     background: var(--color-violet-tint);
   }
 
-  /* A Major receipt (heat 80 or more) in a feed: a violet edge on the left
-     and a violet border, so the hot ones stand out from routine ones. */
+  /* A Major receipt (heat 80 or more) in a feed: a faint lavender surface
+     and a lavender hairline. Every other receipt stays white with a grey
+     border, so the hot ones stand out without a stripe. */
   .card-major {
     border-color: var(--color-violet-line);
-    box-shadow:
-      inset 4px 0 0 var(--color-violet),
-      var(--shadow-card);
+    background: #faf8ff;
+  }
+
+  /* Grey chips would sink into the lavender, so they turn white here. */
+  .card-major .chip:not(.chip-major) {
+    background: #fff;
+    box-shadow: inset 0 0 0 1px var(--color-violet-line);
   }
 
   /* A card that is one link. It lifts a little on hover. */
@@ -187,9 +192,10 @@
     }
 
     .card-major.card-link:hover {
+      border-color: color-mix(in oklab, var(--color-violet) 38%, #ffffff);
       box-shadow:
-        inset 4px 0 0 var(--color-violet),
-        var(--shadow-lift);
+        0 2px 4px rgb(91 58 158 / 6%),
+        0 14px 32px -10px rgb(91 58 158 / 26%);
     }
   }
 
@@ -407,6 +413,14 @@
     color: var(--color-violet-deep);
   }
 
+  /* The Major tag: solid purple, so it reads before the grey chips. */
+  .chip-major {
+    background: var(--color-violet);
+    color: #fff;
+    font-weight: 620;
+    letter-spacing: 0.01em;
+  }
+
   .chip-verified {
     background: var(--color-verified-tint);
     color: var(--color-verified);
@@ -433,9 +447,12 @@
     white-space: nowrap;
   }
 
+  /* On a Major card: purple figures on white, inside a lavender hairline. */
   .money-major {
-    background: var(--color-violet);
-    color: #fff;
+    background: #fff;
+    box-shadow: inset 0 0 0 1px var(--color-violet-line);
+    color: var(--color-violet);
+    font-weight: 750;
   }
 
   .figure {

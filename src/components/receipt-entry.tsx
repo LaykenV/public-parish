@@ -16,7 +16,7 @@ export function HeatTag({ score }: { score: number }) {
   const tag = heatTag(score)
   if (!tag) return null
   return (
-    <span className={tag.tone === 'alert' ? 'chip chip-violet' : 'chip'}>
+    <span className={tag.tone === 'alert' ? 'chip chip-major' : 'chip'}>
       {tag.label}
     </span>
   )
@@ -24,7 +24,7 @@ export function HeatTag({ score }: { score: number }) {
 
 // One receipt in a feed: where and what, the headline, the dollars, and
 // when. The headline link covers the whole card. A Major receipt gets a
-// violet edge and a solid dollar badge.
+// lavender surface, a solid purple tag in front, and a white dollar badge.
 export function ReceiptEntry({ receipt }: { receipt: PublicReceipt }) {
   const amount = receipt.moneyImpact.amountUsd
   const major = isMajor(receipt.citizenHeatScore)
@@ -40,11 +40,12 @@ export function ReceiptEntry({ receipt }: { receipt: PublicReceipt }) {
       data-major={major ? 'true' : undefined}
     >
       <div className="flex flex-wrap items-center gap-2">
+        {major ? <HeatTag score={receipt.citizenHeatScore} /> : null}
         <span className="chip">
           {PLACE_SHORT[receipt.jurisdictionSlug]} ·{' '}
           {CATEGORY_LABELS[receipt.category]}
         </span>
-        <HeatTag score={receipt.citizenHeatScore} />
+        {major ? null : <HeatTag score={receipt.citizenHeatScore} />}
       </div>
       <div className="mt-3 flex flex-col items-start gap-3 sm:flex-row sm:justify-between sm:gap-5">
         <h3 className="text-[18px] leading-[1.3] font-[650] tracking-[-0.02em] lg:text-[19px]">
