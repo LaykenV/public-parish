@@ -12,13 +12,11 @@ export type Overview = FunctionReturnType<typeof api.receipts.public.overview>
 export type CategoryTotal = {
   category: ReceiptCategory
   receipts: number
-  routine: number
   dollars: number
 }
 
 export type Summary = {
   receipts: number
-  routine: number
   dollars: number
   sources: number
   capped: boolean
@@ -38,11 +36,9 @@ export function summarize(
     const total = totals.get(cell.category) ?? {
       category: cell.category,
       receipts: 0,
-      routine: 0,
       dollars: 0,
     }
     total.receipts += cell.receipts
-    total.routine += cell.routine
     total.dollars += cell.dollars
     totals.set(cell.category, total)
   }
@@ -54,7 +50,6 @@ export function summarize(
     categories.reduce((running, total) => running + pick(total), 0)
   return {
     receipts: sum((total) => total.receipts),
-    routine: sum((total) => total.routine),
     dollars: sum((total) => total.dollars),
     sources: place
       ? (overview.places.find((entry) => entry.jurisdictionSlug === place)

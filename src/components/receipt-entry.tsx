@@ -7,6 +7,7 @@ import {
   STATUS_LABELS,
   describeDeadline,
   heatTag,
+  isMajor,
   localToday,
 } from '../lib/labels'
 import type { PublicReceipt } from '../lib/types'
@@ -22,9 +23,11 @@ export function HeatTag({ score }: { score: number }) {
 }
 
 // One receipt in a feed: where and what, the headline, the dollars, and
-// when. The headline link covers the whole card.
+// when. The headline link covers the whole card. A Major receipt gets a
+// violet edge and a solid dollar badge.
 export function ReceiptEntry({ receipt }: { receipt: PublicReceipt }) {
   const amount = receipt.moneyImpact.amountUsd
+  const major = isMajor(receipt.citizenHeatScore)
   const status = STATUS_LABELS[receipt.status]
   // The date only. The receipt page carries the action.
   const deadline = describeDeadline(
@@ -32,7 +35,10 @@ export function ReceiptEntry({ receipt }: { receipt: PublicReceipt }) {
     localToday(),
   )
   return (
-    <article className="card card-link relative flex h-full flex-col p-5 has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-offset-2 has-[a:focus-visible]:outline-violet">
+    <article
+      className={`card card-link relative ${major ? 'card-major' : ''} flex h-full flex-col p-5 has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-offset-2 has-[a:focus-visible]:outline-violet`}
+      data-major={major ? 'true' : undefined}
+    >
       <div className="flex flex-wrap items-center gap-2">
         <span className="chip">
           {PLACE_SHORT[receipt.jurisdictionSlug]} ·{' '}
@@ -51,7 +57,9 @@ export function ReceiptEntry({ receipt }: { receipt: PublicReceipt }) {
           </Link>
         </h3>
         {amount === undefined ? null : (
-          <span className="money flex-none">{formatAmountShort(amount)}</span>
+          <span className={`money flex-none ${major ? 'money-major' : ''}`}>
+            {formatAmountShort(amount)}
+          </span>
         )}
       </div>
       <p className="mt-auto flex flex-wrap items-center justify-between gap-x-4 gap-y-1 pt-4 text-[14px] text-ink-soft">

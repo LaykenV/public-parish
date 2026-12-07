@@ -92,5 +92,14 @@ describe('linking', () => {
       trackerSlug: 'louisiana-auditor-findings',
     })
     expect(onTracker.map((receipt) => receipt.slug)).toEqual(['a'])
+    // Linking refreshes the tracker's labels.
+    expect(
+      await t.query(api.trackers.bySlug, {
+        slug: 'louisiana-auditor-findings',
+      }),
+    ).toMatchObject({
+      statusLabel: 'Latest: Audit finding',
+      totalDollarsLabel: 'No running total yet',
+    })
   })
 })

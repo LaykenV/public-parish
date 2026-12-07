@@ -257,7 +257,7 @@ describe('draft checks', () => {
   test('enforces length caps, counts, dates, and beat pointers', () => {
     const draft = cleanDraft({
       headline: 'x'.repeat(101),
-      tldrBullets: ['a', 'b', 'c', 'd'],
+      tldrBullets: ['a', 'b', 'c', 'd', 'e'],
       nextDeadline: { date: '01/15/2027', action: null },
       citizenHeatScore: 101,
       heatSignals: [],
@@ -274,7 +274,7 @@ describe('draft checks', () => {
     expect(problems).toEqual(
       expect.arrayContaining([
         'Headline is 101 characters; the cap is 100.',
-        'There are 4 bullets; allowed is 1 to 3.',
+        'There are 5 bullets; allowed is 1 to 4.',
         'nextDeadline.date 01/15/2027 is not a real YYYY-MM-DD date.',
         'citizenHeatScore 101 is not a whole number from 1 to 100.',
         'heatSignals must list 1 to 4 rubric signals.',
@@ -297,6 +297,7 @@ describe('draft omissions', () => {
     expect(checkDraft(draft, TEST_DOCUMENT_TEXT)).toEqual([])
     expect(draftStatements(draft).map((s) => s.id)).toEqual([
       'headline',
+      'plain_summary',
       'bullet_1',
       'bullet_2',
       'money_amount',
@@ -321,6 +322,7 @@ describe('statements', () => {
     const statements = draftStatements(cleanDraft())
     expect(statements.map((s) => s.id)).toEqual([
       'headline',
+      'plain_summary',
       'bullet_1',
       'bullet_2',
       'money_amount',
@@ -442,7 +444,7 @@ describe('review state', () => {
       }),
     ).toMatchObject({
       reviewState: 'verified',
-      reviewNotes: 'All 15 statements matched the document.',
+      reviewNotes: 'All 16 statements matched the document.',
     })
   })
 

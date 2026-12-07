@@ -40,6 +40,16 @@ crons.cron(
   {},
 )
 
+// Sundays at 15:00 UTC: refresh tracker labels, archive stale automatic
+// trackers, and, when SOURCE_MONITORING_ENABLED is "true", make a new one
+// for a story recent receipts share.
+crons.cron(
+  'maintain trackers',
+  '0 15 * * 0',
+  internal.trackerLifecycle.maintainTrackers,
+  {},
+)
+
 // Does nothing unless SOURCE_MONITORING_ENABLED is "true".
 crons.interval(
   'run sources that are due',

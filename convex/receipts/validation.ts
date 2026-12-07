@@ -47,8 +47,9 @@ export { appearsVerbatim, foldForMatch } from './quotes'
 
 export const LIMITS = {
   headline: 100,
+  plainSummary: 550,
   bullet: 200,
-  maxBullets: 3,
+  maxBullets: 4,
   moneySummary: 220,
   whoIsAffected: 180,
   deadlineAction: 160,
@@ -427,6 +428,7 @@ export function readerFacingTexts(
 ): Array<{ label: string; text: string }> {
   const texts = [
     { label: 'headline', text: draft.headline },
+    { label: 'plain-English summary', text: draft.plainEnglishSummary },
     ...draft.tldrBullets.map((text, index) => ({
       label: `bullet ${index + 1}`,
       text,
@@ -454,9 +456,18 @@ export function unmatchedDollarFigures(
   documentText: string,
   options: MoneyOptions = SCREENS_ON,
 ): string[] {
+  return unmatchedFiguresIn(readerFacingTexts(draft), documentText, options)
+}
+
+// The same backstop on any labeled texts, such as one new summary.
+export function unmatchedFiguresIn(
+  texts: ReadonlyArray<{ label: string; text: string }>,
+  documentText: string,
+  options: MoneyOptions = SCREENS_ON,
+): string[] {
   const record = recordFigures(documentText, options)
   const problems: string[] = []
-  for (const { label, text } of readerFacingTexts(draft)) {
+  for (const { label, text } of texts) {
     const reading = readMoney(text, options)
     for (const snippet of reading.unreadable) {
       problems.push(
@@ -523,6 +534,13 @@ export function checkDraft(
 ): string[] {
   const problems: Array<string | null> = []
   problems.push(tooLong('Headline', draft.headline, LIMITS.headline))
+  problems.push(
+    tooLong(
+      'Plain-English summary',
+      draft.plainEnglishSummary,
+      LIMITS.plainSummary,
+    ),
+  )
   if (!RECEIPT_CATEGORIES.includes(draft.category)) {
     problems.push(`Category ${draft.category} is not allowed.`)
   }
@@ -661,6 +679,26 @@ export function checkDraft(
   }
   problems.push(...unmatchedDollarFigures(draft, documentText, options))
   return problems.filter((problem): problem is string => problem !== null)
+}
+
+// What checkDraft says about a draft rebuilt from a receipt saved before the
+// summary existed. A review retry of such a receipt ignores it.
+export const EMPTY_SUMMARY_PROBLEM = 'Plain-English summary is empty.'
+
+// The code checks on one new summary for a receipt that is already
+// published: length, then the money backstop.
+export function checkPlainSummary(
+  summary: string,
+  documentText: string,
+): string[] {
+  const length = tooLong('Plain-English summary', summary, LIMITS.plainSummary)
+  return [
+    ...(length === null ? [] : [length]),
+    ...unmatchedFiguresIn(
+      [{ label: 'plain-English summary', text: summary }],
+      documentText,
+    ),
+  ]
 }
 
 // Review checks

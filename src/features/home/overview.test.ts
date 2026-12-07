@@ -9,28 +9,24 @@ const OVERVIEW: Overview = {
       jurisdictionSlug: 'louisiana',
       category: 'utilities',
       receipts: 12,
-      routine: 3,
       dollars: 265_000_000,
     },
     {
       jurisdictionSlug: 'lafayette-parish',
       category: 'utilities',
       receipts: 3,
-      routine: 1,
       dollars: 3_982_500,
     },
     {
       jurisdictionSlug: 'lafayette-parish',
       category: 'coastal_infra',
       receipts: 2,
-      routine: 0,
       dollars: 0,
     },
     {
       jurisdictionSlug: 'louisiana',
       category: 'contracts_spending',
       receipts: 2,
-      routine: 1,
       dollars: 49_581_008,
     },
   ],
@@ -48,7 +44,6 @@ describe('summarize', () => {
     const all = summarize(OVERVIEW, undefined)
     expect(all).toMatchObject({
       receipts: 19,
-      routine: 5,
       dollars: 318_563_508,
       sources: 5,
     })
@@ -57,14 +52,13 @@ describe('summarize', () => {
       'contracts_spending',
       'coastal_infra',
     ])
-    expect(all.categories[0]).toMatchObject({ receipts: 15, routine: 4 })
+    expect(all.categories[0]).toMatchObject({ receipts: 15 })
   })
 
   test('narrows to one place', () => {
     const lafayette = summarize(OVERVIEW, 'lafayette-parish')
     expect(lafayette).toMatchObject({
       receipts: 5,
-      routine: 1,
       dollars: 3_982_500,
       sources: 2,
     })

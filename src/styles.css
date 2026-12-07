@@ -159,6 +159,15 @@
     background: var(--color-violet-tint);
   }
 
+  /* A Major receipt (heat 80 or more) in a feed: a violet edge on the left
+     and a violet border, so the hot ones stand out from routine ones. */
+  .card-major {
+    border-color: var(--color-violet-line);
+    box-shadow:
+      inset 4px 0 0 var(--color-violet),
+      var(--shadow-card);
+  }
+
   /* A card that is one link. It lifts a little on hover. */
   .card-link {
     display: block;
@@ -175,6 +184,12 @@
     .card:has(> .card-cover:hover) {
       border-color: var(--color-violet-line);
       box-shadow: var(--shadow-lift);
+    }
+
+    .card-major.card-link:hover {
+      box-shadow:
+        inset 4px 0 0 var(--color-violet),
+        var(--shadow-lift);
     }
   }
 
@@ -416,6 +431,11 @@
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.01em;
     white-space: nowrap;
+  }
+
+  .money-major {
+    background: var(--color-violet);
+    color: #fff;
   }
 
   .figure {

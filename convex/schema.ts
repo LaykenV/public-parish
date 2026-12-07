@@ -27,6 +27,7 @@ import {
   storedMoneyImpact,
   storedNextDeadline,
   storedVideoBrief,
+  trackerRule,
 } from './validators'
 
 export default defineSchema({
@@ -101,6 +102,9 @@ export default defineSchema({
     jurisdictionSlug,
     category: receiptCategory,
     headline: v.string(),
+    // Optional only for rows saved before extraction prompt .12. Run
+    // receipts/pipeline:backfillPlainSummaries to fill old rows.
+    plainEnglishSummary: v.optional(v.string()),
     tldrBullets: v.array(v.string()),
     moneyImpact: storedMoneyImpact,
     whoIsAffected: v.optional(v.string()),
@@ -187,6 +191,16 @@ export default defineSchema({
     nextMilestone: v.optional(v.string()),
     featuredRank: v.optional(v.number()),
     updatedAt: v.number(),
+    // Linking rules for trackers made by trackerLifecycle. The six seeded
+    // trackers keep theirs in code (trackerLinks.TRACKERS).
+    rules: v.optional(v.array(trackerRule)),
+    // Missing on rows saved before trackers could be made automatically.
+    // Those are the seeded six.
+    managedBy: v.optional(v.union(v.literal('seeded'), v.literal('auto'))),
+    // An archived tracker leaves the home strip and stops taking new
+    // receipts. Its page stays up.
+    archivedAt: v.optional(v.number()),
+    coverStorageId: v.optional(v.id('_storage')),
   })
     .index('by_slug', ['slug'])
     .index('by_featuredRank', ['featuredRank']),

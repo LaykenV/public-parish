@@ -108,9 +108,16 @@ export function describeTracked(
 
 export type HeatTag = { label: string; tone: 'alert' | 'muted' } | null
 
+// Heat 80 and up: utility hikes, big tax breaks, audit findings, new taxes.
+export const MAJOR_HEAT = 80
+
+export function isMajor(score: number): boolean {
+  return score >= MAJOR_HEAT
+}
+
 // The raw score shows only in the studio. Readers see a tag at the ends.
 export function heatTag(score: number): HeatTag {
-  if (score >= 80) return { label: 'Major', tone: 'alert' }
+  if (isMajor(score)) return { label: 'Major', tone: 'alert' }
   if (score < 50) return { label: 'Routine', tone: 'muted' }
   return null
 }

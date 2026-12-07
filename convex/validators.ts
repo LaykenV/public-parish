@@ -128,6 +128,15 @@ export const HEAT_SIGNAL_MINIMUM_USD: Partial<Record<HeatSignal, number>> = {
   contract_over_100k: 100_000,
 }
 
+// A receipt joins a tracker when one of its rules matches: every part the
+// rule names holds. See trackerLinks.matchTrackers.
+export const trackerRule = v.object({
+  source: v.optional(v.string()),
+  category: v.optional(receiptCategory),
+  phrases: v.optional(v.array(v.string())),
+})
+export type TrackerRule = Infer<typeof trackerRule>
+
 export const followTargetType = literals('jurisdiction', 'tracker')
 export const followCadence = literals('instant', 'weekly')
 export type FollowCadence = Infer<typeof followCadence>
@@ -158,6 +167,7 @@ export const aiPurpose = literals(
   'receipt_extraction',
   'receipt_review',
   'ask_answer',
+  'tracker_maintenance',
 )
 export type AiPurpose = Infer<typeof aiPurpose>
 
@@ -204,6 +214,10 @@ export const videoBeat = v.object({
 export const receiptDraft = v.object({
   headline: v.string(),
   category: receiptCategory,
+  // Two to four sentences on what is happening, who is involved, and what
+  // the dollars mean, all from the record. The reviewer checks it like a
+  // bullet.
+  plainEnglishSummary: v.string(),
   tldrBullets: v.array(v.string()),
   moneyImpact: v.object({
     amountUsd: v.union(v.number(), v.null()),

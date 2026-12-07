@@ -184,7 +184,28 @@ test('a place pill hides the trackers and stays where it was pressed', async ({
   page,
 }) => {
   await page.goto('/')
+  // Measure once the page has settled. The trackers, the receipts, and the
+  // map can each land between the two readings and move the row for a
+  // reason other than the tap.
+  await expect(page.locator('[aria-busy="true"]')).toHaveCount(0, {
+    timeout: 20_000,
+  })
   const pills = page.getByRole('group', { name: 'Filter by place' })
+  await expect
+    .poll(
+      async () => {
+        const first = await pills.evaluate(
+          (row) => row.getBoundingClientRect().top + window.scrollY,
+        )
+        await page.waitForTimeout(250)
+        const second = await pills.evaluate(
+          (row) => row.getBoundingClientRect().top + window.scrollY,
+        )
+        return first === second
+      },
+      { timeout: 20_000 },
+    )
+    .toBe(true)
   await pills.scrollIntoViewIfNeeded()
   const before = (await pills.boundingBox())?.y
   await pills.getByRole('button', { name: 'Rapides' }).click()
@@ -240,4 +261,39 @@ test('Back goes home from a deep link to a receipt or a tracker', async ({
     await expect(tab.locator('h1')).toContainText('Understand what Louisiana')
     await tab.close()
   }
+})
+
+test('the home feed shows every receipt with no routine toggle', async ({
+  page,
+}) => {
+  await page.goto('/')
+  const receipts = page.locator('#receipts')
+  await expect(receipts.locator('a[href^="/receipt/"]').first()).toBeVisible({
+    timeout: 20_000,
+  })
+  await expect(page.getByText('Show routine filings')).toHaveCount(0)
+  await expect(page.getByRole('checkbox')).toHaveCount(0)
+})
+
+test('a receipt page offers Ask about this record', async ({ page }) => {
+  const path = await firstReceiptPath(page)
+  await page.goto(path)
+  const ask = page.getByTestId('inline-ask')
+  await expect(
+    ask.getByRole('heading', { name: 'Ask about this record' }),
+  ).toBeVisible()
+  await expect(
+    ask.getByRole('button', { name: 'What happens next?' }),
+  ).toBeVisible()
+  await expect(ask.getByRole('button', { name: 'Ask' })).toBeDisabled()
+})
+
+test('a tracker page offers Ask about this story', async ({ page }) => {
+  await page.goto('/tracker/louisiana-utility-bill-hikes')
+  const ask = page.getByTestId('inline-ask')
+  await expect(
+    ask.getByRole('heading', { name: 'Ask about this story' }),
+  ).toBeVisible({ timeout: 20_000 })
+  await ask.getByLabel('Your question').fill('What is the latest?')
+  await expect(ask.getByRole('button', { name: 'Ask' })).toBeEnabled()
 })
