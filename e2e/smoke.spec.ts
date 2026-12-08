@@ -602,14 +602,23 @@ test('the home alert form picks Instant, Weekly, or Both, starting on Both', asy
 }) => {
   const actions = await holdActions(page)
   await page.goto('/')
-  const form = page
-    .locator('form')
-    .filter({ has: page.getByRole('group', { name: 'How often' }) })
+  const form = page.locator('form').filter({
+    has: page.getByTestId('alert-summary'),
+  })
+  await expect(form.getByTestId('alert-summary')).toHaveText(
+    'For All Louisiana · Instant + weekly',
+  )
+  // The choices stay folded away until the reader asks for them.
+  await expect(form.getByRole('group', { name: 'How often' })).toHaveCount(0)
+  await form.getByRole('button', { name: 'Change' }).click()
   const often = form.getByRole('group', { name: 'How often' })
   await expect(often.getByRole('radio')).toHaveCount(3)
   await expect(often.getByRole('radio', { name: /^Both/ })).toBeChecked()
   await often.getByText('Weekly', { exact: true }).click()
   await expect(often.getByRole('radio', { name: /^Weekly/ })).toBeChecked()
+  await expect(form.getByTestId('alert-summary')).toHaveText(
+    'For All Louisiana · Weekly roundup',
+  )
   await form.getByLabel('Email address').fill('resident@example.com')
   await form.getByRole('button', { name: 'Get alerts' }).click()
   await expect.poll(() => actions.length).toBe(1)
@@ -629,7 +638,7 @@ test('the home alert card names its place and can change it', async ({
   const card = page.locator('section').filter({
     has: page.getByRole('heading', { name: /Get an email when/ }),
   })
-  await expect(card.getByText('Alerts for:')).toContainText('All Louisiana')
+  await expect(card.getByTestId('alert-summary')).toContainText('All Louisiana')
   await card.getByRole('button', { name: 'Change' }).click()
   const places = card.getByRole('group', { name: 'Send alerts for' })
   await expect(places.getByRole('button')).toHaveText([
@@ -646,7 +655,9 @@ test('the home alert card names its place and can change it', async ({
   await expect(card.getByRole('heading')).toHaveText(
     'Get an email when something big drops in Lafayette Parish.',
   )
-  await expect(card.getByText('Alerts for:')).toContainText('Lafayette Parish')
+  await expect(card.getByTestId('alert-summary')).toContainText(
+    'Lafayette Parish',
+  )
   await card.getByLabel('Email address').fill('resident@example.com')
   await card.getByRole('button', { name: 'Get alerts' }).click()
   await expect.poll(() => actions.length).toBe(1)
