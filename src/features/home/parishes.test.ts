@@ -6,6 +6,7 @@ import {
   PARISHES,
   parishSlug,
   pickerRows,
+  placeView,
   splitMatch,
   trackedParishes,
 } from './parishes'
@@ -49,6 +50,22 @@ describe('trackedParishes', () => {
         'lafayette-parish',
       ]),
     ).toEqual(['lafayette-parish', 'east-baton-rouge-parish'])
+  })
+})
+
+describe('placeView', () => {
+  test('all Louisiana, statewide, and a tracked parish show receipts', () => {
+    expect(placeView(undefined, undefined)).toBe('feed')
+    expect(placeView('louisiana', [])).toBe('feed')
+    expect(placeView('rapides-parish', undefined)).toBe('feed')
+    expect(placeView('winn-parish', ['winn-parish'])).toBe('feed')
+  })
+
+  test('a parish with no receipts shows the signup once the overview says so', () => {
+    expect(placeView('winn-parish', undefined)).toBe('waiting')
+    expect(placeView('winn-parish', ['louisiana', 'rapides-parish'])).toBe(
+      'soon',
+    )
   })
 })
 

@@ -476,7 +476,7 @@
   display: block;
 }
 
-/* A parish with no receipts yet. Its row opens the alerts page. */
+/* A parish with no receipts yet. Picking it shows the alert signup. */
 .opt.is-soon {
   min-height: 40px;
   color: #6a6678;

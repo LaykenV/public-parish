@@ -1,4 +1,3 @@
-import { useNavigate } from '@tanstack/react-router'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 
 import type { JurisdictionSlug } from '../../../convex/validators'
@@ -32,10 +31,10 @@ export function receiptCount(
 }
 
 // The place chooser on the home card. It lists the places with receipts,
-// then every other Louisiana parish as coming soon. A coming-soon parish
-// opens the alerts page with that parish picked, so a reader can follow it
-// before it has a source. A popover on a desktop, a sheet on a phone, where
-// it is the only place control on the card.
+// then every other Louisiana parish as coming soon. Picking one of those
+// shows the alert signup for it, so a reader can follow a parish before it
+// has a source. A popover on a desktop, a sheet on a phone, where it is the
+// only place control on the card.
 export function ParishPicker({
   place,
   tracked,
@@ -61,7 +60,6 @@ export function ParishPicker({
   const follow = useRef(false)
   const id = useId()
   const optionId = (key: string) => `${id}-opt-${key}`
-  const navigate = useNavigate()
 
   const rows = pickerRows(query, tracked)
   // Every row the arrow keys can land on, top to bottom.
@@ -70,7 +68,9 @@ export function ParishPicker({
     ...rows.soon.map((row) => row.place),
   ]
   const activeKey = active !== null && keys.includes(active) ? active : null
-  const current = receiptCount(overview, place)
+  // A picked parish with no receipts shows its name alone, not "0".
+  const counted = receiptCount(overview, place)
+  const current = place && counted?.receipts === 0 ? undefined : counted
 
   const close = (refocus = false) => {
     setOpen(false)
@@ -155,13 +155,6 @@ export function ParishPicker({
     if (next !== place) onPlace(next)
   }
 
-  // A parish with no receipts has no feed to show. Its row goes to the
-  // alerts page instead.
-  const followSoon = (next: JurisdictionSlug) => {
-    close()
-    void navigate({ to: '/following', search: { place: next } })
-  }
-
   const move = (step: 1 | -1 | 'first' | 'last') => {
     if (keys.length === 0) return
     const at = activeKey === null ? -1 : keys.indexOf(activeKey)
@@ -186,7 +179,7 @@ export function ParishPicker({
       )
       if (row) return choose(row.place)
       const soon = rows.soon.find((entry) => entry.place === activeKey)
-      if (soon) followSoon(soon.place)
+      if (soon) choose(soon.place)
     }
   }
 
@@ -368,11 +361,11 @@ export function ParishPicker({
                   </p>
                   {rows.soon.map((row) => (
                     <button
-                      aria-selected="false"
+                      aria-selected={row.place === place}
                       className={`opt is-soon ${row.place === activeKey ? 'is-active' : ''}`}
                       id={optionId(row.place)}
                       key={row.place}
-                      onClick={() => followSoon(row.place)}
+                      onClick={() => choose(row.place)}
                       role="option"
                       tabIndex={-1}
                       type="button"

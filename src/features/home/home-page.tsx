@@ -14,7 +14,7 @@ import { TrackerArt } from '../../components/tracker-art'
 import { PLACE_LABELS, describeTracked } from '../../lib/labels'
 import { SEEDED_FEATURED } from './featured-trackers'
 import type { Overview } from './overview'
-import { trackedParishes } from './parishes'
+import { placeView, trackedParishes } from './parishes'
 import { TopicStrip } from './topic-strip'
 import { useHomeFilters } from './use-home-filters'
 
@@ -30,6 +30,8 @@ export function HomePage({
   topic: ReceiptCategory | undefined
 }) {
   const { overview, summary, activeTopic, show } = useHomeFilters(place, topic)
+  const live = overview?.places.map((entry) => entry.jurisdictionSlug)
+  const view = placeView(place, live)
 
   return (
     <>
@@ -66,23 +68,26 @@ export function HomePage({
             </button>
           </p>
         ) : null}
-        <Feed place={place} topic={activeTopic}>
-          <TopicStrip
-            onTopic={(next) => show({ place, topic: next })}
-            summary={summary}
-            topic={activeTopic}
-          />
-        </Feed>
+        {view === 'feed' ? (
+          <Feed place={place} topic={activeTopic}>
+            <TopicStrip
+              onTopic={(next) => show({ place, topic: next })}
+              summary={summary}
+              topic={activeTopic}
+            />
+          </Feed>
+        ) : view === 'waiting' ? (
+          <Section className="" title="Receipts">
+            <EntryPlaceholders />
+          </Section>
+        ) : null}
       </div>
 
+      {/* A parish with no receipts yet shows the signup in their place. */}
       <AlertsCard
-        covered={[
-          'louisiana',
-          ...trackedParishes(
-            overview?.places.map((entry) => entry.jurisdictionSlug),
-          ),
-        ]}
+        covered={['louisiana', ...trackedParishes(live)]}
         place={place}
+        soon={view === 'soon'}
       />
     </>
   )
@@ -165,10 +170,13 @@ function scopeLabel(scope: AlertScope): string {
 function AlertsCard({
   place,
   covered,
+  soon,
 }: {
   place: JurisdictionSlug | undefined
   // Statewide, then the parishes with receipts.
   covered: Array<JurisdictionSlug>
+  // The picked parish has no receipts yet, so this card stands in for them.
+  soon: boolean
 }) {
   const fromHero: AlertScope = place ?? 'all'
   const [picked, setPicked] = useState<{ from: AlertScope; scope: AlertScope }>(
@@ -185,16 +193,27 @@ function AlertsCard({
   ]
 
   return (
-    <section className="panel-violet mt-14 px-5 py-10 sm:mt-20 sm:px-10 sm:py-14">
+    <section
+      className={`panel-violet px-5 py-10 sm:px-10 sm:py-14 ${soon ? '' : 'mt-14 sm:mt-20'}`}
+    >
       <div className="mx-auto max-w-[520px] text-center">
         <h2 className="title-section">
-          Get an email when something big drops
-          {scope === 'all'
-            ? ' in your parish'
-            : scope === 'louisiana'
-              ? ' statewide'
-              : ` in ${PLACE_LABELS[scope]}`}
-          .
+          {soon && scope === place ? (
+            <>
+              No records from {PLACE_LABELS[scope]} yet. Get an email when we
+              add it.
+            </>
+          ) : (
+            <>
+              Get an email when something big drops
+              {scope === 'all'
+                ? ' in your parish'
+                : scope === 'louisiana'
+                  ? ' statewide'
+                  : ` in ${PLACE_LABELS[scope]}`}
+              .
+            </>
+          )}
         </h2>
         <div className="mt-6">
           {/* All Louisiana follows every place. */}

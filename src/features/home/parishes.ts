@@ -35,9 +35,23 @@ export function trackedParishes(
   )
 }
 
+// What the home page shows under the hero for the picked place: its
+// receipts, or the signup for a parish with none yet. Until the live
+// overview loads, only the launch parishes are known to have receipts, so
+// any other parish waits. It never asks for a feed it may not have, and it
+// never says "no records" about a parish that has some.
+export function placeView(
+  place: JurisdictionSlug | undefined,
+  live: Array<JurisdictionSlug> | undefined,
+): 'feed' | 'waiting' | 'soon' {
+  if (place === undefined || place === 'louisiana') return 'feed'
+  if (trackedParishes(live).includes(place)) return 'feed'
+  return live === undefined ? 'waiting' : 'soon'
+}
+
 // `undefined` is All Louisiana.
 export type PickerRow = { place: JurisdictionSlug | undefined; name: string }
-// A parish with no receipts yet. A reader can follow it, not open it.
+// A parish with no receipts yet. Picking it shows the alert signup.
 export type SoonRow = { place: JurisdictionSlug; name: string }
 
 export const placeName = (place: JurisdictionSlug | undefined) =>
