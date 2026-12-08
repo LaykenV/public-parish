@@ -87,6 +87,10 @@ export const CONTEXT_NOTES: Record<ContextNoteKey, ContextNote> = {
       'Larger paving and public works jobs go out for bids under Louisiana’s Public Bid Law. The parish or city advertises the job, opens sealed bids in public, and must award it to the lowest responsible and responsive bidder. The council or police jury approves the contract at a public meeting.',
       'Local road money usually comes from a parish or city sales tax or property tax set aside for roads, plus state gas tax money sent to each parish through the Parish Transportation Fund.',
     ],
+    source: {
+      label: 'La. R.S. 38:2212 (Public Bid Law)',
+      href: 'https://legis.la.gov/Legis/Law.aspx?d=94916',
+    },
   },
   local: {
     key: 'local',
