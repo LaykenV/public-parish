@@ -120,10 +120,14 @@ export function FollowingPage({
             </option>
           ))}
         </select>
-        <p className="mt-2 text-[14.5px] text-ink-soft">
-          We don&rsquo;t have records from these parishes yet. Follow one and
-          your alerts start when we add it.
-        </p>
+        {/* A capped overview did not count every receipt, so a parish in
+            this list may have records. */}
+        {overview?.capped ? null : (
+          <p className="mt-2 text-[14.5px] text-ink-soft">
+            We don&rsquo;t have records from these parishes yet. Follow one and
+            your alerts start when we add it.
+          </p>
+        )}
       </Section>
       <Section title="Trackers">
         <fieldset className="grid gap-2">
