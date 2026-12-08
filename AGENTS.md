@@ -34,9 +34,11 @@ An instant alert goes out only for a verified receipt with a heat score of
 80 or more, on a 15-minute cron. Everything else waits for the Monday
 roundup.
 
-A flagged receipt does not publish. `npx convex run
-receipts/pipeline:reviewFlaggedAgain '{"receiptId":"..."}'` sends one back
-through review without extracting again.
+A flagged receipt does not publish. Two CLI actions take one by
+`receiptId`. `receipts/pipeline:reviewFlaggedAgain` sends the same draft
+back through review. `receipts/pipeline:repairFlagged` sends it back to the
+extraction model with the problems that flagged it, then reviews the new
+draft. Use it when the draft itself is wrong.
 
 ## Evidence rules
 
