@@ -244,6 +244,7 @@ export function AlertSignup({
             </span>
           )}
           <Link
+            aria-label="Manage alerts"
             className={QUIET_BUTTON}
             params={{ token: step.token }}
             to="/email/manage/$token"
@@ -263,7 +264,7 @@ export function AlertSignup({
         </label>
         <div className={ROW}>
           <input
-            aria-describedby={`${id}-code-note`}
+            aria-describedby={`${error ? `${id}-code-error ` : ''}${id}-code-note`}
             autoComplete="one-time-code"
             className={`field ${code ? 'font-[600] tracking-[0.28em] tabular-nums' : ''}`}
             id={`${id}-code`}
@@ -283,25 +284,23 @@ export function AlertSignup({
             label="Confirm"
           />
         </div>
+        {error ? (
+          <p
+            className="mt-2 text-[14.5px] font-[550] text-alert"
+            id={`${id}-code-error`}
+            role="alert"
+          >
+            {error}
+          </p>
+        ) : null}
         <div className={LINE}>
-          {error ? (
-            <p
-              className="font-[550] text-alert"
-              id={`${id}-code-note`}
-              role="alert"
-            >
-              {error}
-            </p>
-          ) : (
-            <p
-              className="min-w-0 flex-1 text-ink-soft [overflow-wrap:anywhere]"
-              id={`${id}-code-note`}
-            >
-              Sent to{' '}
-              <span className="font-[600] text-ink">{email.trim()}</span>
-            </p>
-          )}
-          <span className="flex flex-none gap-4">
+          <p
+            className="min-w-0 flex-1 text-ink-soft [overflow-wrap:anywhere]"
+            id={`${id}-code-note`}
+          >
+            Sent to <span className="font-[600] text-ink">{email.trim()}</span>
+          </p>
+          <span className="flex flex-none">
             <button
               className={`${QUIET_BUTTON} ${needsNewCode ? 'text-violet' : ''}`}
               disabled={busy}
@@ -311,7 +310,7 @@ export function AlertSignup({
               Resend
             </button>
             <button
-              className={QUIET_BUTTON}
+              className={`${QUIET_BUTTON} min-w-11 justify-end`}
               disabled={busy}
               onClick={() => {
                 setError(null)
