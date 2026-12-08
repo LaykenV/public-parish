@@ -84,7 +84,6 @@ same four checks across two jobs.
   by hand (`workflow_dispatch`). It verifies, deploys, and smoke-tests the
   site. Then run `npm run smoke:production` yourself. Never deploy from a
   dirty tree.
-- Two PR-Agent reviewers run on every push. See `pr-agent.md`.
 
 ## Review guidelines
 
