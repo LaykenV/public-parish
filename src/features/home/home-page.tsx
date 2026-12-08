@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router'
 import { usePaginatedQuery, useQuery } from 'convex/react'
-import { useId, useState } from 'react'
+import { useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
 import type {
@@ -159,11 +159,9 @@ function AlertsCard({ place }: { place: JurisdictionSlug | undefined }) {
   const [picked, setPicked] = useState<{ from: AlertScope; scope: AlertScope }>(
     { from: fromHero, scope: fromHero },
   )
-  const [changing, setChanging] = useState(false)
   // A new place in the hero resets the scope to match it.
   if (picked.from !== fromHero) setPicked({ from: fromHero, scope: fromHero })
   const scope = picked.from === fromHero ? picked.scope : fromHero
-  const optionsId = useId()
 
   return (
     <section className="panel-violet mt-14 px-5 py-10 sm:mt-20 sm:px-10 sm:py-14">
@@ -177,26 +175,19 @@ function AlertsCard({ place }: { place: JurisdictionSlug | undefined }) {
               : ` in ${PLACE_LABELS[scope]}`}
           .
         </h2>
-        <div className="mt-6 text-left">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 text-[15px]">
-            <p className="flex min-h-11 items-center text-ink-soft">
-              Alerts for:&nbsp;
-              <span className="font-[620] text-violet-deep">
-                {scopeLabel(scope)}
-              </span>
-            </p>
-            <button
-              aria-controls={optionsId}
-              aria-expanded={changing}
-              className="link-quiet min-h-11 text-violet-deep decoration-violet-line hover:text-violet-deep hover:decoration-current"
-              onClick={() => setChanging((open) => !open)}
-              type="button"
-            >
-              {changing ? 'Done' : 'Change'}
-            </button>
-          </div>
-          {changing ? (
-            <div className="mb-4" id={optionsId}>
+        <div className="mt-6">
+          {/* All Louisiana follows every place. */}
+          <AlertSignup
+            allowCadenceChoice
+            cadence="both"
+            scopeLabel={scopeLabel(scope)}
+            targets={(scope === 'all' ? PLACES : [scope]).map((slug) => ({
+              targetType: 'jurisdiction',
+              targetKey: slug,
+            }))}
+          >
+            <div>
+              <p className="mb-2 text-[15px] font-[600] text-ink">Where</p>
               <div
                 aria-label="Send alerts for"
                 className="flex flex-wrap gap-2"
@@ -207,10 +198,7 @@ function AlertsCard({ place }: { place: JurisdictionSlug | undefined }) {
                     aria-pressed={option === scope}
                     className="scope-pill"
                     key={option}
-                    onClick={() => {
-                      setPicked({ from: fromHero, scope: option })
-                      setChanging(false)
-                    }}
+                    onClick={() => setPicked({ from: fromHero, scope: option })}
                     type="button"
                   >
                     {scopeLabel(option)}
@@ -224,16 +212,7 @@ function AlertsCard({ place }: { place: JurisdictionSlug | undefined }) {
                 </Link>
               </p>
             </div>
-          ) : null}
-          {/* All Louisiana follows every place. */}
-          <AlertSignup
-            allowCadenceChoice
-            cadence="both"
-            targets={(scope === 'all' ? PLACES : [scope]).map((slug) => ({
-              targetType: 'jurisdiction',
-              targetKey: slug,
-            }))}
-          />
+          </AlertSignup>
         </div>
       </div>
     </section>

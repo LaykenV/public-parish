@@ -6,7 +6,7 @@ import { api } from '../../convex/_generated/api'
 import type { FollowCadence } from '../../convex/validators'
 import { errorMessage } from '../lib/browser'
 import type { FollowTarget } from '../lib/types'
-import { CADENCE_OPTIONS, CadencePicker } from './cadence-picker'
+import { CadencePicker } from './cadence-picker'
 import { Spinner } from './spinner'
 
 type Cadence = FollowCadence
@@ -18,15 +18,26 @@ type Step =
       targets: Array<FollowTarget>
       cadence: Cadence
     }
-  | { name: 'done'; token: string; cadence: Cadence }
+  | { name: 'done'; token: string }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const SEND_FAILED = 'That did not go through. Try again in a minute.'
 
-function cadenceSummary(value: Cadence): string {
-  const option = CADENCE_OPTIONS.find((item) => item.value === value)
-  return option ? `${option.label} · ${option.note}` : value
+const CADENCE_SHORT: Record<Cadence, string> = {
+  instant: 'Instant only',
+  weekly: 'Weekly roundup',
+  both: 'Instant + weekly',
 }
+
+// Every step is the same shape: one row (a field and a button, stacked on
+// phones) and one line of small text under it. The row keeps one height
+// across steps, so moving from email to code to done never shifts the page.
+const ROW = 'flex min-h-[104px] flex-col gap-2 sm:min-h-12 sm:flex-row'
+const LINE =
+  'mt-1 flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[14.5px]'
+const QUIET_BASE =
+  'inline-flex min-h-11 items-center font-[550] underline decoration-line-strong underline-offset-4 hover:text-violet'
+const QUIET_BUTTON = `${QUIET_BASE} text-ink-soft`
 
 function SubmitButton({
   busy,
@@ -61,19 +72,23 @@ function SubmitButton({
 
 // Email, then a 6-digit code, then done. One code check covers every pick:
 // the first target is confirmed with the code and the rest are added with
-// the token that comes back. Every step sits inside a fixed minimum-height
-// frame with the same input-and-button geometry so advancing never shifts
-// the page.
+// the token that comes back. The place and the cadence show as one line
+// under the email field. "Change" opens the choices; `children` adds more
+// choices there, like the home page's place picker.
 export function AlertSignup({
   targets,
   cadence = 'both',
   allowCadenceChoice = false,
+  scopeLabel,
+  children,
   disabled = false,
   buttonLabel = 'Get alerts',
 }: {
   targets: Array<FollowTarget>
   cadence?: Cadence
   allowCadenceChoice?: boolean
+  scopeLabel?: string
+  children?: React.ReactNode
   disabled?: boolean
   buttonLabel?: string
 }) {
@@ -87,15 +102,25 @@ export function AlertSignup({
   const [error, setError] = useState<string | null>(null)
   const [needsNewCode, setNeedsNewCode] = useState(false)
   const [chosen, setChosen] = useState<Cadence>(cadence)
+  const [changing, setChanging] = useState(false)
   const active = allowCadenceChoice ? chosen : cadence
+  const canChange = allowCadenceChoice || children !== undefined
   const id = useId()
+  const emailInputRef = useRef<HTMLInputElement>(null)
   const codeInputRef = useRef<HTMLInputElement>(null)
+  const movedRef = useRef(false)
 
   useEffect(() => {
-    if (step.name === 'code') {
-      codeInputRef.current?.focus()
-    }
+    // Focus follows the step, but not on first load.
+    if (!movedRef.current) return
+    if (step.name === 'code') codeInputRef.current?.focus()
+    if (step.name === 'email') emailInputRef.current?.focus()
   }, [step.name])
+
+  const goTo = (next: Step) => {
+    movedRef.current = true
+    setStep(next)
+  }
 
   const sendCode = async (picks: Array<FollowTarget>, how: Cadence) => {
     const first = picks.at(0)
@@ -110,7 +135,8 @@ export function AlertSignup({
         cadence: how,
       })
       setCode('')
-      setStep({ name: 'code', challengeId, targets: picks, cadence: how })
+      setChanging(false)
+      goTo({ name: 'code', challengeId, targets: picks, cadence: how })
     } catch (caught) {
       setError(errorMessage(caught, SEND_FAILED))
     } finally {
@@ -155,16 +181,12 @@ export function AlertSignup({
             )
           }
         }
-        setStep({
-          name: 'done',
-          token: result.managementToken,
-          cadence: step.cadence,
-        })
+        goTo({ name: 'done', token: result.managementToken })
         return
       }
       if (result.status === 'wrong') {
         setError(
-          `That code is not right. ${result.attemptsRemaining} ${result.attemptsRemaining === 1 ? 'try' : 'tries'} left.`,
+          `Wrong code. ${result.attemptsRemaining} ${result.attemptsRemaining === 1 ? 'try' : 'tries'} left.`,
         )
         return
       }
@@ -173,7 +195,7 @@ export function AlertSignup({
         result.status === 'expired'
           ? 'That code expired.'
           : result.status === 'exhausted'
-            ? 'Too many wrong tries for that code.'
+            ? 'Too many wrong tries.'
             : 'That code no longer works.',
       )
     } catch (caught) {
@@ -183,105 +205,75 @@ export function AlertSignup({
     }
   }
 
-  const frameClass = allowCadenceChoice
-    ? 'min-h-[14.5rem] sm:min-h-[12.25rem]'
-    : 'min-h-[7rem] sm:min-h-[5.5rem]'
-
   if (step.name === 'done') {
     return (
-      <div
-        className={`${frameClass} flex flex-col justify-center rounded-[12px] border border-line bg-white p-5 text-left`}
-        role="status"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="chip chip-verified">
-            <svg
-              aria-hidden="true"
-              className="size-3.5"
-              fill="none"
-              stroke="currentColor"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth="2.5"
-              viewBox="0 0 16 16"
-            >
-              <path d="M3 8.5l3.2 3L13 4.5" />
-            </svg>
-            Confirmed
-          </span>
-          <span className="text-[13px] font-[550] text-ink-soft">
-            {cadenceSummary(step.cadence)}
-          </span>
+      <div className="text-left" role="status">
+        <div className={ROW}>
+          <div className="flex flex-1 items-center gap-3 rounded-[var(--radius-control)] border border-line bg-white px-4 py-3 sm:py-0">
+            <span className="grid size-8 flex-none place-items-center rounded-full bg-verified text-white">
+              <svg
+                aria-hidden="true"
+                className="size-4"
+                fill="none"
+                stroke="currentColor"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="2.5"
+                viewBox="0 0 16 16"
+              >
+                <path d="M3 8.5l3.2 3L13 4.5" />
+              </svg>
+            </span>
+            <div className="min-w-0 leading-snug">
+              <p className="text-[16px] font-[650] text-ink">
+                You are signed up.
+              </p>
+              <p className="truncate text-[15px] text-ink-soft">
+                {email.trim()}
+              </p>
+            </div>
+          </div>
         </div>
-        <p className="mt-3 text-[17px] font-[650] text-ink">
-          You are set. Watch your inbox for alerts.
-        </p>
-        <p className="mt-1 text-[14.5px] text-ink-soft">
-          Reply to any alert email anytime to ask a question.
-        </p>
-        <p className="mt-2 text-[15px]">
+        <div className={LINE}>
+          {error ? (
+            <p className="font-[550] text-alert" role="alert">
+              {error}
+            </p>
+          ) : (
+            <span className="text-ink-soft">
+              Questions? Reply to any alert.
+            </span>
+          )}
           <Link
-            className="inline-flex min-h-10 items-center font-[550]"
+            aria-label="Manage alerts"
+            className={QUIET_BUTTON}
             params={{ token: step.token }}
             to="/email/manage/$token"
           >
-            Change or stop alerts
+            Manage
           </Link>
-        </p>
-        {error ? (
-          <p className="mt-2 text-[14.5px] text-alert" role="alert">
-            {error}
-          </p>
-        ) : null}
+        </div>
       </div>
     )
   }
 
   if (step.name === 'code') {
     return (
-      <form
-        className={`${frameClass} flex flex-col justify-between text-left`}
-        onSubmit={submitCode}
-      >
-        <div className="mb-3 rounded-[12px] border border-line bg-white px-4 py-3">
-          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-            <label
-              className="text-[15px] font-[600] text-ink"
-              htmlFor={`${id}-code`}
-            >
-              Enter the 6-digit code sent to{' '}
-              <span className="break-all font-[650] text-violet-deep">
-                {email.trim()}
-              </span>
-            </label>
-            <button
-              className="text-[14px] font-[550] text-ink-soft underline decoration-line-strong underline-offset-4 hover:text-violet"
-              disabled={busy}
-              onClick={() => {
-                setError(null)
-                setStep({ name: 'email' })
-              }}
-              type="button"
-            >
-              Use a different email
-            </button>
-          </div>
-          {allowCadenceChoice ? (
-            <p className="mt-1 text-[13px] text-ink-soft">
-              {cadenceSummary(step.cadence)}
-            </p>
-          ) : null}
-        </div>
-        <div className="flex flex-col gap-2 sm:flex-row">
+      <form className="text-left" onSubmit={submitCode}>
+        <label className="sr-only" htmlFor={`${id}-code`}>
+          6-digit code from your email
+        </label>
+        <div className={ROW}>
           <input
+            aria-describedby={`${error ? `${id}-code-error ` : ''}${id}-code-note`}
             autoComplete="one-time-code"
-            className="field font-[600] tracking-[0.28em] tabular-nums"
+            className={`field ${code ? 'font-[600] tracking-[0.28em] tabular-nums' : ''}`}
             id={`${id}-code`}
             inputMode="numeric"
             maxLength={6}
             onChange={(event) => setCode(event.target.value.replace(/\D/g, ''))}
             pattern="[0-9]{6}"
-            placeholder="000000"
+            placeholder="6-digit code"
             ref={codeInputRef}
             required
             value={code}
@@ -293,76 +285,124 @@ export function AlertSignup({
             label="Confirm"
           />
         </div>
-        <div className="mt-2 flex min-h-7 flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[14.5px]">
-          {error ? (
-            <p className="font-[550] text-alert" role="alert">
-              {error}
-            </p>
-          ) : (
-            <span className="text-ink-soft">Code expires in 10 minutes.</span>
-          )}
-          <button
-            className={`font-[550] underline decoration-line-strong underline-offset-4 hover:text-violet ${needsNewCode ? 'text-violet' : 'text-ink-soft'}`}
-            disabled={busy}
-            onClick={() => void sendCode(step.targets, step.cadence)}
-            type="button"
+        {error ? (
+          <p
+            className="mt-2 text-[14.5px] font-[550] text-alert"
+            id={`${id}-code-error`}
+            role="alert"
           >
-            Send a new code
-          </button>
+            {error}
+          </p>
+        ) : null}
+        <div className={LINE}>
+          <p
+            className="min-w-0 flex-1 text-ink-soft [overflow-wrap:anywhere]"
+            id={`${id}-code-note`}
+          >
+            Sent to <span className="font-[600] text-ink">{email.trim()}</span>
+          </p>
+          <span className="flex flex-none">
+            <button
+              className={`${QUIET_BASE} ${needsNewCode ? 'text-violet' : 'text-ink-soft'}`}
+              disabled={busy}
+              onClick={() => void sendCode(step.targets, step.cadence)}
+              type="button"
+            >
+              Resend
+            </button>
+            <button
+              className={`${QUIET_BUTTON} min-w-11 justify-end`}
+              disabled={busy}
+              onClick={() => {
+                setError(null)
+                setNeedsNewCode(false)
+                goTo({ name: 'email' })
+              }}
+              aria-label="Edit email"
+              type="button"
+            >
+              Edit
+            </button>
+          </span>
         </div>
       </form>
     )
   }
 
+  const optionsId = `${id}-options`
   return (
-    <form
-      className={`${frameClass} flex flex-col justify-between text-left`}
-      noValidate
-      onSubmit={submitEmail}
-    >
-      {allowCadenceChoice ? (
-        <div className="mb-3">
-          <CadencePicker
-            legend="How often"
-            onChange={setChosen}
-            showLegend
-            value={chosen}
-          />
-        </div>
-      ) : null}
-      <div>
-        <label className="sr-only" htmlFor={`${id}-email`}>
-          Email address
-        </label>
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <input
-            autoComplete="email"
-            className="field"
-            id={`${id}-email`}
-            inputMode="email"
-            onChange={(event) => {
-              setEmail(event.target.value)
-              if (error) setError(null)
-            }}
-            placeholder="you@example.com"
-            type="email"
-            value={email}
-          />
-          <SubmitButton
-            busy={busy}
-            busyLabel="Sending"
-            disabled={disabled}
-            label={buttonLabel}
-          />
-        </div>
-        <div className="mt-2 min-h-7">
-          {error ? (
-            <p className="text-[14.5px] font-[550] text-alert" role="alert">
-              {error}
-            </p>
+    <form className="text-left" noValidate onSubmit={submitEmail}>
+      <label className="sr-only" htmlFor={`${id}-email`}>
+        Email address
+      </label>
+      <div className={ROW}>
+        <input
+          autoComplete="email"
+          className="field"
+          id={`${id}-email`}
+          inputMode="email"
+          onChange={(event) => {
+            setEmail(event.target.value)
+            if (error) setError(null)
+          }}
+          placeholder="you@example.com"
+          ref={emailInputRef}
+          type="email"
+          value={email}
+        />
+        <SubmitButton
+          busy={busy}
+          busyLabel="Sending"
+          disabled={disabled}
+          label={buttonLabel}
+        />
+      </div>
+      <div className={LINE}>
+        {error ? (
+          <p className="font-[550] text-alert" role="alert">
+            {error}
+          </p>
+        ) : canChange ? (
+          <p className="min-w-0 text-ink-soft" data-testid="alert-summary">
+            {scopeLabel ? (
+              <>
+                For <span className="font-[600] text-ink">{scopeLabel}</span>
+                {allowCadenceChoice ? ' · ' : null}
+              </>
+            ) : null}
+            {allowCadenceChoice ? CADENCE_SHORT[active] : null}
+          </p>
+        ) : (
+          <span />
+        )}
+        {canChange ? (
+          <button
+            aria-controls={optionsId}
+            aria-expanded={changing}
+            className={QUIET_BUTTON}
+            onClick={() => setChanging((open) => !open)}
+            type="button"
+          >
+            {changing ? 'Done' : 'Change'}
+          </button>
+        ) : null}
+      </div>
+      {canChange && changing ? (
+        <div
+          className="mt-2 grid gap-5 rounded-[12px] border border-line bg-white p-4"
+          id={optionsId}
+        >
+          {children}
+          {allowCadenceChoice ? (
+            <CadencePicker
+              legend="How often"
+              onChange={setChosen}
+              showLegend
+              value={chosen}
+            />
           ) : null}
         </div>
-      </div>
+      ) : null}
     </form>
   )
 }
