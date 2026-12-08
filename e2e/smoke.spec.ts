@@ -225,16 +225,11 @@ test('the picker searches all 64 parishes and opens a tracked one', async ({
   ).toBeVisible()
   await expect(picker.getByText('Coming soon')).toBeVisible()
 
-  // A parish with no receipts yet is listed, not clickable.
+  // A parish with no receipts yet offers alerts, not a feed.
   await search.fill('st tammany')
-  await expect(picker.getByRole('option')).toHaveText(['St. Tammany'])
-  await expect(picker.getByRole('option')).toHaveAttribute(
-    'aria-disabled',
-    'true',
-  )
-  await search.press('Enter')
-  await expect(picker).toBeVisible()
-  await expect(page).not.toHaveURL(/place=/)
+  await expect(picker.getByRole('option')).toHaveText([
+    /^St\. Tammany\s*Get alerts$/,
+  ])
 
   await search.fill('rap')
   await expect(picker.getByRole('option')).toHaveText([/^Rapides\s*\d+/])
@@ -668,6 +663,32 @@ test('the home alert card names its place and can change it', async ({
     targetType: 'jurisdiction',
     targetKey: 'lafayette-parish',
   })
+})
+
+test('a parish with no receipts yet can be followed from the picker', async ({
+  page,
+}) => {
+  await page.goto('/')
+  const hero = page.getByRole('region', { name: 'Introduction' })
+  await hero.getByRole('button', { name: TRIGGER_ALL }).click()
+  const picker = page.getByRole('dialog', { name: 'Choose your parish' })
+  const search = picker.getByPlaceholder('Search all 64 Louisiana parishes…')
+  await search.fill('st tammany')
+  await search.press('Enter')
+  await expect(page).toHaveURL(/\/following\?place=st-tammany-parish$/)
+
+  const places = page.getByRole('group', { name: 'Places' })
+  await expect(
+    places.getByRole('checkbox', { name: /^St\. Tammany Parish/ }),
+  ).toBeChecked()
+  await expect(places.getByText('No records yet.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Get alerts' })).toBeEnabled()
+
+  // Another parish joins the list from the menu.
+  await page.getByLabel('Don’t see your parish?').selectOption('winn-parish')
+  await expect(
+    places.getByRole('checkbox', { name: /^Winn Parish/ }),
+  ).toBeChecked()
 })
 
 test('/following offers all three cadences and starts on Both', async ({

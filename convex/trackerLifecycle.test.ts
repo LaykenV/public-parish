@@ -48,6 +48,28 @@ describe('validateProposal', () => {
     if (checked.ok) expect(checked.matched).toHaveLength(2)
   })
 
+  test('a parish label stands only when every matched receipt shares it', () => {
+    const rapides = two.map((receipt) => ({
+      ...receipt,
+      jurisdictionSlug: 'rapides-parish' as const,
+    }))
+    const place = (
+      proposed: Proposal['jurisdictionSlug'],
+      receipts: Candidate[],
+    ) => {
+      const checked = validateProposal(
+        { ...PROPOSAL, jurisdictionSlug: proposed },
+        receipts,
+        new Set(),
+      )
+      return checked.ok ? checked.proposal.jurisdictionSlug : null
+    }
+    expect(place('rapides-parish', rapides)).toBe('rapides-parish')
+    // The model named a parish no receipt came from.
+    expect(place('iberia-parish', two)).toBe('louisiana')
+    expect(place('rapides-parish', [rapides[0], two[1]])).toBe('louisiana')
+  })
+
   test('one receipt passes only when it is major', () => {
     expect(validateProposal(PROPOSAL, [candidate()], new Set()).ok).toBe(false)
     expect(

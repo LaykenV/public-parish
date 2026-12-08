@@ -476,12 +476,11 @@
   display: block;
 }
 
-/* A parish with no receipts yet. It is listed, not clickable. */
+/* A parish with no receipts yet. Its row opens the alerts page. */
 .opt.is-soon {
   min-height: 40px;
   color: #6a6678;
   font-weight: 450;
-  cursor: default;
 }
 
 .opt.is-soon .opt-dot {

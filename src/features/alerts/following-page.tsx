@@ -1,5 +1,5 @@
 import { useQuery } from 'convex/react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
 import type {
@@ -9,10 +9,11 @@ import type {
 import { AlertSignup } from '../../components/alert-signup'
 import { PageTitle, Section } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
-import { PLACES, PLACE_LABELS } from '../../lib/labels'
+import { trackedParishes } from '../home/parishes'
+import { PLACES, PLACE_LABELS, parsePlace } from '../../lib/labels'
 import type { FollowTarget } from '../../lib/types'
 
-function toggle(list: Array<string>, value: string, on: boolean) {
+function toggle<T extends string>(list: Array<T>, value: T, on: boolean) {
   return on ? [...new Set([...list, value])] : list.filter((v) => v !== value)
 }
 
@@ -24,7 +25,21 @@ export function FollowingPage({
   tracker: string | undefined
 }) {
   const trackers = useQuery(api.trackers.featured)
-  const [places, setPlaces] = useState<Array<string>>(place ? [place] : [])
+  const overview = useQuery(api.receipts.public.overview)
+  const [places, setPlaces] = useState<Array<JurisdictionSlug>>(
+    place ? [place] : [],
+  )
+  const addId = useId()
+  // Statewide, then the parishes with receipts. A parish with no source
+  // yet gets a row once it is picked, here or from the home page.
+  const covered: Array<JurisdictionSlug> = [
+    'louisiana',
+    ...trackedParishes(overview?.places.map((entry) => entry.jurisdictionSlug)),
+  ]
+  const added = places.filter((slug) => !covered.includes(slug))
+  const rest = PLACES.filter(
+    (slug) => !covered.includes(slug) && !added.includes(slug),
+  )
   const [trackerSlugs, setTrackerSlugs] = useState<Array<string>>(
     tracker ? [tracker] : [],
   )
@@ -54,7 +69,7 @@ export function FollowingPage({
       <Section title="Places">
         <fieldset className="grid gap-2">
           <legend className="sr-only">Places</legend>
-          {PLACES.map((slug) => (
+          {[...covered, ...added].map((slug) => (
             <label className="choice" key={slug}>
               <input
                 checked={places.includes(slug)}
@@ -63,12 +78,45 @@ export function FollowingPage({
                 }
                 type="checkbox"
               />
-              <span className="text-[17px] font-[550]">
+              <span className="text-[17px] leading-snug font-[550]">
                 {slug === 'louisiana' ? 'Statewide money' : PLACE_LABELS[slug]}
+                {/* Wait for the overview, so a covered parish never says
+                    this while it loads. */}
+                {overview !== undefined && added.includes(slug) ? (
+                  <span className="block text-[14.5px] font-[450] text-ink-soft">
+                    No records yet. Your alerts start when we add this parish.
+                  </span>
+                ) : null}
               </span>
             </label>
           ))}
         </fieldset>
+        <label
+          className="mt-5 mb-2 block text-[15px] font-[600] text-ink"
+          htmlFor={addId}
+        >
+          Don&rsquo;t see your parish?
+        </label>
+        <select
+          className="field"
+          id={addId}
+          onChange={(event) => {
+            const slug = parsePlace(event.target.value)
+            if (slug) setPlaces(toggle(places, slug, true))
+          }}
+          value=""
+        >
+          <option value="">Add another parish</option>
+          {rest.map((slug) => (
+            <option key={slug} value={slug}>
+              {PLACE_LABELS[slug]}
+            </option>
+          ))}
+        </select>
+        <p className="mt-2 text-[14.5px] text-ink-soft">
+          We don&rsquo;t have records from these parishes yet. Follow one and
+          your alerts start when we add it.
+        </p>
       </Section>
       <Section title="Trackers">
         <fieldset className="grid gap-2">

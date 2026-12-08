@@ -1,83 +1,23 @@
 import type { JurisdictionSlug } from '../../../convex/validators'
 import { PLACES, PLACE_SHORT } from '../../lib/labels'
 
+// `louisiana` is the statewide bucket, not a parish.
+const PARISH_SLUGS = PLACES.filter((slug) => slug !== 'louisiana')
+
 // All 64 Louisiana parishes, in alphabetical order.
-export const PARISHES = [
-  'Acadia',
-  'Allen',
-  'Ascension',
-  'Assumption',
-  'Avoyelles',
-  'Beauregard',
-  'Bienville',
-  'Bossier',
-  'Caddo',
-  'Calcasieu',
-  'Caldwell',
-  'Cameron',
-  'Catahoula',
-  'Claiborne',
-  'Concordia',
-  'De Soto',
-  'East Baton Rouge',
-  'East Carroll',
-  'East Feliciana',
-  'Evangeline',
-  'Franklin',
-  'Grant',
-  'Iberia',
-  'Iberville',
-  'Jackson',
-  'Jefferson',
-  'Jefferson Davis',
-  'Lafayette',
-  'Lafourche',
-  'LaSalle',
-  'Lincoln',
-  'Livingston',
-  'Madison',
-  'Morehouse',
-  'Natchitoches',
-  'Orleans',
-  'Ouachita',
-  'Plaquemines',
-  'Pointe Coupee',
-  'Rapides',
-  'Red River',
-  'Richland',
-  'Sabine',
-  'St. Bernard',
-  'St. Charles',
-  'St. Helena',
-  'St. James',
-  'St. John the Baptist',
-  'St. Landry',
-  'St. Martin',
-  'St. Mary',
-  'St. Tammany',
-  'Tangipahoa',
-  'Tensas',
-  'Terrebonne',
-  'Union',
-  'Vermilion',
-  'Vernon',
-  'Washington',
-  'Webster',
-  'West Baton Rouge',
-  'West Carroll',
-  'West Feliciana',
-  'Winn',
-]
+export const PARISHES = PARISH_SLUGS.map((slug) => PLACE_SHORT[slug])
 
 // "St. Tammany" becomes "st-tammany-parish", the slug Convex uses.
 export const parishSlug = (name: string) =>
   `${name.toLowerCase().replace(/\./g, '').replace(/\s+/g, '-')}-parish`
 
 // The parishes with a source at launch, in the order the home page lists
-// them. `louisiana` is the statewide bucket, not a parish.
-const LAUNCH_PARISHES: Array<JurisdictionSlug> = PLACES.filter(
-  (place) => place !== 'louisiana',
-)
+// them.
+const LAUNCH_PARISHES: Array<JurisdictionSlug> = [
+  'lafayette-parish',
+  'rapides-parish',
+  'east-baton-rouge-parish',
+]
 
 // Parishes with published receipts: launch parishes first, then A to Z.
 // The launch list stands in until the live overview loads.
@@ -97,6 +37,8 @@ export function trackedParishes(
 
 // `undefined` is All Louisiana.
 export type PickerRow = { place: JurisdictionSlug | undefined; name: string }
+// A parish with no receipts yet. A reader can follow it, not open it.
+export type SoonRow = { place: JurisdictionSlug; name: string }
 
 export const placeName = (place: JurisdictionSlug | undefined) =>
   place ? PLACE_SHORT[place] : 'All Louisiana'
@@ -109,7 +51,7 @@ const normalize = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '')
 export function pickerRows(
   query: string,
   tracked: Array<JurisdictionSlug>,
-): { tracked: Array<PickerRow>; soon: Array<string> } {
+): { tracked: Array<PickerRow>; soon: Array<SoonRow> } {
   const needle = normalize(query).replace(/parish$/, '')
   const hit = (name: string) => !needle || normalize(name).includes(needle)
   const places: Array<JurisdictionSlug | undefined> = [
@@ -117,12 +59,14 @@ export function pickerRows(
     'louisiana',
     ...tracked,
   ]
-  const live = new Set<string>(tracked)
+  const live = new Set<JurisdictionSlug>(tracked)
   return {
     tracked: places
       .map((place) => ({ place, name: placeName(place) }))
       .filter((row) => hit(row.name)),
-    soon: PARISHES.filter((name) => !live.has(parishSlug(name)) && hit(name)),
+    soon: PARISH_SLUGS.filter((place) => !live.has(place))
+      .map((place) => ({ place, name: PLACE_SHORT[place] }))
+      .filter((row) => hit(row.name)),
   }
 }
 

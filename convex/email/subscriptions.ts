@@ -87,7 +87,7 @@ export async function requireFollowTarget(
     if (!(JURISDICTION_SLUGS as readonly string[]).includes(target.targetKey)) {
       throw new ConvexError({
         code: 'UNKNOWN_TARGET',
-        message: 'That place is not covered.',
+        message: 'That is not a Louisiana parish.',
       })
     }
     return

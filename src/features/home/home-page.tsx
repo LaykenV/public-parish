@@ -11,9 +11,10 @@ import { AlertSignup } from '../../components/alert-signup'
 import { EntryPlaceholders, ReceiptEntry } from '../../components/receipt-entry'
 import { Section } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
-import { PLACES, PLACE_LABELS, describeTracked } from '../../lib/labels'
+import { PLACE_LABELS, describeTracked } from '../../lib/labels'
 import { SEEDED_FEATURED } from './featured-trackers'
 import type { Overview } from './overview'
+import { trackedParishes } from './parishes'
 import { TopicStrip } from './topic-strip'
 import { useHomeFilters } from './use-home-filters'
 
@@ -74,7 +75,15 @@ export function HomePage({
         </Feed>
       </div>
 
-      <AlertsCard place={place} />
+      <AlertsCard
+        covered={[
+          'louisiana',
+          ...trackedParishes(
+            overview?.places.map((entry) => entry.jurisdictionSlug),
+          ),
+        ]}
+        place={place}
+      />
     </>
   )
 }
@@ -143,10 +152,9 @@ function TrackerCards({ overview }: { overview: Overview | undefined }) {
   )
 }
 
-// The alert scope: every place, or one. "all" follows all of them.
+// The alert scope: every place with receipts, or one place. "all" follows
+// each covered place, not the parishes with no source yet.
 type AlertScope = JurisdictionSlug | 'all'
-
-const SCOPE_OPTIONS: ReadonlyArray<AlertScope> = ['all', ...PLACES]
 
 function scopeLabel(scope: AlertScope): string {
   return scope === 'all' ? 'All Louisiana' : PLACE_LABELS[scope]
@@ -154,7 +162,14 @@ function scopeLabel(scope: AlertScope): string {
 
 // The email signup at the bottom of the home page. It starts on the place
 // the hero card picked, says so, and lets the reader switch places here.
-function AlertsCard({ place }: { place: JurisdictionSlug | undefined }) {
+function AlertsCard({
+  place,
+  covered,
+}: {
+  place: JurisdictionSlug | undefined
+  // Statewide, then the parishes with receipts.
+  covered: Array<JurisdictionSlug>
+}) {
   const fromHero: AlertScope = place ?? 'all'
   const [picked, setPicked] = useState<{ from: AlertScope; scope: AlertScope }>(
     { from: fromHero, scope: fromHero },
@@ -162,6 +177,12 @@ function AlertsCard({ place }: { place: JurisdictionSlug | undefined }) {
   // A new place in the hero resets the scope to match it.
   if (picked.from !== fromHero) setPicked({ from: fromHero, scope: fromHero })
   const scope = picked.from === fromHero ? picked.scope : fromHero
+  // A parish with no receipts yet still gets a pill while it is picked.
+  const options: Array<AlertScope> = [
+    'all',
+    ...covered,
+    ...(scope === 'all' || covered.includes(scope) ? [] : [scope]),
+  ]
 
   return (
     <section className="panel-violet mt-14 px-5 py-10 sm:mt-20 sm:px-10 sm:py-14">
@@ -181,7 +202,7 @@ function AlertsCard({ place }: { place: JurisdictionSlug | undefined }) {
             allowCadenceChoice
             cadence="both"
             scopeLabel={scopeLabel(scope)}
-            targets={(scope === 'all' ? PLACES : [scope]).map((slug) => ({
+            targets={(scope === 'all' ? covered : [scope]).map((slug) => ({
               targetType: 'jurisdiction',
               targetKey: slug,
             }))}
@@ -193,7 +214,7 @@ function AlertsCard({ place }: { place: JurisdictionSlug | undefined }) {
                 className="flex flex-wrap gap-2"
                 role="group"
               >
-                {SCOPE_OPTIONS.map((option) => (
+                {options.map((option) => (
                   <button
                     aria-pressed={option === scope}
                     className="scope-pill"

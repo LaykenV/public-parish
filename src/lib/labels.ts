@@ -5,24 +5,87 @@ import type {
 } from '../../convex/validators'
 import { formatAmountCompact, formatDay } from './format'
 
-export const PLACE_LABELS: Record<JurisdictionSlug, string> = {
-  louisiana: 'Statewide',
-  'lafayette-parish': 'Lafayette Parish',
-  'rapides-parish': 'Rapides Parish',
-  'east-baton-rouge-parish': 'East Baton Rouge Parish',
-}
-
-export const PLACES = Object.keys(PLACE_LABELS) as Array<JurisdictionSlug>
-
 // For pills, chips, and map pins, where "Parish" is noise.
 export const PLACE_SHORT: Record<JurisdictionSlug, string> = {
   louisiana: 'Statewide',
-  'lafayette-parish': 'Lafayette',
-  'rapides-parish': 'Rapides',
+  'acadia-parish': 'Acadia',
+  'allen-parish': 'Allen',
+  'ascension-parish': 'Ascension',
+  'assumption-parish': 'Assumption',
+  'avoyelles-parish': 'Avoyelles',
+  'beauregard-parish': 'Beauregard',
+  'bienville-parish': 'Bienville',
+  'bossier-parish': 'Bossier',
+  'caddo-parish': 'Caddo',
+  'calcasieu-parish': 'Calcasieu',
+  'caldwell-parish': 'Caldwell',
+  'cameron-parish': 'Cameron',
+  'catahoula-parish': 'Catahoula',
+  'claiborne-parish': 'Claiborne',
+  'concordia-parish': 'Concordia',
+  'de-soto-parish': 'De Soto',
   'east-baton-rouge-parish': 'East Baton Rouge',
+  'east-carroll-parish': 'East Carroll',
+  'east-feliciana-parish': 'East Feliciana',
+  'evangeline-parish': 'Evangeline',
+  'franklin-parish': 'Franklin',
+  'grant-parish': 'Grant',
+  'iberia-parish': 'Iberia',
+  'iberville-parish': 'Iberville',
+  'jackson-parish': 'Jackson',
+  'jefferson-parish': 'Jefferson',
+  'jefferson-davis-parish': 'Jefferson Davis',
+  'lafayette-parish': 'Lafayette',
+  'lafourche-parish': 'Lafourche',
+  'lasalle-parish': 'LaSalle',
+  'lincoln-parish': 'Lincoln',
+  'livingston-parish': 'Livingston',
+  'madison-parish': 'Madison',
+  'morehouse-parish': 'Morehouse',
+  'natchitoches-parish': 'Natchitoches',
+  'orleans-parish': 'Orleans',
+  'ouachita-parish': 'Ouachita',
+  'plaquemines-parish': 'Plaquemines',
+  'pointe-coupee-parish': 'Pointe Coupee',
+  'rapides-parish': 'Rapides',
+  'red-river-parish': 'Red River',
+  'richland-parish': 'Richland',
+  'sabine-parish': 'Sabine',
+  'st-bernard-parish': 'St. Bernard',
+  'st-charles-parish': 'St. Charles',
+  'st-helena-parish': 'St. Helena',
+  'st-james-parish': 'St. James',
+  'st-john-the-baptist-parish': 'St. John the Baptist',
+  'st-landry-parish': 'St. Landry',
+  'st-martin-parish': 'St. Martin',
+  'st-mary-parish': 'St. Mary',
+  'st-tammany-parish': 'St. Tammany',
+  'tangipahoa-parish': 'Tangipahoa',
+  'tensas-parish': 'Tensas',
+  'terrebonne-parish': 'Terrebonne',
+  'union-parish': 'Union',
+  'vermilion-parish': 'Vermilion',
+  'vernon-parish': 'Vernon',
+  'washington-parish': 'Washington',
+  'webster-parish': 'Webster',
+  'west-baton-rouge-parish': 'West Baton Rouge',
+  'west-carroll-parish': 'West Carroll',
+  'west-feliciana-parish': 'West Feliciana',
+  'winn-parish': 'Winn',
 }
 
-// Reads a ?place= value. Anything that is not a known place is dropped.
+// Statewide and all 64 parishes, whether or not a source covers them yet.
+export const PLACES = Object.keys(PLACE_SHORT) as Array<JurisdictionSlug>
+
+export const PLACE_LABELS = Object.fromEntries(
+  PLACES.map((slug) => [
+    slug,
+    slug === 'louisiana' ? PLACE_SHORT[slug] : `${PLACE_SHORT[slug]} Parish`,
+  ]),
+) as Record<JurisdictionSlug, string>
+
+// Reads a ?place= value. Anything that is not Statewide or a parish is
+// dropped.
 export function parsePlace(value: unknown): JurisdictionSlug | undefined {
   return (PLACES as Array<unknown>).includes(value)
     ? (value as JurisdictionSlug)
