@@ -4,12 +4,15 @@ import { PARISH_SLUGS } from '../../../convex/validators'
 import { PLACE_LABELS } from '../../lib/labels'
 import {
   PARISHES,
-  parishSlug,
   pickerRows,
   placeView,
   splitMatch,
   trackedParishes,
 } from './parishes'
+
+// "St. Tammany" becomes "st-tammany-parish", the slug Convex stores.
+const parishSlug = (name: string) =>
+  `${name.toLowerCase().replace(/\./g, '').replace(/\s+/g, '-')}-parish`
 
 const LAUNCH = [
   'lafayette-parish',
@@ -55,17 +58,18 @@ describe('trackedParishes', () => {
 
 describe('placeView', () => {
   test('all Louisiana, statewide, and a tracked parish show receipts', () => {
-    expect(placeView(undefined, undefined)).toBe('feed')
-    expect(placeView('louisiana', [])).toBe('feed')
-    expect(placeView('rapides-parish', undefined)).toBe('feed')
-    expect(placeView('winn-parish', ['winn-parish'])).toBe('feed')
+    expect(placeView(undefined, undefined, false)).toBe('feed')
+    expect(placeView('louisiana', [], false)).toBe('feed')
+    expect(placeView('rapides-parish', undefined, false)).toBe('feed')
+    expect(placeView('winn-parish', ['winn-parish'], false)).toBe('feed')
   })
 
   test('a parish with no receipts shows the signup once the overview says so', () => {
-    expect(placeView('winn-parish', undefined)).toBe('waiting')
-    expect(placeView('winn-parish', ['louisiana', 'rapides-parish'])).toBe(
-      'soon',
-    )
+    const live = ['louisiana', 'rapides-parish'] as const
+    expect(placeView('winn-parish', undefined, false)).toBe('waiting')
+    expect(placeView('winn-parish', [...live], false)).toBe('soon')
+    // A capped overview may have missed its receipts.
+    expect(placeView('winn-parish', [...live], true)).toBe('feed')
   })
 })
 

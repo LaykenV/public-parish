@@ -31,7 +31,7 @@ export function HomePage({
 }) {
   const { overview, summary, activeTopic, show } = useHomeFilters(place, topic)
   const live = overview?.places.map((entry) => entry.jurisdictionSlug)
-  const view = placeView(place, live)
+  const view = placeView(place, live, overview?.capped ?? false)
 
   return (
     <>
@@ -185,11 +185,11 @@ function AlertsCard({
   // A new place in the hero resets the scope to match it.
   if (picked.from !== fromHero) setPicked({ from: fromHero, scope: fromHero })
   const scope = picked.from === fromHero ? picked.scope : fromHero
-  // A parish with no receipts yet still gets a pill while it is picked.
+  // A parish with no receipts yet gets a pill while the hero has it picked.
   const options: Array<AlertScope> = [
     'all',
     ...covered,
-    ...(scope === 'all' || covered.includes(scope) ? [] : [scope]),
+    ...(place === undefined || covered.includes(place) ? [] : [place]),
   ]
 
   return (
@@ -217,9 +217,12 @@ function AlertsCard({
         </h2>
         <div className="mt-6">
           {/* All Louisiana follows every place. */}
+          {/* A new place in the hero starts a new signup, so "You are signed
+              up" never sits under a parish the reader did not follow. */}
           <AlertSignup
             allowCadenceChoice
             cadence="both"
+            key={fromHero}
             scopeLabel={scopeLabel(scope)}
             targets={(scope === 'all' ? covered : [scope]).map((slug) => ({
               targetType: 'jurisdiction',

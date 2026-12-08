@@ -13,6 +13,10 @@ import { trackedParishes } from '../home/parishes'
 import { PLACES, PLACE_LABELS, parsePlace } from '../../lib/labels'
 import type { FollowTarget } from '../../lib/types'
 
+// The first pick is saved with the code. The rest go in one addFollows
+// call, which takes 12.
+const MAX_PICKS = 13
+
 function toggle<T extends string>(list: Array<T>, value: T, on: boolean) {
   return on ? [...new Set([...list, value])] : list.filter((v) => v !== value)
 }
@@ -173,12 +177,16 @@ export function FollowingPage({
       <Section title="Your email">
         <AlertSignup
           cadence={cadence}
-          disabled={targets.length === 0}
+          disabled={targets.length === 0 || targets.length > MAX_PICKS}
           targets={targets}
         />
         {targets.length === 0 ? (
           <p className="mt-2 text-[15px] text-ink-soft">
             Pick at least one place or tracker.
+          </p>
+        ) : targets.length > MAX_PICKS ? (
+          <p className="mt-2 text-[15px] text-ink-soft">
+            Pick up to {MAX_PICKS} places and trackers at a time.
           </p>
         ) : null}
       </Section>

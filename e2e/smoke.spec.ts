@@ -719,10 +719,35 @@ test('/following can add a parish with no receipts yet', async ({ page }) => {
   await expect(places.getByText('No records yet.')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Get alerts' })).toBeEnabled()
 
-  await page.getByLabel('Don’t see your parish?').selectOption('winn-parish')
+  const add = page.getByLabel('Don’t see your parish?')
+  await add.selectOption('winn-parish')
   await expect(
     places.getByRole('checkbox', { name: /^Winn Parish/ }),
   ).toBeChecked()
+
+  // One signup saves 13 picks at most, so a 14th turns the button off.
+  for (const parish of [
+    'acadia',
+    'allen',
+    'ascension',
+    'assumption',
+    'avoyelles',
+    'beauregard',
+    'bienville',
+    'bossier',
+    'caddo',
+    'calcasieu',
+    'caldwell',
+  ]) {
+    await add.selectOption(`${parish}-parish`)
+  }
+  await expect(places.getByRole('checkbox', { checked: true })).toHaveCount(13)
+  await expect(page.getByRole('button', { name: 'Get alerts' })).toBeEnabled()
+  await add.selectOption('cameron-parish')
+  await expect(page.getByRole('button', { name: 'Get alerts' })).toBeDisabled()
+  await expect(
+    page.getByText('Pick up to 13 places and trackers at a time.'),
+  ).toBeVisible()
 })
 
 test('/following offers all three cadences and starts on Both', async ({

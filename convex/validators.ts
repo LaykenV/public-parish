@@ -74,7 +74,6 @@ export const PARISH_SLUGS = [
   'west-feliciana-parish',
   'winn-parish',
 ] as const
-export type ParishSlug = (typeof PARISH_SLUGS)[number]
 
 // `louisiana` is the statewide bucket, not a parish.
 export const JURISDICTION_SLUGS = ['louisiana', ...PARISH_SLUGS] as const

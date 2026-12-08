@@ -7,10 +7,6 @@ const PARISH_SLUGS = PLACES.filter((slug) => slug !== 'louisiana')
 // All 64 Louisiana parishes, in alphabetical order.
 export const PARISHES = PARISH_SLUGS.map((slug) => PLACE_SHORT[slug])
 
-// "St. Tammany" becomes "st-tammany-parish", the slug Convex uses.
-export const parishSlug = (name: string) =>
-  `${name.toLowerCase().replace(/\./g, '').replace(/\s+/g, '-')}-parish`
-
 // The parishes with a source at launch, in the order the home page lists
 // them.
 const LAUNCH_PARISHES: Array<JurisdictionSlug> = [
@@ -39,14 +35,17 @@ export function trackedParishes(
 // receipts, or the signup for a parish with none yet. Until the live
 // overview loads, only the launch parishes are known to have receipts, so
 // any other parish waits. It never asks for a feed it may not have, and it
-// never says "no records" about a parish that has some.
+// never says "no records" about a parish that has some. A capped overview
+// did not count every receipt, so a parish missing from it gets its feed.
 export function placeView(
   place: JurisdictionSlug | undefined,
   live: Array<JurisdictionSlug> | undefined,
+  capped: boolean,
 ): 'feed' | 'waiting' | 'soon' {
   if (place === undefined || place === 'louisiana') return 'feed'
   if (trackedParishes(live).includes(place)) return 'feed'
-  return live === undefined ? 'waiting' : 'soon'
+  if (live === undefined) return 'waiting'
+  return capped ? 'feed' : 'soon'
 }
 
 // `undefined` is All Louisiana.
