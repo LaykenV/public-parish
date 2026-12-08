@@ -127,12 +127,45 @@ type TableRow = {
   cells: Array<{ value: Exact; hasSign: boolean; start: number }>
 }
 
-// A row read from one line already through moneyText.
+function parseCellToken(
+  token: string,
+  start: number,
+): TableRow['cells'][number] | null {
+  const normalized = token
+    .replace(/^\(\s*/, '(')
+    .replace(/\s*\)$/, ')')
+    .replace(/^\$\s+/, '$')
+    .replace(/^\(\$\s+/, '($')
+  const match = TABLE_CELL.exec(normalized)
+  if (!match) return null
+  // Groups that did not match are undefined at runtime.
+  const groups = match as unknown as Array<string | undefined>
+  const paren = groups[2] !== undefined
+  const digits = paren ? groups[2]! : groups[6]!
+  const cents = paren ? groups[3] : groups[7]
+  const units = BigInt(`${digits.replaceAll(',', '')}${(cents ?? '').slice(1)}`)
+  return {
+    value: {
+      units: paren || groups[4] !== undefined ? -units : units,
+      exp: cents === undefined ? 2 : 0,
+    },
+    hasSign: (paren ? groups[1] : groups[5]) !== undefined,
+    start,
+  }
+}
+
+// A row read from one whitespace-separated line already through moneyText.
+// Pipe-delimited Markdown tables are excluded from unprefixed cell inference
+// because column headers (such as "ESTIMATE") are not read here; their
+// parenthesized dollar cells are handled separately for negative signs.
 function tableRow(folded: string): TableRow | null {
+  if (folded.includes('|')) return null
+  const cells: TableRow['cells'] = []
   const tokens: Array<{ text: string; start: number }> = []
   for (const match of folded.matchAll(/\S+/g)) {
     const last = tokens[tokens.length - 1] as
-      { text: string; start: number } | undefined
+      | { text: string; start: number }
+      | undefined
     // "$ 2,859,000" is one cell.
     if (last?.text === '$' && match.index === last.start + 2) {
       last.text = `$${match[0]}`
@@ -140,34 +173,56 @@ function tableRow(folded: string): TableRow | null {
       tokens.push({ text: match[0], start: match.index })
     }
   }
-  const cells: TableRow['cells'] = []
   while (tokens.length > 0) {
     const token = tokens[tokens.length - 1]
-    const match = TABLE_CELL.exec(token.text)
-    if (!match) break
+    const cell = parseCellToken(token.text, token.start)
+    if (!cell) break
     tokens.pop()
-    // Groups that did not match are undefined at runtime.
-    const groups = match as unknown as Array<string | undefined>
-    const paren = groups[2] !== undefined
-    const digits = paren ? groups[2]! : groups[6]!
-    const cents = paren ? groups[3] : groups[7]
-    const units = BigInt(
-      `${digits.replaceAll(',', '')}${(cents ?? '').slice(1)}`,
-    )
-    cells.unshift({
-      value: {
-        units: paren || groups[4] !== undefined ? -units : units,
-        exp: cents === undefined ? 2 : 0,
-      },
-      hasSign: (paren ? groups[1] : groups[5]) !== undefined,
-      start: token.start,
-    })
+    cells.unshift(cell)
   }
   const label = tokens.map((token) => token.text).join(' ')
   if (cells.length === 0 || !/\p{L}/u.test(label) || PAIR_LABEL.test(label)) {
     return null
   }
   return { label, cells }
+}
+
+const PIPE_SIGNED_CELL =
+  /^\(\s*\$\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?\s*\)$/
+
+// Parenthesized dollar cells (such as "($540,677,905)") in a Markdown pipe
+// table row. Supplies cellStarts for negative-sign resolution (G2) without
+// inferring currency on unprefixed cells.
+function pipeSignedCellStarts(folded: string): number[] {
+  if (!folded.includes('|')) return []
+  const segments: Array<{ text: string; start: number }> = []
+  let at = 0
+  while (at <= folded.length) {
+    const next = folded.indexOf('|', at)
+    const end = next === -1 ? folded.length : next
+    let trimStart = at
+    while (trimStart < end && folded[trimStart] === ' ') trimStart += 1
+    let trimEnd = end
+    while (trimEnd > trimStart && folded[trimEnd - 1] === ' ') trimEnd -= 1
+    const isOuterEmpty =
+      trimStart === trimEnd && (at === 0 || next === -1)
+    if (!isOuterEmpty) {
+      segments.push({
+        text: folded.slice(trimStart, trimEnd),
+        start: trimStart,
+      })
+    }
+    if (next === -1) break
+    at = next + 1
+  }
+  if (segments.length < 2 || !/\p{L}/u.test(segments[0].text)) return []
+  const starts: number[] = []
+  for (let i = 1; i < segments.length; i += 1) {
+    if (PIPE_SIGNED_CELL.test(segments[i].text)) {
+      starts.push(segments[i].start)
+    }
+  }
+  return starts
 }
 
 const isTotalRow = (row: TableRow) => /^total\b/i.test(row.label)
@@ -245,6 +300,11 @@ export function recordFigures(
   rows.forEach((row, index) => {
     for (const cell of row?.cells ?? []) {
       cellStarts.add(lines[index].start + cell.start)
+    }
+    for (const start of pipeSignedCellStarts(
+      text.slice(lines[index].start, lines[index].end),
+    )) {
+      cellStarts.add(lines[index].start + start)
     }
   })
   const reading = readMoneyText(text, {
@@ -389,6 +449,68 @@ export function compatibleRecordFigures(
   })
 }
 
+// Prose loss wording that lets a positive amount stand for a negative record
+// figure ONLY when the amount directly names the loss: "a $540,677,905
+// shortfall", "a shortfall of $500,000", "the shortfall grows to $783,849,999
+// in FY 2028-2029 and $1,230,072,910 in FY 2029-2030". amountUsd stays
+// strictly signed; this applies only to reader-facing prose.
+const LOSS_NOUN =
+  '(?:shortfall|shortfalls|deficit|deficits|loss|losses|shortage|shortages|overdraft|overdrafts)'
+const LOSS_AFTER = new RegExp(
+  `^ (?:(?:budget|annual|operating|state|fiscal) )?${LOSS_NOUN}(?![\\p{L}\\p{N}])`,
+  'iu',
+)
+const LOSS_BEFORE = new RegExp(
+  `(?<![\\p{L}\\p{N}])${LOSS_NOUN} (?:of|at|is|was|totals?|totaled|reaches?|reached|(?:grows?|grew|rises?|rose|widens?|widened|expands?|expanded|climbs?|climbed) to) $`,
+  'iu',
+)
+const COORDINATED_LOSS_GAP =
+  /^(?: (?:in|for) (?:FY )?\d{4}(?:-\d{2,4})?)?(?:, |,? and )$/i
+const POSITIVE_NOUN_AFTER =
+  /^ (?:surplus|surpluses|balance|balances|profit|profits|gain|gains)(?![\p{L}\p{N}])/iu
+const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/
+
+function formatExactUsd(value: Exact): string {
+  const negative = value.units < 0n
+  const size = negative ? -value.units : value.units
+  let whole: string
+  let frac = ''
+  if (value.exp >= 2) {
+    whole = (size * 10n ** BigInt(value.exp - 2)).toString()
+  } else {
+    const scale = 2 - value.exp
+    const raw = size.toString().padStart(scale + 1, '0')
+    whole = raw.slice(0, -scale)
+    const rawFrac = raw.slice(-scale).replace(/0+$/, '')
+    frac = rawFrac.length === 1 ? `${rawFrac}0` : rawFrac
+  }
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  return `${negative ? '-' : ''}$${grouped}${frac ? `.${frac}` : ''}`
+}
+
+function negatedFigure(figure: DollarFigure): DollarFigure {
+  return {
+    ...figure,
+    cents: -figure.cents,
+    value: { units: -figure.value.units, exp: figure.value.exp },
+  }
+}
+
+const QUALIFIER_FIX_HINTS: Record<Exclude<Qualifier, 'unknown'>, string> = {
+  atMost:
+    'drops the record\'s cap qualifier. Put "up to" or "not to exceed" right before',
+  estimatedAtMost:
+    'drops the record\'s estimate and cap qualifiers. Put "not to exceed an estimated" or "estimated up to" right before',
+  about:
+    'drops the record\'s estimate qualifier. Put "about" or "estimated" right before',
+  atLeast:
+    'drops the record\'s lower-bound qualifier. Put "at least" right before',
+  moreThan: 'drops the record\'s qualifier. Put "more than" right before',
+  lessThan: 'drops the record\'s qualifier. Put "less than" right before',
+  nearly: 'drops the record\'s qualifier. Put "nearly" right before',
+  average: 'must keep "average" near',
+}
+
 // Why a draft figure matched nothing, in words the extraction model and the
 // owner can act on.
 function figureProblem(
@@ -417,6 +539,36 @@ function figureProblem(
     return `${where} rounds a figure the record qualifies. Copy the record's figure exactly.`
   }
   if (close.length > 0) {
+    const expected =
+      close.find(
+        (candidate): candidate is RecordFigure & {
+          qualifier: Exclude<Qualifier, 'unknown'>
+        } =>
+          candidate.qualifier !== null &&
+          candidate.qualifier !== 'unknown' &&
+          sameValue(figure.value, candidate.value),
+      ) ??
+      close.find(
+        (candidate): candidate is RecordFigure & {
+          qualifier: Exclude<Qualifier, 'unknown'>
+        } => candidate.qualifier !== null && candidate.qualifier !== 'unknown',
+      )
+    if (expected !== undefined) {
+      const hint = QUALIFIER_FIX_HINTS[expected.qualifier]
+      if (!sameValue(figure.value, expected.value)) {
+        const exact = formatExactUsd(expected.value)
+        return `${where} rounds a figure the record qualifies and ${hint} "${exact}" instead of rounding it.`
+      }
+      return expected.qualifier === 'average'
+        ? `${where} ${hint} "${figure.text}" to match the record.`
+        : `${where} ${hint} "${figure.text}".`
+    }
+    if (
+      close.some((candidate) => candidate.qualifier === null) &&
+      figure.qualifier !== null
+    ) {
+      return `${where} adds a qualifier the record does not put on it. Write "${figure.text}" plain, or round it with "about".`
+    }
     return `${where} does not keep the record's kind of qualifier. "about" for "approximately" is fine; "more than" for "at least" is not.`
   }
   return `${where} does not match any dollar figure in the record.`
@@ -468,14 +620,49 @@ export function unmatchedFiguresIn(
   const record = recordFigures(documentText, options)
   const problems: string[] = []
   for (const { label, text } of texts) {
-    const reading = readMoney(text, options)
+    const { text: folded, lines } = moneyLines(text.split(LINE_BREAK))
+    const reading = readMoneyText(folded, {
+      ...options,
+      lineStarts: lines.map((line) => line.start),
+    })
     for (const snippet of reading.unreadable) {
       problems.push(
         `The ${label} has money the checker cannot read near "${snippet}".`,
       )
     }
+    let lastPrefixLossEnd: number | null = null
     for (const figure of reading.figures) {
-      if (compatibleRecordFigures(figure, record).length > 0) continue
+      if (compatibleRecordFigures(figure, record).length > 0) {
+        lastPrefixLossEnd = null
+        continue
+      }
+      if (figure.value.units > 0n && figure.pair === null) {
+        const afterPositive = POSITIVE_NOUN_AFTER.test(
+          folded.slice(figure.end, figure.end + 20),
+        )
+        const prefixLoss =
+          !afterPositive &&
+          LOSS_BEFORE.test(
+            folded.slice(Math.max(0, figure.start - 40), figure.start),
+          )
+        const coordinatedLoss: boolean =
+          !afterPositive &&
+          lastPrefixLossEnd !== null &&
+          COORDINATED_LOSS_GAP.test(
+            folded.slice(lastPrefixLossEnd, figure.start),
+          )
+        const suffixLoss = LOSS_AFTER.test(
+          folded.slice(figure.end, figure.end + 30),
+        )
+        if (
+          (prefixLoss || coordinatedLoss || suffixLoss) &&
+          compatibleRecordFigures(negatedFigure(figure), record).length > 0
+        ) {
+          lastPrefixLossEnd = prefixLoss || coordinatedLoss ? figure.end : null
+          continue
+        }
+      }
+      lastPrefixLossEnd = null
       problems.push(figureProblem(figure, label, record))
     }
   }
@@ -810,10 +997,11 @@ function passageProblem(
   documentText: string,
 ): string | null {
   const passage = claim.supportingPassage ?? ''
+  const trimmed = passage.trim()
   const where = `"${claim.span}" (${statement.id})`
   if (
-    passage.trim().length < MIN_PASSAGE_CHARACTERS ||
-    wordCount(passage) < MIN_PASSAGE_WORDS
+    trimmed.length < MIN_PASSAGE_CHARACTERS ||
+    wordCount(trimmed) < MIN_PASSAGE_WORDS
   ) {
     return `The reviewer's passage for ${where} is too short to support anything.`
   }
@@ -855,9 +1043,18 @@ function statementProblems(
   if (entry.claims.length === 0) {
     return [`The reviewer did not check ${statement.id}.`]
   }
+  // Ignore stray empty supported spans when other spans are present. Coverage
+  // still checks that the remaining spans cover every word of the statement.
+  const hasNonEmpty = entry.claims.some((claim) => claim.span.trim().length > 0)
+  const claims = hasNonEmpty
+    ? entry.claims.filter(
+        (claim) =>
+          claim.span.trim().length > 0 || claim.status !== 'supported',
+      )
+    : entry.claims
   const coverage = spanCoverage(
     statement.text,
-    entry.claims.map((claim) => claim.span),
+    claims.map((claim) => claim.span),
   )
   const problems = [
     ...coverage.missing.map(
@@ -870,7 +1067,7 @@ function statementProblems(
     ),
   ]
   problems.push(
-    ...entry.claims.flatMap((claim) =>
+    ...claims.flatMap((claim) =>
       claimProblems(statement, claim, documentText),
     ),
   )

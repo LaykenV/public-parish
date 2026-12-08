@@ -496,11 +496,24 @@ describe('round 7: S10 between', () => {
   test.each([
     'between about $5 million and $10 million',
     'between 5 and $10 million',
-    'a gap of $5 million between the 2024 and 2025 budgets',
   ])('%s stays non-exact', (text) => {
     expect(
       readMoney(text).figures.every((figure) => figure.qualifier !== null),
     ).toBe(true)
+  })
+
+  test('a date range after a figure stays exact', () => {
+    expect(
+      reading('a gap of $5 million between the 2024 and 2025 budgets'),
+    ).toEqual([['5000000', null]])
+    expect(
+      reading(
+        'districts saw a $49.3 million increase in property insurance costs between 2021-22 and 2024-25',
+      ),
+    ).toEqual([['49300000', null]])
+    expect(
+      reading('Between 2021-22 and 2024-25, insurance rose $49.3 million.'),
+    ).toEqual([['49300000', null]])
   })
 })
 

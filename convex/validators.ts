@@ -120,6 +120,7 @@ export const RECEIPT_STATUSES = [
   'upcoming_vote',
   'approved',
   'denied',
+  'completed',
   'audit_finding',
   'ongoing',
 ] as const
@@ -131,15 +132,19 @@ export type ReceiptStatus = Infer<typeof receiptStatus>
 // decision or finding the receipt is about. "approved" is only a yes; a no
 // lands on "denied".
 export const RECEIPT_STATUS_DEFINITIONS: Record<ReceiptStatus, string> = {
-  proposed: 'not decided yet',
-  upcoming_vote: 'a vote is scheduled and has not happened yet',
+  proposed:
+    'not decided yet, with no vote scheduled, including an item set only for a public hearing',
+  upcoming_vote:
+    'a vote or final action is scheduled or possible on an upcoming agenda and has not happened yet',
   approved:
     'adopted or authorized: a body voted yes, an official signed it, or an agency or court granted it',
   denied:
     'turned down: a body voted no, or an official, agency, or court refused or denied it',
-  audit_finding: "an auditor's finding",
+  completed:
+    'already finished or carried out, such as a completed project or past-period report',
+  audit_finding: "an auditor's finding or report",
   ongoing:
-    'under way and not finished, such as construction, a running contract, or an open court case',
+    'under way and not finished, such as construction, an announced multi-year project, an open investigation, or a running contract',
 }
 
 export const filmedStatus = literals('unfilmed', 'queued', 'filmed', 'skipped')

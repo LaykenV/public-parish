@@ -16,7 +16,11 @@ import {
   neutralizeMarkers,
 } from './locators'
 import { foldForMatch } from './quotes'
-import { REVIEW_JSON_SCHEMA, REVIEW_SYSTEM_PROMPT } from './reviewPrompt'
+import {
+  buildReviewMessages,
+  REVIEW_JSON_SCHEMA,
+  REVIEW_SYSTEM_PROMPT,
+} from './reviewPrompt'
 import { draftStatements } from './statements'
 import {
   amountMatchesText as amountMatchesTextRaw,
@@ -602,8 +606,10 @@ describe('round 2: dollar parsing (R3)', () => {
     expect(figures('A $0.5 million grant')).toHaveLength(1)
     expect(figures('A $0.50 million grant')).toEqual([])
     expect(figures('A $500,000 grant')).toHaveLength(1)
-    // The record writes the loss in accounting parentheses.
-    expect(figures('A $6.3 million loss')).toHaveLength(1)
+    // The record writes the loss in accounting parentheses. Prose may keep the
+    // negative sign or use an explicit loss word, never a neutral positive.
+    expect(figures('A $6.3 million balance')).toHaveLength(1)
+    expect(figures('A $6.3 million loss')).toEqual([])
     expect(figures('A -$6.3 million loss')).toEqual([])
   })
 
@@ -870,9 +876,8 @@ describe('round 2: heat and status scope (R6)', () => {
     expect(REVIEW_SYSTEM_PROMPT).toContain(
       'about that same decision or finding',
     )
-    // The Lafayette agenda failed on this exact mix-up.
     expect(EXTRACTION_SYSTEM_PROMPT).toContain(
-      '5:30 p.m. is when the meeting starts',
+      'Never write "votes", "voted", "approves", "passed", "introduces", or "introduced" for a scheduled item',
     )
   })
 })
@@ -1192,7 +1197,6 @@ describe('round 3: money parsing (T3)', () => {
   test('a loss in accounting parentheses: the prompt form passes end to end', () => {
     const record = `${TEST_DOCUMENT_TEXT}\nNet loss on the project ($5,000)`
     expect(EXTRACTION_SYSTEM_PROMPT).toContain('write "-$5,000"')
-    expect(EXTRACTION_SYSTEM_PROMPT).not.toContain('a loss of $5,000')
     const draft = cleanDraft({
       tldrBullets: ['The project ended at -$5,000.'],
       moneyImpact: {
@@ -1206,13 +1210,13 @@ describe('round 3: money parsing (T3)', () => {
     ).toBe('Amount: -$5,000.')
   })
 
-  test('a negative amount written without its sign is flagged', () => {
+  test('a negative amount written without its sign or a loss word is flagged', () => {
     const record = `${TEST_DOCUMENT_TEXT}\nNet loss on the project ($5,000)`
     expect(
       checkDraft(
         cleanDraft({
-          tldrBullets: ['The project booked a loss of $5,000.'],
-          moneyImpact: { amountUsd: 5_000, summary: 'A loss of $5,000.' },
+          tldrBullets: ['The project ended at $5,000.'],
+          moneyImpact: { amountUsd: 5_000, summary: 'A balance of $5,000.' },
         }),
         record,
       ),
@@ -1862,7 +1866,9 @@ describe('round 4: qualified figures stay qualified (U3)', () => {
         unmatchedDollarFigures(cleanDraft({ tldrBullets: [text] }), record)
       expect(check(`Credits total ${draftWord} $265 million.`)).toEqual([])
       expect(check('Credits total $265 million.')).toEqual([
-        'Dollar figure "$265 million" in the bullet 1 does not keep the record\'s kind of qualifier. "about" for "approximately" is fine; "more than" for "at least" is not.',
+        expect.stringContaining(
+          'Dollar figure "$265 million" in the bullet 1 drops the record\'s',
+        ),
       ])
     },
   )
@@ -2078,6 +2084,376 @@ describe('round 4: spans are exact copies (U5)', () => {
     expect(
       checkReview(review, draftStatements(cleanDraft()), record).problems,
     ).toEqual([])
+  })
+})
+
+describe('production false-alarm fixes', () => {
+  test('combined estimate and cap passes in either order and still catches bare amounts', () => {
+    const record = `${TEST_DOCUMENT_TEXT}\n12. Motion to buy a fire apparatus for Fire District No. 2. Estimated cost not to exceed $400,000.00.`
+    const check = (text: string) =>
+      unmatchedDollarFigures(cleanDraft({ tldrBullets: [text] }), record)
+
+    expect(
+      check('Fire truck purchase not to exceed an estimated $400,000.00 on agenda.'),
+    ).toEqual([])
+    expect(
+      check(
+        'A proposal would buy a fire apparatus for Fire District No. 2 for not to exceed an estimated $400,000.00.',
+      ),
+    ).toEqual([])
+    expect(check('Fire truck purchase up to $400,000.00 on agenda.')).toEqual([
+      'Dollar figure "$400,000.00" in the bullet 1 drops the record\'s estimate and cap qualifiers. Put "not to exceed an estimated" or "estimated up to" right before "$400,000.00".',
+    ])
+    expect(check('Fire truck purchase of $400,000.00 on agenda.')).toEqual([
+      'Dollar figure "$400,000.00" in the bullet 1 drops the record\'s estimate and cap qualifiers. Put "not to exceed an estimated" or "estimated up to" right before "$400,000.00".',
+    ])
+    expect(amountMatchesText(400_000, record)).toBe(false)
+  })
+
+  test('quoted not-to-exceed and budget/cost lead-ins keep their qualifier class', () => {
+    const quoted = `${TEST_DOCUMENT_TEXT}\nExecute a contract in an amount “not to exceed” $4,432,150 for billing.`
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['A not to exceed $4,432,150 billing contract for 2027.'],
+        }),
+        quoted,
+      ),
+    ).toEqual([])
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['A $4,432,150 billing contract for 2027.'],
+        }),
+        quoted,
+      ),
+    ).toEqual([
+      'Dollar figure "$4,432,150" in the bullet 1 drops the record\'s cap qualifier. Put "up to" or "not to exceed" right before "$4,432,150".',
+    ])
+
+    const budget = `${TEST_DOCUMENT_TEXT}\nThe Commission voted for a total not to exceed budget of $105,000.`
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['The Commission approved up to $105,000 for the consultant.'],
+        }),
+        budget,
+      ),
+    ).toEqual([])
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['The Commission approved a $105,000 budget.'],
+        }),
+        budget,
+      ),
+    ).toEqual([
+      'Dollar figure "$105,000" in the bullet 1 drops the record\'s cap qualifier. Put "up to" or "not to exceed" right before "$105,000".',
+    ])
+
+    const estimated = `${TEST_DOCUMENT_TEXT}\nEstimated construction cost is $2,500,000.00. These mandated stipends are estimated to cost $168 million annually.`
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: [
+            'Project has an estimated $2,500,000.00 funded by State Act 961.',
+            'Mandated stipends cost an estimated $168 million a year.',
+          ],
+        }),
+        estimated,
+      ),
+    ).toEqual([])
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['Project costs $2,500,000.00 funded by State Act 961.'],
+        }),
+        estimated,
+      ),
+    ).toEqual([
+      'Dollar figure "$2,500,000.00" in the bullet 1 drops the record\'s estimate qualifier. Put "about" or "estimated" right before "$2,500,000.00".',
+    ])
+  })
+
+  test('markdown table negative cell passes as a shortfall in prose and stays signed in amountUsd', () => {
+    const record = [
+      TEST_DOCUMENT_TEXT,
+      '| PROJECTED BALANCE | $486,666 | $4,014,161 | ($540,677,905) | ($783,849,999) | ($1,230,072,910) |',
+    ].join('\n')
+
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          headline:
+            'Louisiana budget forecast shows $540,677,905 shortfall in FY 2027-2028',
+          plainEnglishSummary:
+            'A state budget forecast shows a $540,677,905 shortfall in FY 2027-2028. The shortfall grows to $783,849,999 in FY 2028-2029 and $1,230,072,910 in FY 2029-2030.',
+          tldrBullets: ['The baseline lists a $4,014,161 balance in FY 2026-2027.'],
+        }),
+        record,
+      ),
+    ).toEqual([])
+
+    // Positive prose without a loss word still fails.
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['The forecast shows a $540,677,905 balance in FY 2027-2028.'],
+        }),
+        record,
+      ),
+    ).toHaveLength(1)
+
+    // amountUsd never flips sign.
+    expect(amountMatchesText(540_677_905, record)).toBe(false)
+    expect(amountMatchesText(-540_677_905, record)).toBe(true)
+  })
+
+  test('average salary matches when the draft keeps average and fails when dropped', () => {
+    const record = `${TEST_DOCUMENT_TEXT}\nThe company expects 3,000 jobs paying an average annual salary of $92,600, 192% above the parish average wage.`
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: [
+            'The company expects 3,000 jobs paying an average annual salary of $92,600.',
+          ],
+        }),
+        record,
+      ),
+    ).toEqual([])
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['The jobs pay an annual salary of $92,600.'],
+        }),
+        record,
+      ),
+    ).toEqual([
+      'Dollar figure "$92,600" in the bullet 1 must keep "average" near "$92,600" to match the record.',
+    ])
+    expect(amountMatchesText(92_600, record)).toBe(false)
+  })
+
+  test('date range with between after a dollar figure stays exact', () => {
+    const record = `${TEST_DOCUMENT_TEXT}\nThis is a $49.3 million increase over four years.`
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          whoIsAffected:
+            'Louisiana traditional public school districts saw a $49.3 million increase in property insurance costs between 2021-22 and 2024-25.',
+        }),
+        record,
+      ),
+    ).toEqual([])
+  })
+
+  test('reviewer formatting slips: stray empty span passes, bare year passage fails without context', () => {
+    const draft = cleanDraft({
+      videoBrief: {
+        hook: 'A paving contract for $1.25 million.',
+        beats: [
+          {
+            text: 'The second phase runs into 2027.',
+            citationIndex: 1,
+          },
+        ],
+        angle: null,
+      },
+    })
+    const statements = draftStatements(draft)
+    const review = supportedReview(draft)
+    // Stray empty supported span alongside full coverage of headline.
+    review.results.find((r) => r.id === 'headline')!.claims.push({
+      span: '',
+      status: 'supported',
+      supportingPassage: null,
+      note: null,
+    })
+    // A passage with enough quoted context for the year passes.
+    review.results.find((r) => r.id === 'beat_1')!.claims = [
+      {
+        span: 'The second phase runs into 2027.',
+        status: 'supported',
+        supportingPassage:
+          'public hearing on the second phase is set for January 15, 2027',
+        note: null,
+      },
+    ]
+    expect(checkReview(review, statements, TEST_DOCUMENT_TEXT).problems).toEqual(
+      [],
+    )
+    // A bare single-word year passage fails the minimum passage length.
+    review.results.find((r) => r.id === 'beat_1')!.claims = [
+      {
+        span: 'The second phase runs into',
+        status: 'supported',
+        supportingPassage: 'public hearing on the second phase',
+        note: null,
+      },
+      {
+        span: '2027.',
+        status: 'supported',
+        supportingPassage: '2027',
+        note: null,
+      },
+    ]
+    expect(checkReview(review, statements, TEST_DOCUMENT_TEXT).problems).toEqual(
+      [
+        'The reviewer\'s passage for "2027." (beat_1) is too short to support anything.',
+      ],
+    )
+  })
+
+  test('completed status is valid and buildReviewMessages fences optional document title', () => {
+    const draft = cleanDraft({ status: 'completed' })
+    expect(checkDraft(draft, TEST_DOCUMENT_TEXT)).toEqual([])
+    expect(RECEIPT_STATUS_DEFINITIONS.completed).toContain('finished')
+
+    const withTitle = buildReviewMessages(
+      TEST_DOCUMENT_TEXT,
+      draftStatements(draft),
+      'fence123',
+      'Agenda Item No. C07 for Council Meeting of 11/24/2026',
+    )
+    expect(withTitle[1].content).toContain(
+      'BEGIN DOCUMENT DETAILS fence123\nDocument title: Agenda Item No. C07 for Council Meeting of 11/24/2026\nEND DOCUMENT DETAILS fence123',
+    )
+    const withoutTitle = buildReviewMessages(
+      TEST_DOCUMENT_TEXT,
+      draftStatements(draft),
+      'fence123',
+    )
+    expect(withoutTitle[1].content).not.toContain('BEGIN DOCUMENT DETAILS')
+  })
+})
+
+describe('review findings S2, S4, S9, S13', () => {
+  test('S2: positive spelling passes only when the amount directly names the loss', () => {
+    const record = [
+      TEST_DOCUMENT_TEXT,
+      '| Net balance | ($500,000) |',
+    ].join('\n')
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['The fund posted a $500,000 surplus after the loss.'],
+        }),
+        record,
+      ),
+    ).toHaveLength(1)
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['The fund posted a $500,000 deficit.'],
+        }),
+        record,
+      ),
+    ).toEqual([])
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['The fund posted a shortfall of $500,000.'],
+        }),
+        record,
+      ),
+    ).toEqual([])
+  })
+
+  test('S4: pipe table estimate column does not infer unprefixed cells as exact amounts', () => {
+    const record = [
+      TEST_DOCUMENT_TEXT,
+      '| Project | Description | Estimate |',
+      '| --- | --- | --- |',
+      '| Paving | Road resurfacing along Main Street | $200,000 |',
+      '| Drainage | Culvert work along Oak Avenue | 300,000 |',
+      '| Total | Combined project cost | $500,000 |',
+    ].join('\n')
+    expect(amountMatchesText(300_000, record)).toBe(false)
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['The city spent $300,000.'],
+        }),
+        record,
+      ),
+    ).toHaveLength(1)
+  })
+
+  test('S9: bare year passage does not verify a year from another sentence', () => {
+    const record = [
+      TEST_DOCUMENT_TEXT,
+      'The license ends in 2024 under the current order.',
+      'A separate hearing on drainage is set for 2027.',
+    ].join('\n')
+    const draft = cleanDraft({
+      tldrBullets: ['The license ends in 2027.'],
+    })
+    const statements = draftStatements(draft)
+    const review = supportedReview(draft)
+    review.results.find((r) => r.id === 'bullet_1')!.claims = [
+      {
+        span: 'The license ends in',
+        status: 'supported',
+        supportingPassage: 'The license ends in',
+        note: null,
+      },
+      {
+        span: '2027.',
+        status: 'supported',
+        supportingPassage: '2027',
+        note: null,
+      },
+    ]
+    expect(checkReview(review, statements, record).problems).toContain(
+      'The reviewer\'s passage for "2027." (bullet_1) is too short to support anything.',
+    )
+  })
+
+  test('S13: repair hint gives exact source amount when draft rounds and drops qualifier', () => {
+    const record = `${TEST_DOCUMENT_TEXT}\nThe board approved up to $105,432.`
+    const problems = unmatchedDollarFigures(
+      cleanDraft({
+        tldrBullets: ['The board approved $105 thousand.'],
+      }),
+      record,
+    )
+    expect(problems).toHaveLength(1)
+    expect(problems[0]).toContain('$105,432')
+    expect(problems[0]).not.toContain('right before "$105 thousand"')
+  })
+  test('S10: review prompt keeps actor and unit true and requires relationship support', () => {
+    expect(REVIEW_SYSTEM_PROMPT).not.toContain('the council could renew')
+    expect(REVIEW_SYSTEM_PROMPT).not.toContain('6,149 recruit applicants')
+    expect(REVIEW_SYSTEM_PROMPT).toMatch(
+      /passage.*support the relationship/i,
+    )
+  })
+
+  test('S11: upcoming_vote stays for scheduled or possible votes, not vote-less hearings', () => {
+    expect(RECEIPT_STATUS_DEFINITIONS.upcoming_vote).not.toMatch(/hearing/i)
+    expect(RECEIPT_STATUS_DEFINITIONS.upcoming_vote).toMatch(/vote/i)
+    expect(EXTRACTION_SYSTEM_PROMPT).not.toContain(
+      'upcoming_vote for scheduled votes or public hearings',
+    )
+    expect(REVIEW_SYSTEM_PROMPT).not.toContain(
+      'upcoming_vote fits an item introduced or scheduled for a future hearing',
+    )
+  })
+
+  test('S12: extraction prompt distinguishes scheduled introductions from recorded past ones', () => {
+    expect(EXTRACTION_SYSTEM_PROMPT).toMatch(
+      /records.*(?:past|already happened|prior)/i,
+    )
+  })
+
+  test('S14: extraction prompt restores "for" destination and nearby qualifier word guidance', () => {
+    expect(EXTRACTION_SYSTEM_PROMPT).toMatch(/write "for", not "to"/i)
+    expect(EXTRACTION_SYSTEM_PROMPT).toMatch(/maximum.*away|six words/i)
+  })
+
+  test('S15: review prompt states document title is context only and passages come from record body', () => {
+    expect(REVIEW_SYSTEM_PROMPT).toMatch(/title is context only/i)
+    expect(REVIEW_SYSTEM_PROMPT).toMatch(/supportingPassage.*record body|from the record body/i)
   })
 })
 

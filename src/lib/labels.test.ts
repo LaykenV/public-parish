@@ -68,7 +68,8 @@ describe('decisionStep', () => {
     expect(decisionStep('denied')).toBe(2)
   })
 
-  test('audit findings and ongoing items are not on that path', () => {
+  test('completed, audit findings, and ongoing items are not on that path', () => {
+    expect(decisionStep('completed')).toBeNull()
     expect(decisionStep('audit_finding')).toBeNull()
     expect(decisionStep('ongoing')).toBeNull()
   })

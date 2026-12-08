@@ -270,16 +270,29 @@ export const pendingReviews = internalQuery({
 
 // Claims a pending receipt for one review retry, before any model call, so
 // two retries of the same receipt cannot both spend. Returns null when the
-// receipt is not pending or another retry holds a live claim.
+// receipt is not pending or another retry holds a live claim. With
+// includeFlagged it also claims a flagged receipt and moves it to pending
+// in the same transaction, so no other retry can take it in between.
 export const claimPendingReview = internalMutation({
-  args: { receiptId: v.id('receipts'), attemptId: v.string() },
+  args: {
+    receiptId: v.id('receipts'),
+    attemptId: v.string(),
+    includeFlagged: v.optional(v.boolean()),
+  },
   returns: v.union(
     v.null(),
-    v.object({ receipt: schema.doc('receipts'), documentText: v.string() }),
+    v.object({
+      receipt: schema.doc('receipts'),
+      documentText: v.string(),
+      documentTitle: v.string(),
+    }),
   ),
   handler: async (ctx, args) => {
     const receipt = await ctx.db.get('receipts', args.receiptId)
-    if (!receipt || receipt.reviewState !== 'pending') return null
+    if (!receipt) return null
+    const flagged =
+      args.includeFlagged === true && receipt.reviewState === 'flagged'
+    if (receipt.reviewState !== 'pending' && !flagged) return null
     const now = Date.now()
     if (
       receipt.reviewAttemptId !== undefined &&
@@ -290,11 +303,16 @@ export const claimPendingReview = internalMutation({
     const document = await ctx.db.get('sourceDocuments', receipt.documentId)
     if (!document) return null
     await ctx.db.patch('receipts', receipt._id, {
+      ...(flagged ? { reviewState: 'pending' as const } : {}),
       reviewAttemptId: args.attemptId,
       reviewClaimedAt: now,
     })
     const claimed = (await ctx.db.get('receipts', receipt._id))!
-    return { receipt: claimed, documentText: document.extractedText }
+    return {
+      receipt: claimed,
+      documentText: document.extractedText,
+      documentTitle: document.title,
+    }
   },
 })
 
@@ -349,6 +367,31 @@ export const applyRetriedReview = internalMutation({
       })
     }
     return true
+  },
+})
+
+// Reads a flagged receipt and its record for a review preview. Null when
+// the receipt is not flagged.
+export const flaggedReview = internalQuery({
+  args: { receiptId: v.id('receipts') },
+  returns: v.union(
+    v.null(),
+    v.object({
+      receipt: schema.doc('receipts'),
+      documentText: v.string(),
+      documentTitle: v.string(),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const receipt = await ctx.db.get('receipts', args.receiptId)
+    if (!receipt || receipt.reviewState !== 'flagged') return null
+    const document = await ctx.db.get('sourceDocuments', receipt.documentId)
+    if (!document) return null
+    return {
+      receipt,
+      documentText: document.extractedText,
+      documentTitle: document.title,
+    }
   },
 })
 
