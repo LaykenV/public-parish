@@ -9,8 +9,8 @@ campaign.
 - Public app: https://www.publicparish.com
 - Development host: https://woozy-wren-227.convex.site
 
-Version 2 is a rebuild in progress. [AGENTS.md](AGENTS.md) describes the
-target and the rules for working in this repo.
+Version 2 is live. [AGENTS.md](AGENTS.md) describes what is built and the
+rules for working in this repo.
 
 ## Run it
 
@@ -37,10 +37,9 @@ same four checks on every PR, split across two jobs.
 ## Deploys
 
 Production is `befitting-flamingo-587`, served at `www.publicparish.com`.
-Until the v2 cutover, a merge to `main` does not deploy. Run the
-`Deploy production` workflow by hand. It runs `npm run verify`, deploys the
-backend and frontend, then smoke-tests the site. Never deploy from a dirty
-tree.
+A merge to `main` does not deploy. Run the `Deploy production` workflow by
+hand. It runs `npm run verify`, deploys the backend and frontend, then
+smoke-tests the site. Never deploy from a dirty tree.
 
 ## License
 

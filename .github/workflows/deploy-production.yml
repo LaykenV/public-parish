@@ -1,7 +1,7 @@
 name: Deploy production
 
-# Production deploys are manual until the v2 cutover. A merge to main does
-# not deploy. Run this workflow by hand only when the cutover plan says so.
+# Production deploys are manual. A merge to main does not deploy. Run this
+# workflow by hand.
 on:
   workflow_dispatch:
 
