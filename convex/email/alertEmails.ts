@@ -37,6 +37,9 @@ export const INSTANT_REPLY_LINE =
 export const WEEKLY_REPLY_LINE =
   'Have a question about any of these? Just reply to this email.'
 
+const INSTANT_WHY =
+  'You get this because you asked for instant alerts on big news for something you follow.'
+
 export function instantEmail(
   siteUrl: string,
   receipt: AlertReceipt,
@@ -44,8 +47,6 @@ export function instantEmail(
 ): BuiltEmail {
   const link = receiptUrl(siteUrl, receipt.slug)
   const manage = manageUrl(siteUrl, managementToken)
-  const why =
-    'You get this because you asked for instant alerts on big news for something you follow.'
   return {
     subject: `New receipt: ${receipt.headline}`.slice(0, 150),
     text: [
@@ -59,7 +60,7 @@ export function instantEmail(
       '',
       INSTANT_REPLY_LINE,
       '',
-      why,
+      INSTANT_WHY,
       `Change or stop these emails: ${manage}`,
     ].join('\n'),
     html: renderEmail({
@@ -72,8 +73,50 @@ export function instantEmail(
       details: [
         `Official record: ${receipt.sourceUrl}`,
         INSTANT_REPLY_LINE,
-        why,
+        INSTANT_WHY,
       ],
+      managementUrl: manage,
+      unsubscribeUrl: manage,
+    }),
+  }
+}
+
+// One instant email per run. A single receipt gets the email above, so a
+// reply still finds it by its subject. Several get a short list, hottest
+// first; a reply to that goes to plain Ask.
+export function instantBatchEmail(
+  siteUrl: string,
+  receipts: AlertReceipt[],
+  managementToken: string,
+): BuiltEmail {
+  if (receipts.length === 1) {
+    return instantEmail(siteUrl, receipts[0], managementToken)
+  }
+  const manage = manageUrl(siteUrl, managementToken)
+  const count = `${receipts.length} new receipts`
+  const top = receipts[0]?.headline ?? ''
+  const items = receipts.map(
+    (receipt) =>
+      `${receipt.headline}\n${receipt.moneySummary}\n${receiptUrl(siteUrl, receipt.slug)}`,
+  )
+  return {
+    subject: `${count}: ${top}`.slice(0, 150),
+    text: [
+      `${count}, biggest first.`,
+      '',
+      ...items.flatMap((item) => [item, '']),
+      WEEKLY_REPLY_LINE,
+      '',
+      INSTANT_WHY,
+      `Change or stop these emails: ${manage}`,
+    ].join('\n'),
+    html: renderEmail({
+      siteUrl: publicSiteBase(siteUrl),
+      eyebrow: 'Public Parish alert',
+      title: count,
+      preview: top,
+      paragraphs: items,
+      details: [WEEKLY_REPLY_LINE, INSTANT_WHY],
       managementUrl: manage,
       unsubscribeUrl: manage,
     }),
