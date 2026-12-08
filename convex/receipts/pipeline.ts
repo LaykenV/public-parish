@@ -289,7 +289,7 @@ export type ReviewedDraft = {
 // leaves the receipt pending.
 export async function reviewAndDecide(
   ctx: ActionCtx,
-  document: Pick<PipelineDocument, 'documentId' | 'text'> & { title?: string },
+  document: Pick<PipelineDocument, 'documentId' | 'text' | 'title'>,
   draft: ReceiptDraft,
   // A receipt saved before the summary existed has none. Its retry is not
   // flagged for that.
@@ -318,7 +318,7 @@ export async function reviewAndDecide(
 // One call to the reviewer, which never runs on the extraction model.
 async function runReviewer(
   ctx: ActionCtx,
-  document: Pick<PipelineDocument, 'documentId' | 'text'> & { title?: string },
+  document: Pick<PipelineDocument, 'documentId' | 'text' | 'title'>,
   statements: Statement[],
 ): Promise<{ review: ReviewInput; reviewModel: string | null }> {
   try {
@@ -500,7 +500,11 @@ export const retryReview = internalAction({
     const draft = draftFromReceipt(found.receipt)
     const reviewed = await reviewAndDecide(
       ctx,
-      { documentId: found.receipt.documentId, text: found.documentText },
+      {
+        documentId: found.receipt.documentId,
+        text: found.documentText,
+        title: found.documentTitle,
+      },
       draft,
       { summaryOptional: found.receipt.plainEnglishSummary === undefined },
     )

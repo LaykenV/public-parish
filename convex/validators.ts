@@ -132,9 +132,10 @@ export type ReceiptStatus = Infer<typeof receiptStatus>
 // decision or finding the receipt is about. "approved" is only a yes; a no
 // lands on "denied".
 export const RECEIPT_STATUS_DEFINITIONS: Record<ReceiptStatus, string> = {
-  proposed: 'proposed or under review, with no final vote yet',
+  proposed:
+    'not decided yet, with no vote scheduled, including an item set only for a public hearing',
   upcoming_vote:
-    'on an agenda or schedule for an upcoming vote, action, or public hearing',
+    'a vote or final action is scheduled or possible on an upcoming agenda and has not happened yet',
   approved:
     'adopted or authorized: a body voted yes, an official signed it, or an agency or court granted it',
   denied:

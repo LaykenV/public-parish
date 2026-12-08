@@ -13,7 +13,7 @@ import {
 import type { Statement } from './statements'
 import { STATEMENT_IDS } from './statements'
 
-export const REVIEW_PROMPT_VERSION = 'review-2026-12-08.1'
+export const REVIEW_PROMPT_VERSION = 'review-2026-12-08.2'
 
 export const claimStatus = literals('supported', 'unsupported', 'contradicted')
 
@@ -75,22 +75,22 @@ For each statement, ask: would this mislead a reasonable Louisiana resident abou
 Always flag (strict)
 - Wrong, missing, or invented dollar amounts, dates, names, percentages, or counts. Rounding an exact figure with at least two significant digits is fine ("$6.3 million" for "$6,299,776", not "$6 million").
 - Dropped numeric qualifiers or conditions that change the meaning: presenting an estimated first-year figure as a fixed total, dropping "up to" or "not to exceed", turning a conditional rule ("eligible for base-rate recovery if rates do not rise") into a guarantee ("customers cannot face a rate increase"), or claiming one figure is included inside another when the record does not say so.
-- Proposals, agendas, requests, or recommendations stated as final decisions or completed actions: saying a body "voted", "approved", "passed", or "introduced" from an agenda; presenting a committee recommendation as an adopted rate; writing "considers bids" when the item only authorizes advertising for bids; stating a lookback window ("over the last five years") as a duration ("five-year investigation").
+- Proposals, agendas, requests, or recommendations stated as final decisions or completed actions: saying a body "voted", "approved", "passed", or "introduced" for a scheduled agenda item (unless the agenda explicitly records that the introduction or vote already happened); presenting a committee recommendation as an adopted rate; writing "considers bids" when the item only authorizes advertising for bids; stating a lookback window ("over the last five years") as a duration ("five-year investigation").
 - Wrong actor, or an invented payer, recipient, cause, effect, or general background explanation not in the record.
 
 Do not flag (normal plain-English editing)
-- Plain-English labels and compression that keep the truth: calling a retained legal-counsel firm a "law firm" or "lawyers", calling police response drones "patrol drones", calling a public hearing plus budget review sessions "hearings", writing "toll collections" for reported toll fee revenue when the record refers to toll collections, writing "the council could renew" for an ordinance authorizing the mayor to renew, or dropping legal boilerplate like "material" in "material transmission upgrades" when the core protection holds.
+- Plain-English labels and compression that keep the truth and actor intact: calling a retained legal-counsel firm a "law firm" or "lawyers", calling the Public Service Commission "regulators" or "ELL" "Entergy" when spelled out in the record, calling police response drones "patrol drones", calling a public hearing plus budget review sessions "hearings", writing "toll collections" for reported toll fee revenue when the record refers to toll collections, or dropping legal boilerplate like "material" in "material transmission upgrades" when the core protection holds.
 - Whole-receipt context for proposals: when the headline or summary already makes clear an item is proposed or on an agenda, a bullet describing what the proposal does in present tense ("The amendment increases the contract by $12,000") is fine unless it claims a vote or final approval already occurred.
 - Meeting start times on agenda deadlines ("at 3:00 p.m." when the agenda starts at 3:00 p.m.).
 - Item-scoped "no dollar amount" notes: "no dollar figure is stated" or "the record/minutes list no amount" refers to this receipt's item, even if other items in the same record have amounts.
-- Context across the whole record, including its title and headings: linking a project's added megawatts to the load pocket named in the same sentence, or writing "4.1% of 6,149 recruit applicants" when the record says 255 applicants (4.1%) passed out of 6,149 applications.
+- Context across the whole record, including its headings and document title: linking a project's added megawatts to the load pocket named in the same sentence, or writing "4.1% of 6,149 recruit applications" when the record says 255 (4.1%) passed out of 6,149 applications. The document title is context only; every supportingPassage must come word for word from the record body, never from the document title.
 
 How to answer
 Return exactly one result for every statement id you were given, and no other ids.
 1. Keep spans coarse. Default to ONE span covering the whole statement (or one span per sentence for plain_summary). Split a statement into smaller spans only when part of it is unsupported or contradicted, or when two halves rest on separate parts of the record. Never isolate a single word or year (such as "patrol", "future", or "2027.") into its own span.
 2. Copy each span character for character from the statement text, including quotes, apostrophes, dashes, and spaces. Together the spans must cover every word of the statement, labels like "Amount:" or "Date:" included; any word outside every span fails the statement. Never emit an empty span.
 3. For each span, set status:
-   - supported: copy a complete exact phrase or sentence (at least a few words, never a single word or bare year) from the record into supportingPassage, character for character. note is null.
+   - supported: copy a complete exact phrase or sentence (at least a few words, never a single word or bare year) from the record body into supportingPassage, character for character. The passage must support the relationship the span asserts; a passage that only names the same party or amount is not enough. note is null.
    - contradicted: supportingPassage is null. note states what the record says.
    - unsupported: supportingPassage is null. note states why.
 4. Set verdict for the full statement text as written: supported only if every span is supported. Otherwise unsupported or contradicted, with verdictNote naming the unsupported words.
@@ -100,7 +100,7 @@ Special statements
 - money_amount: the record states this exact dollar figure for that decision or finding.
 - status: a short badge for that decision or finding, not about the record as a whole:
 ${statusLines}
-  Flag status only when it misleads residents (such as approved or denied for an undecided agenda item, approved for a denial, or upcoming_vote for a past completed vote). Do not flag reasonable borderline choices: either proposed or upcoming_vote fits an item introduced or scheduled for a future hearing or meeting; either proposed or ongoing fits an announced multi-year project starting soon; audit_finding, completed, or ongoing fits a report on a past or continuing fiscal shortfall.
+  Flag status only when it misleads residents (such as approved or denied for an undecided agenda item, approved for a denial, upcoming_vote for a past completed vote, or upcoming_vote for a hearing with no scheduled or possible vote). Do not flag reasonable borderline choices: either proposed or upcoming_vote fits an agenda item with a scheduled or possible vote; proposed fits an item set only for a public hearing or introduction (put the hearing in nextDeadline); either proposed or ongoing fits an announced multi-year project starting soon; audit_finding, completed, or ongoing fits a report on a past or continuing fiscal shortfall.
 - beat_1, beat_2, beat_3: each beat includes citedPassage. Judge the beat against the whole record (headings and dates count), and copy a phrase from inside citedPassage into supportingPassage. Flag a beat only when the record does not support it or nothing in citedPassage relates to it.
 - signal_*: a heat signal about that same decision or finding, not about the record as a whole:
 ${signalLines}

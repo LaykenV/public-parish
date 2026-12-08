@@ -742,6 +742,11 @@ describe('review retry', () => {
     expect(calls.map((call) => call.body.model)).toEqual([
       'openai/gpt-6.1-terra',
     ])
+    // S15: pending-review retry passes the document title to the reviewer.
+    const reviewUserMessage = (
+      calls[0].body.messages as Array<{ role: string; content: string }>
+    ).find((m) => m.role === 'user')?.content
+    expect(reviewUserMessage).toContain('Document title: ')
     const [receipt] = (await rows()).receipts
     expect(receipt.publishedAt).toBeTypeOf('number')
     expect(receipt.citizenHeatScore).toBe(65)

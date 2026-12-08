@@ -877,7 +877,7 @@ describe('round 2: heat and status scope (R6)', () => {
       'about that same decision or finding',
     )
     expect(EXTRACTION_SYSTEM_PROMPT).toContain(
-      'Never write "votes", "voted", "approves", "passed", "introduces", or "introduced" from an agenda.',
+      'Never write "votes", "voted", "approves", "passed", "introduces", or "introduced" for a scheduled item',
     )
   })
 })
@@ -2101,9 +2101,11 @@ describe('production false-alarm fixes', () => {
         'A proposal would buy a fire apparatus for Fire District No. 2 for not to exceed an estimated $400,000.00.',
       ),
     ).toEqual([])
-    expect(check('Fire truck purchase up to $400,000.00 on agenda.')).toEqual([])
+    expect(check('Fire truck purchase up to $400,000.00 on agenda.')).toEqual([
+      'Dollar figure "$400,000.00" in the bullet 1 drops the record\'s estimate and cap qualifiers. Put "not to exceed an estimated" or "estimated up to" right before "$400,000.00".',
+    ])
     expect(check('Fire truck purchase of $400,000.00 on agenda.')).toEqual([
-      'Dollar figure "$400,000.00" in the bullet 1 drops the record\'s cap qualifier. Put "up to" or "not to exceed" right before "$400,000.00".',
+      'Dollar figure "$400,000.00" in the bullet 1 drops the record\'s estimate and cap qualifiers. Put "not to exceed an estimated" or "estimated up to" right before "$400,000.00".',
     ])
     expect(amountMatchesText(400_000, record)).toBe(false)
   })
@@ -2245,7 +2247,7 @@ describe('production false-alarm fixes', () => {
     ).toEqual([])
   })
 
-  test('reviewer formatting slips: stray empty span and single-word year passage pass safely', () => {
+  test('reviewer formatting slips: stray empty span passes, bare year passage fails without context', () => {
     const draft = cleanDraft({
       videoBrief: {
         hook: 'A paving contract for $1.25 million.',
@@ -2267,7 +2269,20 @@ describe('production false-alarm fixes', () => {
       supportingPassage: null,
       note: null,
     })
-    // Single-word span "2027." backed by "2027" inside the beat's cited passage.
+    // A passage with enough quoted context for the year passes.
+    review.results.find((r) => r.id === 'beat_1')!.claims = [
+      {
+        span: 'The second phase runs into 2027.',
+        status: 'supported',
+        supportingPassage:
+          'public hearing on the second phase is set for January 15, 2027',
+        note: null,
+      },
+    ]
+    expect(checkReview(review, statements, TEST_DOCUMENT_TEXT).problems).toEqual(
+      [],
+    )
+    // A bare single-word year passage fails the minimum passage length.
     review.results.find((r) => r.id === 'beat_1')!.claims = [
       {
         span: 'The second phase runs into',
@@ -2283,7 +2298,9 @@ describe('production false-alarm fixes', () => {
       },
     ]
     expect(checkReview(review, statements, TEST_DOCUMENT_TEXT).problems).toEqual(
-      [],
+      [
+        'The reviewer\'s passage for "2027." (beat_1) is too short to support anything.',
+      ],
     )
   })
 
@@ -2307,6 +2324,136 @@ describe('production false-alarm fixes', () => {
       'fence123',
     )
     expect(withoutTitle[1].content).not.toContain('BEGIN DOCUMENT DETAILS')
+  })
+})
+
+describe('review findings S2, S4, S9, S13', () => {
+  test('S2: positive spelling passes only when the amount directly names the loss', () => {
+    const record = [
+      TEST_DOCUMENT_TEXT,
+      '| Net balance | ($500,000) |',
+    ].join('\n')
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['The fund posted a $500,000 surplus after the loss.'],
+        }),
+        record,
+      ),
+    ).toHaveLength(1)
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['The fund posted a $500,000 deficit.'],
+        }),
+        record,
+      ),
+    ).toEqual([])
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['The fund posted a shortfall of $500,000.'],
+        }),
+        record,
+      ),
+    ).toEqual([])
+  })
+
+  test('S4: pipe table estimate column does not infer unprefixed cells as exact amounts', () => {
+    const record = [
+      TEST_DOCUMENT_TEXT,
+      '| Project | Description | Estimate |',
+      '| --- | --- | --- |',
+      '| Paving | Road resurfacing along Main Street | $200,000 |',
+      '| Drainage | Culvert work along Oak Avenue | 300,000 |',
+      '| Total | Combined project cost | $500,000 |',
+    ].join('\n')
+    expect(amountMatchesText(300_000, record)).toBe(false)
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['The city spent $300,000.'],
+        }),
+        record,
+      ),
+    ).toHaveLength(1)
+  })
+
+  test('S9: bare year passage does not verify a year from another sentence', () => {
+    const record = [
+      TEST_DOCUMENT_TEXT,
+      'The license ends in 2024 under the current order.',
+      'A separate hearing on drainage is set for 2027.',
+    ].join('\n')
+    const draft = cleanDraft({
+      tldrBullets: ['The license ends in 2027.'],
+    })
+    const statements = draftStatements(draft)
+    const review = supportedReview(draft)
+    review.results.find((r) => r.id === 'bullet_1')!.claims = [
+      {
+        span: 'The license ends in',
+        status: 'supported',
+        supportingPassage: 'The license ends in',
+        note: null,
+      },
+      {
+        span: '2027.',
+        status: 'supported',
+        supportingPassage: '2027',
+        note: null,
+      },
+    ]
+    expect(checkReview(review, statements, record).problems).toContain(
+      'The reviewer\'s passage for "2027." (bullet_1) is too short to support anything.',
+    )
+  })
+
+  test('S13: repair hint gives exact source amount when draft rounds and drops qualifier', () => {
+    const record = `${TEST_DOCUMENT_TEXT}\nThe board approved up to $105,432.`
+    const problems = unmatchedDollarFigures(
+      cleanDraft({
+        tldrBullets: ['The board approved $105 thousand.'],
+      }),
+      record,
+    )
+    expect(problems).toHaveLength(1)
+    expect(problems[0]).toContain('$105,432')
+    expect(problems[0]).not.toContain('right before "$105 thousand"')
+  })
+  test('S10: review prompt keeps actor and unit true and requires relationship support', () => {
+    expect(REVIEW_SYSTEM_PROMPT).not.toContain('the council could renew')
+    expect(REVIEW_SYSTEM_PROMPT).not.toContain('6,149 recruit applicants')
+    expect(REVIEW_SYSTEM_PROMPT).toMatch(
+      /passage.*support the relationship/i,
+    )
+  })
+
+  test('S11: upcoming_vote stays for scheduled or possible votes, not vote-less hearings', () => {
+    expect(RECEIPT_STATUS_DEFINITIONS.upcoming_vote).not.toMatch(/hearing/i)
+    expect(RECEIPT_STATUS_DEFINITIONS.upcoming_vote).toMatch(/vote/i)
+    expect(EXTRACTION_SYSTEM_PROMPT).not.toContain(
+      'upcoming_vote for scheduled votes or public hearings',
+    )
+    expect(REVIEW_SYSTEM_PROMPT).not.toContain(
+      'upcoming_vote fits an item introduced or scheduled for a future hearing',
+    )
+  })
+
+  test('S12: extraction prompt distinguishes scheduled introductions from recorded past ones', () => {
+    expect(EXTRACTION_SYSTEM_PROMPT).toMatch(
+      /records.*(?:past|already happened|prior)/i,
+    )
+  })
+
+  test('S14: extraction prompt restores "for" destination and nearby qualifier word guidance', () => {
+    expect(EXTRACTION_SYSTEM_PROMPT).toMatch(/write "for", not "to"/i)
+    expect(EXTRACTION_SYSTEM_PROMPT).toMatch(/maximum.*away|six words/i)
+  })
+
+  test('S15: review prompt states document title is context only and passages come from record body', () => {
+    expect(REVIEW_SYSTEM_PROMPT).toMatch(/title is context only/i)
+    expect(REVIEW_SYSTEM_PROMPT).toMatch(/supportingPassage.*record body|from the record body/i)
   })
 })
 

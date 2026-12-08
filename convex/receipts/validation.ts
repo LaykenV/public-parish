@@ -154,68 +154,75 @@ function parseCellToken(
   }
 }
 
-// A row read from one line already through moneyText, either whitespace-
-// separated or pipe-delimited (Markdown tables extracted from PDFs).
+// A row read from one whitespace-separated line already through moneyText.
+// Pipe-delimited Markdown tables are excluded from unprefixed cell inference
+// because column headers (such as "ESTIMATE") are not read here; their
+// parenthesized dollar cells are handled separately for negative signs.
 function tableRow(folded: string): TableRow | null {
+  if (folded.includes('|')) return null
   const cells: TableRow['cells'] = []
-  let label: string
-  if (folded.includes('|')) {
-    const segments: Array<{ text: string; start: number }> = []
-    let at = 0
-    while (at <= folded.length) {
-      const next = folded.indexOf('|', at)
-      const end = next === -1 ? folded.length : next
-      let trimStart = at
-      while (trimStart < end && folded[trimStart] === ' ') trimStart += 1
-      let trimEnd = end
-      while (trimEnd > trimStart && folded[trimEnd - 1] === ' ') trimEnd -= 1
-      const isOuterEmpty =
-        trimStart === trimEnd && (at === 0 || next === -1)
-      if (!isOuterEmpty) {
-        segments.push({
-          text: folded.slice(trimStart, trimEnd),
-          start: trimStart,
-        })
-      }
-      if (next === -1) break
-      at = next + 1
+  const tokens: Array<{ text: string; start: number }> = []
+  for (const match of folded.matchAll(/\S+/g)) {
+    const last = tokens[tokens.length - 1] as
+      | { text: string; start: number }
+      | undefined
+    // "$ 2,859,000" is one cell.
+    if (last?.text === '$' && match.index === last.start + 2) {
+      last.text = `$${match[0]}`
+    } else {
+      tokens.push({ text: match[0], start: match.index })
     }
-    while (segments.length > 0) {
-      const segment = segments[segments.length - 1]
-      const cell = parseCellToken(segment.text, segment.start)
-      if (!cell) break
-      segments.pop()
-      cells.unshift(cell)
-    }
-    label = segments
-      .map((segment) => segment.text)
-      .filter((part) => part.length > 0)
-      .join(' ')
-  } else {
-    const tokens: Array<{ text: string; start: number }> = []
-    for (const match of folded.matchAll(/\S+/g)) {
-      const last = tokens[tokens.length - 1] as
-        { text: string; start: number } | undefined
-      // "$ 2,859,000" is one cell.
-      if (last?.text === '$' && match.index === last.start + 2) {
-        last.text = `$${match[0]}`
-      } else {
-        tokens.push({ text: match[0], start: match.index })
-      }
-    }
-    while (tokens.length > 0) {
-      const token = tokens[tokens.length - 1]
-      const cell = parseCellToken(token.text, token.start)
-      if (!cell) break
-      tokens.pop()
-      cells.unshift(cell)
-    }
-    label = tokens.map((token) => token.text).join(' ')
   }
+  while (tokens.length > 0) {
+    const token = tokens[tokens.length - 1]
+    const cell = parseCellToken(token.text, token.start)
+    if (!cell) break
+    tokens.pop()
+    cells.unshift(cell)
+  }
+  const label = tokens.map((token) => token.text).join(' ')
   if (cells.length === 0 || !/\p{L}/u.test(label) || PAIR_LABEL.test(label)) {
     return null
   }
   return { label, cells }
+}
+
+const PIPE_SIGNED_CELL =
+  /^\(\s*\$\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?\s*\)$/
+
+// Parenthesized dollar cells (such as "($540,677,905)") in a Markdown pipe
+// table row. Supplies cellStarts for negative-sign resolution (G2) without
+// inferring currency on unprefixed cells.
+function pipeSignedCellStarts(folded: string): number[] {
+  if (!folded.includes('|')) return []
+  const segments: Array<{ text: string; start: number }> = []
+  let at = 0
+  while (at <= folded.length) {
+    const next = folded.indexOf('|', at)
+    const end = next === -1 ? folded.length : next
+    let trimStart = at
+    while (trimStart < end && folded[trimStart] === ' ') trimStart += 1
+    let trimEnd = end
+    while (trimEnd > trimStart && folded[trimEnd - 1] === ' ') trimEnd -= 1
+    const isOuterEmpty =
+      trimStart === trimEnd && (at === 0 || next === -1)
+    if (!isOuterEmpty) {
+      segments.push({
+        text: folded.slice(trimStart, trimEnd),
+        start: trimStart,
+      })
+    }
+    if (next === -1) break
+    at = next + 1
+  }
+  if (segments.length < 2 || !/\p{L}/u.test(segments[0].text)) return []
+  const starts: number[] = []
+  for (let i = 1; i < segments.length; i += 1) {
+    if (PIPE_SIGNED_CELL.test(segments[i].text)) {
+      starts.push(segments[i].start)
+    }
+  }
+  return starts
 }
 
 const isTotalRow = (row: TableRow) => /^total\b/i.test(row.label)
@@ -293,6 +300,11 @@ export function recordFigures(
   rows.forEach((row, index) => {
     for (const cell of row?.cells ?? []) {
       cellStarts.add(lines[index].start + cell.start)
+    }
+    for (const start of pipeSignedCellStarts(
+      text.slice(lines[index].start, lines[index].end),
+    )) {
+      cellStarts.add(lines[index].start + start)
     }
   })
   const reading = readMoneyText(text, {
@@ -437,31 +449,43 @@ export function compatibleRecordFigures(
   })
 }
 
-// Prose loss words that let a positive amount stand for a negative record
-// figure, such as "a $540,677,905 shortfall" for "($540,677,905)".
-// amountUsd stays strictly signed; this applies only to reader-facing prose.
-const LOSS_WORD =
-  /\b(?:shortfall|shortfalls|deficit|deficits|loss|losses|shortage|shortages|overdraft|overdrafts)\b/i
+// Prose loss wording that lets a positive amount stand for a negative record
+// figure ONLY when the amount directly names the loss: "a $540,677,905
+// shortfall", "a shortfall of $500,000", "the shortfall grows to $783,849,999
+// in FY 2028-2029 and $1,230,072,910 in FY 2029-2030". amountUsd stays
+// strictly signed; this applies only to reader-facing prose.
+const LOSS_NOUN =
+  '(?:shortfall|shortfalls|deficit|deficits|loss|losses|shortage|shortages|overdraft|overdrafts)'
+const LOSS_AFTER = new RegExp(
+  `^ (?:(?:budget|annual|operating|state|fiscal) )?${LOSS_NOUN}(?![\\p{L}\\p{N}])`,
+  'iu',
+)
+const LOSS_BEFORE = new RegExp(
+  `(?<![\\p{L}\\p{N}])${LOSS_NOUN} (?:of|at|is|was|totals?|totaled|reaches?|reached|(?:grows?|grew|rises?|rose|widens?|widened|expands?|expanded|climbs?|climbed) to) $`,
+  'iu',
+)
+const COORDINATED_LOSS_GAP =
+  /^(?: (?:in|for) (?:FY )?\d{4}(?:-\d{2,4})?)?(?:, |,? and )$/i
+const POSITIVE_NOUN_AFTER =
+  /^ (?:surplus|surpluses|balance|balances|profit|profits|gain|gains)(?![\p{L}\p{N}])/iu
 const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/
 
-function sentenceHasLossWord(text: string, start: number, end: number): boolean {
-  let left = start
-  while (left > 0) {
-    if (/[.!?]/.test(text[left - 1]) && text[left] === ' ') break
-    left -= 1
+function formatExactUsd(value: Exact): string {
+  const negative = value.units < 0n
+  const size = negative ? -value.units : value.units
+  let whole: string
+  let frac = ''
+  if (value.exp >= 2) {
+    whole = (size * 10n ** BigInt(value.exp - 2)).toString()
+  } else {
+    const scale = 2 - value.exp
+    const raw = size.toString().padStart(scale + 1, '0')
+    whole = raw.slice(0, -scale)
+    const rawFrac = raw.slice(-scale).replace(/0+$/, '')
+    frac = rawFrac.length === 1 ? `${rawFrac}0` : rawFrac
   }
-  let right = end
-  while (right < text.length) {
-    if (
-      /[.!?]/.test(text[right]) &&
-      (right + 1 === text.length || text[right + 1] === ' ')
-    ) {
-      right += 1
-      break
-    }
-    right += 1
-  }
-  return LOSS_WORD.test(text.slice(left, right))
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  return `${negative ? '-' : ''}$${grouped}${frac ? `.${frac}` : ''}`
 }
 
 function negatedFigure(figure: DollarFigure): DollarFigure {
@@ -475,6 +499,8 @@ function negatedFigure(figure: DollarFigure): DollarFigure {
 const QUALIFIER_FIX_HINTS: Record<Exclude<Qualifier, 'unknown'>, string> = {
   atMost:
     'drops the record\'s cap qualifier. Put "up to" or "not to exceed" right before',
+  estimatedAtMost:
+    'drops the record\'s estimate and cap qualifiers. Put "not to exceed an estimated" or "estimated up to" right before',
   about:
     'drops the record\'s estimate qualifier. Put "about" or "estimated" right before',
   atLeast:
@@ -513,13 +539,26 @@ function figureProblem(
     return `${where} rounds a figure the record qualifies. Copy the record's figure exactly.`
   }
   if (close.length > 0) {
-    const expected = close.find(
-      (candidate): candidate is RecordFigure & {
-        qualifier: Exclude<Qualifier, 'unknown'>
-      } => candidate.qualifier !== null && candidate.qualifier !== 'unknown',
-    )
+    const expected =
+      close.find(
+        (candidate): candidate is RecordFigure & {
+          qualifier: Exclude<Qualifier, 'unknown'>
+        } =>
+          candidate.qualifier !== null &&
+          candidate.qualifier !== 'unknown' &&
+          sameValue(figure.value, candidate.value),
+      ) ??
+      close.find(
+        (candidate): candidate is RecordFigure & {
+          qualifier: Exclude<Qualifier, 'unknown'>
+        } => candidate.qualifier !== null && candidate.qualifier !== 'unknown',
+      )
     if (expected !== undefined) {
       const hint = QUALIFIER_FIX_HINTS[expected.qualifier]
+      if (!sameValue(figure.value, expected.value)) {
+        const exact = formatExactUsd(expected.value)
+        return `${where} rounds a figure the record qualifies and ${hint} "${exact}" instead of rounding it.`
+      }
       return expected.qualifier === 'average'
         ? `${where} ${hint} "${figure.text}" to match the record.`
         : `${where} ${hint} "${figure.text}".`
@@ -591,16 +630,39 @@ export function unmatchedFiguresIn(
         `The ${label} has money the checker cannot read near "${snippet}".`,
       )
     }
+    let lastPrefixLossEnd: number | null = null
     for (const figure of reading.figures) {
-      if (compatibleRecordFigures(figure, record).length > 0) continue
-      if (
-        figure.value.units > 0n &&
-        figure.pair === null &&
-        sentenceHasLossWord(folded, figure.start, figure.end) &&
-        compatibleRecordFigures(negatedFigure(figure), record).length > 0
-      ) {
+      if (compatibleRecordFigures(figure, record).length > 0) {
+        lastPrefixLossEnd = null
         continue
       }
+      if (figure.value.units > 0n && figure.pair === null) {
+        const afterPositive = POSITIVE_NOUN_AFTER.test(
+          folded.slice(figure.end, figure.end + 20),
+        )
+        const prefixLoss =
+          !afterPositive &&
+          LOSS_BEFORE.test(
+            folded.slice(Math.max(0, figure.start - 40), figure.start),
+          )
+        const coordinatedLoss: boolean =
+          !afterPositive &&
+          lastPrefixLossEnd !== null &&
+          COORDINATED_LOSS_GAP.test(
+            folded.slice(lastPrefixLossEnd, figure.start),
+          )
+        const suffixLoss = LOSS_AFTER.test(
+          folded.slice(figure.end, figure.end + 30),
+        )
+        if (
+          (prefixLoss || coordinatedLoss || suffixLoss) &&
+          compatibleRecordFigures(negatedFigure(figure), record).length > 0
+        ) {
+          lastPrefixLossEnd = prefixLoss || coordinatedLoss ? figure.end : null
+          continue
+        }
+      }
+      lastPrefixLossEnd = null
       problems.push(figureProblem(figure, label, record))
     }
   }
@@ -937,17 +999,9 @@ function passageProblem(
   const passage = claim.supportingPassage ?? ''
   const trimmed = passage.trim()
   const where = `"${claim.span}" (${statement.id})`
-  // A single-word span (such as a year like "2027.") may point to a matching
-  // single-word passage with real content instead of failing the two-word floor.
-  const singleWordOk =
-    wordCount(claim.span) === 1 &&
-    wordCount(trimmed) >= 1 &&
-    trimmed.length >= 3 &&
-    /[\p{L}\p{N}]{3}/u.test(trimmed)
   if (
-    !singleWordOk &&
-    (trimmed.length < MIN_PASSAGE_CHARACTERS ||
-      wordCount(trimmed) < MIN_PASSAGE_WORDS)
+    trimmed.length < MIN_PASSAGE_CHARACTERS ||
+    wordCount(trimmed) < MIN_PASSAGE_WORDS
   ) {
     return `The reviewer's passage for ${where} is too short to support anything.`
   }

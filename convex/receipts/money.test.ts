@@ -517,9 +517,6 @@ describe('round 5: V10 a whole ordinary word after a space', () => {
     'funded',
     'billing',
     'bill',
-    'military',
-    'mileage',
-    'miles',
     'millage',
   ])(
     'a five-dollar figure then %s reads as five dollars',
@@ -536,6 +533,7 @@ describe('round 5: V10 a whole ordinary word after a space', () => {
     'm',
     'M',
     'mill',
+    'milln',
     'milli',
     'millions',
     'millionx',
@@ -548,6 +546,10 @@ describe('round 5: V10 a whole ordinary word after a space', () => {
     'thousandth',
     'k',
     'b',
+    // Round 6 (W5): the safe side.
+    'military',
+    'mileage',
+    'miles',
   ])('a five-dollar figure then %s stays unreadable', (word) => {
     expect(read(`A $5 ${word} fee.`)).toBe('unreadable')
   })
@@ -1582,7 +1584,7 @@ describe('round 6: self-review against the contract', () => {
     ['C3', 'It costs $5 million.', 'More than $5 million.', 'flag'],
     // unsure: "about" on the same value is not a rounding.
     ['C3', 'It costs $5 million.', 'About $5 million.', 'flag'],
-    ['C3', 'A projected $5 million.', 'A projected $5 million.', 'pass'],
+    ['C3', 'A projected $5 million.', 'A projected $5 million.', 'flag'],
     ['C3', 'Grants of $5 million or more.', 'At least $5 million.', 'pass'],
     ['C3', 'A not-to-exceed $1 million deal.', 'Up to $1 million.', 'pass'],
     // C4 pairs
@@ -1712,6 +1714,149 @@ describe('round 6: the extraction prompt', () => {
     expect(EXTRACTION_SYSTEM_PROMPT).not.toContain(
       '"more than $1 million" for "more than $1 million"',
     )
+  })
+})
+
+describe('review findings S1, S3, S5, S6, S7, S8', () => {
+  test('S1: projected cost is a qualifier and does not support an exact draft or amountUsd', () => {
+    const record = `${TEST_DOCUMENT_TEXT}\nThe projected cost is $12 million.`
+    expect(amountMatchesText(12_000_000, record)).toBe(false)
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({ tldrBullets: ['The project cost $12 million.'] }),
+        record,
+      ),
+    ).toHaveLength(1)
+  })
+
+  test('S3: between with punctuation before endpoints still flags a dollar range', () => {
+    const record = `${TEST_DOCUMENT_TEXT}\nCosts would be between, say, $5 million and $8 million.`
+    expect(amountMatchesText(5_000_000, record)).toBe(false)
+    expect(amountMatchesText(8_000_000, record)).toBe(false)
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({ tldrBullets: ['The cost is $5 million.'] }),
+        record,
+      ),
+    ).toHaveLength(1)
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({ tldrBullets: ['The cost is $8 million.'] }),
+        record,
+      ),
+    ).toHaveLength(1)
+  })
+
+  test('S5: trailing unrelated average mention does not supply the average qualifier', () => {
+    const record = `${TEST_DOCUMENT_TEXT}\nAverage annual pay was $92,600.`
+    expect(amountMatchesText(92_600, record)).toBe(false)
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: [
+            'Every worker earned exactly $92,600, regardless of the industry average.',
+          ],
+        }),
+        record,
+      ),
+    ).toHaveLength(1)
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['Average annual pay was $92,600.'],
+        }),
+        record,
+      ),
+    ).toEqual([])
+  })
+
+  test('S6: estimated upper bound keeps both qualifiers and rejects a firm cap', () => {
+    const record = `${TEST_DOCUMENT_TEXT}\nThe project is estimated to cost up to $400,000.`
+    expect(amountMatchesText(400_000, record)).toBe(false)
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['The project must cost no more than $400,000.'],
+        }),
+        record,
+      ),
+    ).toHaveLength(1)
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['The project is estimated to cost up to $400,000.'],
+        }),
+        record,
+      ),
+    ).toEqual([])
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['The project cost is not to exceed an estimated $400,000.'],
+        }),
+        record,
+      ),
+    ).toEqual([])
+  })
+
+  test('S7: negation across adverbs, quoted phrases, and No. of counts', () => {
+    const adverb = `${TEST_DOCUMENT_TEXT}\nThe project was not originally estimated to cost $168 million.`
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: ['The project is estimated to cost $168 million.'],
+        }),
+        adverb,
+      ),
+    ).toHaveLength(1)
+
+    const quoted = `${TEST_DOCUMENT_TEXT}\nThe contract is not "up to" $100,000.`
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({ tldrBullets: ['The contract is up to $100,000.'] }),
+        quoted,
+      ),
+    ).toHaveLength(1)
+
+    const countNo = `${TEST_DOCUMENT_TEXT}\nNo. of payments over $5 million: zero.`
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({ tldrBullets: ['The agency paid over $5 million.'] }),
+        countNo,
+      ),
+    ).toHaveLength(1)
+
+    // Real identifiers ("No. 24") and sentence-end "no." still allow qualifiers.
+    const identifierNo = `${TEST_DOCUMENT_TEXT}\nSupplemental Agreement No. 24 increases the contract by an amount not to exceed $3,250,000.00.`
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({
+          tldrBullets: [
+            'Supplemental Agreement No. 24 increases the contract by an amount not to exceed $3,250,000.00.',
+          ],
+        }),
+        identifierNo,
+      ),
+    ).toEqual([])
+    const sentenceEndNo = `${TEST_DOCUMENT_TEXT}\nThe board voted no. Over $5 million was spent anyway.`
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({ tldrBullets: ['The board spent over $5 million.'] }),
+        sentenceEndNo,
+      ),
+    ).toEqual([])
+  })
+
+  test('S8: broken scale word like milln stays unreadable instead of matching a small fee', () => {
+    const record = `${TEST_DOCUMENT_TEXT}\nThe park fee is $5 and the grant is $9 million.`
+    expect(
+      unmatchedDollarFigures(
+        cleanDraft({ tldrBullets: ['The grant is $5 milln.'] }),
+        record,
+      ),
+    ).toEqual([
+      'The bullet 1 has money the checker cannot read near "$5 milln.". ',
+    ].map((s) => s.trim()))
   })
 })
 

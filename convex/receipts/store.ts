@@ -275,7 +275,11 @@ export const claimPendingReview = internalMutation({
   args: { receiptId: v.id('receipts'), attemptId: v.string() },
   returns: v.union(
     v.null(),
-    v.object({ receipt: schema.doc('receipts'), documentText: v.string() }),
+    v.object({
+      receipt: schema.doc('receipts'),
+      documentText: v.string(),
+      documentTitle: v.string(),
+    }),
   ),
   handler: async (ctx, args) => {
     const receipt = await ctx.db.get('receipts', args.receiptId)
@@ -294,7 +298,11 @@ export const claimPendingReview = internalMutation({
       reviewClaimedAt: now,
     })
     const claimed = (await ctx.db.get('receipts', receipt._id))!
-    return { receipt: claimed, documentText: document.extractedText }
+    return {
+      receipt: claimed,
+      documentText: document.extractedText,
+      documentTitle: document.title,
+    }
   },
 })
 
