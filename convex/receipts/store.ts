@@ -278,6 +278,9 @@ export const claimPendingReview = internalMutation({
     receiptId: v.id('receipts'),
     attemptId: v.string(),
     includeFlagged: v.optional(v.boolean()),
+    // Take only a flagged receipt that was never published. A repair
+    // rewrites the draft, so it must not pick up a pending one.
+    flaggedOnly: v.optional(v.boolean()),
   },
   returns: v.union(
     v.null(),
@@ -291,8 +294,13 @@ export const claimPendingReview = internalMutation({
     const receipt = await ctx.db.get('receipts', args.receiptId)
     if (!receipt) return null
     const flagged =
-      args.includeFlagged === true && receipt.reviewState === 'flagged'
-    if (receipt.reviewState !== 'pending' && !flagged) return null
+      (args.includeFlagged === true || args.flaggedOnly === true) &&
+      receipt.reviewState === 'flagged'
+    if (args.flaggedOnly === true) {
+      if (!flagged || receipt.publishedAt !== undefined) return null
+    } else if (receipt.reviewState !== 'pending' && !flagged) {
+      return null
+    }
     const now = Date.now()
     if (
       receipt.reviewAttemptId !== undefined &&
@@ -392,6 +400,87 @@ export const flaggedReview = internalQuery({
       documentText: document.extractedText,
       documentTitle: document.title,
     }
+  },
+})
+
+// Puts a receipt claimed for a repair back to flagged when the repair
+// could not produce a new draft. Its notes are untouched. Only the attempt
+// that holds the claim can do it.
+export const releaseRepairClaim = internalMutation({
+  args: { receiptId: v.id('receipts'), attemptId: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const receipt = await ctx.db.get('receipts', args.receiptId)
+    if (
+      !receipt ||
+      receipt.reviewState !== 'pending' ||
+      receipt.reviewAttemptId !== args.attemptId
+    ) {
+      return false
+    }
+    await ctx.db.patch('receipts', receipt._id, {
+      reviewState: 'flagged',
+      reviewAttemptId: undefined,
+      reviewClaimedAt: undefined,
+    })
+    return true
+  },
+})
+
+// Saves a repaired draft over the flagged receipt it came from, with its
+// review decision. Only the attempt that holds a live claim can save. The
+// receipt was never public, so it takes a new slug when its headline
+// changed.
+export const applyRepairedDraft = internalMutation({
+  args: {
+    receiptId: v.id('receipts'),
+    attemptId: v.string(),
+    baseSlug: v.string(),
+    receipt: newReceipt,
+  },
+  returns: v.union(v.null(), v.string()),
+  handler: async (ctx, args) => {
+    const receipt = await ctx.db.get('receipts', args.receiptId)
+    const now = Date.now()
+    if (
+      !receipt ||
+      receipt.reviewState !== 'pending' ||
+      receipt.publishedAt !== undefined ||
+      receipt.reviewAttemptId !== args.attemptId ||
+      claimExpired(receipt.reviewClaimedAt, now) ||
+      receipt.documentId !== args.receipt.documentId
+    ) {
+      return null
+    }
+    const document = await ctx.db.get('sourceDocuments', receipt.documentId)
+    if (!document) return null
+    // Keep the slug when the headline did not change, numbered or not.
+    const suffix = receipt.slug.startsWith(`${args.baseSlug}-`)
+      ? receipt.slug.slice(args.baseSlug.length + 1)
+      : null
+    const slug =
+      receipt.slug === args.baseSlug || (suffix && /^\d+$/.test(suffix))
+        ? receipt.slug
+        : await uniqueSlug(ctx, args.baseSlug)
+    await ctx.db.patch('receipts', receipt._id, {
+      // Fields the new draft may leave out must not keep the old value.
+      plainEnglishSummary: undefined,
+      whoIsAffected: undefined,
+      reviewModel: undefined,
+      ...args.receipt,
+      // Never trust a locator handed in. Read it again from the record.
+      citations: deriveCitations(args.receipt.citations, document),
+      slug,
+      reviewAttemptId: undefined,
+      reviewClaimedAt: undefined,
+      ...(args.receipt.reviewState === 'verified' ? { publishedAt: now } : {}),
+    })
+    if (args.receipt.reviewState === 'verified') {
+      await ctx.scheduler.runAfter(0, internal.trackerLinks.linkReceipt, {
+        receiptId: receipt._id,
+      })
+    }
+    return slug
   },
 })
 

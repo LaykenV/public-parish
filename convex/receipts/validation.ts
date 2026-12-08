@@ -695,6 +695,10 @@ function tooLong(label: string, value: string, max: number): string | null {
 
 // Blank optional fields mean "not stated". Turn them into null so a model
 // that writes "" instead of null is not flagged for it.
+// How the notes start on a receipt flagged by the code checks, before any
+// reviewer ran.
+export const FAILED_CHECKS_PREFIX = 'Failed checks before review:'
+
 export function normalizeDraft(draft: ReceiptDraft): ReceiptDraft {
   const blankToNull = (value: string | null) =>
     value === null || value.trim().length === 0 ? null : value
@@ -1269,7 +1273,7 @@ export function decideReviewState(input: {
     return {
       reviewState: 'flagged',
       reviewNotes: join([
-        `Failed checks before review: ${input.draftProblems.join(' ')}`,
+        `${FAILED_CHECKS_PREFIX} ${input.draftProblems.join(' ')}`,
         ...draftSignals.notes,
         heatNote(draftHeat),
       ]),

@@ -931,6 +931,143 @@ describe('review retry', () => {
     expect((await rows()).receipts[0].reviewState).toBe('flagged')
   })
 
+  test('a flagged receipt is repaired by the extraction model, reviewed, and published', async () => {
+    const { t, receiptId, rows } = await flaggedReceipt()
+    const before = (await rows()).receipts[0]
+    const calls = stubModels({
+      google: extractionReply([cleanDraft()]),
+      openai: reviewReply(supportedReview()),
+    })
+    const result = await t.action(internal.receipts.pipeline.repairFlagged, {
+      receiptId,
+    })
+    expect(result).toMatchObject({
+      status: 'repaired',
+      reviewState: 'verified',
+      slug: before.slug,
+    })
+    expect(calls.map((call) => call.body.model)).toEqual([
+      'google/gemini-4-neon',
+      'openai/gpt-6.1-terra',
+    ])
+    // The model gets the old draft and the reviewer's reason.
+    const repairMessage = (
+      calls[0].body.messages as Array<{ role: string; content: string }>
+    ).slice(-1)[0]?.content
+    expect(repairMessage).toContain('BEGIN FAILED RECEIPTS')
+    expect(repairMessage).toContain('A fact-checker compared this receipt')
+    expect(repairMessage).toContain('The record names a contract')
+    const [receipt] = (await rows()).receipts
+    expect(receipt._id).toBe(receiptId)
+    expect(receipt.reviewState).toBe('verified')
+    expect(receipt.publishedAt).toBeTypeOf('number')
+    expect(receipt.reviewAttemptId).toBeUndefined()
+    expect(
+      await t.query(api.receipts.public.bySlug, { slug: receipt.slug }),
+    ).not.toBeNull()
+    // It is no longer flagged, so a second run spends nothing.
+    expect(
+      await t.action(internal.receipts.pipeline.repairFlagged, { receiptId }),
+    ).toEqual({ status: 'skipped' })
+    expect(calls).toHaveLength(2)
+  })
+
+  test('a repaired receipt takes a new slug when its headline changes, and stays flagged if the reviewer rejects it', async () => {
+    const { t, receiptId, rows } = await flaggedReceipt()
+    const draft = cleanDraft()
+    const headline = 'Parish awards $1.25 million Main Street repaving contract'
+    const review = supportedReview()
+    review.results[0].claims[0] = {
+      span: headline,
+      status: 'unsupported',
+      supportingPassage: null,
+      note: 'The record does not say awards.',
+    }
+    stubModels({
+      google: extractionReply([{ ...draft, headline }]),
+      openai: reviewReply(review),
+    })
+    const result = await t.action(internal.receipts.pipeline.repairFlagged, {
+      receiptId,
+    })
+    expect(result).toMatchObject({
+      status: 'repaired',
+      reviewState: 'flagged',
+      slug: 'parish-awards-1-25-million-main-street-repaving-contract',
+    })
+    const [receipt] = (await rows()).receipts
+    expect(receipt.headline).toBe(headline)
+    expect(receipt.reviewState).toBe('flagged')
+    expect(receipt.publishedAt).toBeUndefined()
+    expect(receipt.reviewNotes).toContain('The record does not say awards.')
+  })
+
+  test('a repair the model fails leaves the receipt flagged and unchanged', async () => {
+    const { t, receiptId, rows } = await flaggedReceipt()
+    const before = (await rows()).receipts[0]
+    const calls = stubModels({
+      google: () =>
+        Response.json(
+          { error: { message: 'Upstream timeout' } },
+          { status: 500 },
+        ),
+      openai: reviewReply(supportedReview()),
+    })
+    expect(
+      await t.action(internal.receipts.pipeline.repairFlagged, { receiptId }),
+    ).toMatchObject({ status: 'failed' })
+    expect(calls.length).toBeGreaterThan(0)
+    expect(
+      calls.every((call) => String(call.body.model).startsWith('google/')),
+    ).toBe(true)
+    const [receipt] = (await rows()).receipts
+    expect(receipt.reviewState).toBe('flagged')
+    expect(receipt.reviewNotes).toBe(before.reviewNotes)
+    expect(receipt.headline).toBe(before.headline)
+    expect(receipt.reviewAttemptId).toBeUndefined()
+  })
+
+  test('a repair about a different item is refused and the receipt stays flagged', async () => {
+    const { t, receiptId, rows } = await flaggedReceipt()
+    const before = (await rows()).receipts[0]
+    const other = cleanDraft()
+    const calls = stubModels({
+      google: extractionReply([
+        { ...other, citations: [other.citations[other.citations.length - 1]] },
+      ]),
+      openai: reviewReply(supportedReview()),
+    })
+    await t.run(async (ctx) => {
+      await ctx.db.patch('receipts', receiptId, {
+        citations: before.citations.slice(0, 1),
+      })
+    })
+    expect(
+      await t.action(internal.receipts.pipeline.repairFlagged, { receiptId }),
+    ).toMatchObject({ status: 'failed' })
+    // The reviewer never runs on a draft that is refused.
+    expect(calls.map((call) => call.body.model)).toEqual([
+      'google/gemini-4-neon',
+    ])
+    const [receipt] = (await rows()).receipts
+    expect(receipt.reviewState).toBe('flagged')
+    expect(receipt.headline).toBe(before.headline)
+    expect(receipt.reviewAttemptId).toBeUndefined()
+  })
+
+  test('repair never takes a verified or pending receipt', async () => {
+    const { t, receiptId, rows } = await pendingReceipt()
+    const calls = stubModels({
+      google: extractionReply([cleanDraft()]),
+      openai: reviewReply(supportedReview()),
+    })
+    expect(
+      await t.action(internal.receipts.pipeline.repairFlagged, { receiptId }),
+    ).toEqual({ status: 'skipped' })
+    expect(calls).toHaveLength(0)
+    expect((await rows()).receipts[0].reviewState).toBe('pending')
+  })
+
   test('round 3 (T2): a stored page is re-derived when a retry publishes', async () => {
     const { t, receiptId, rows } = await pendingReceipt()
     await t.run(async (ctx) => {
