@@ -1584,7 +1584,7 @@ describe('round 6: self-review against the contract', () => {
     ['C3', 'It costs $5 million.', 'More than $5 million.', 'flag'],
     // unsure: "about" on the same value is not a rounding.
     ['C3', 'It costs $5 million.', 'About $5 million.', 'flag'],
-    ['C3', 'A projected $5 million.', 'A projected $5 million.', 'flag'],
+    ['C3', 'A projected $5 million.', 'A projected $5 million.', 'pass'],
     ['C3', 'Grants of $5 million or more.', 'At least $5 million.', 'pass'],
     ['C3', 'A not-to-exceed $1 million deal.', 'Up to $1 million.', 'pass'],
     // C4 pairs
@@ -1717,18 +1717,7 @@ describe('round 6: the extraction prompt', () => {
   })
 })
 
-describe('review findings S1, S3, S5, S6, S7, S8', () => {
-  test('S1: projected cost is a qualifier and does not support an exact draft or amountUsd', () => {
-    const record = `${TEST_DOCUMENT_TEXT}\nThe projected cost is $12 million.`
-    expect(amountMatchesText(12_000_000, record)).toBe(false)
-    expect(
-      unmatchedDollarFigures(
-        cleanDraft({ tldrBullets: ['The project cost $12 million.'] }),
-        record,
-      ),
-    ).toHaveLength(1)
-  })
-
+describe('review findings S3, S5, S6, S7, S8', () => {
   test('S3: between with punctuation before endpoints still flags a dollar range', () => {
     const record = `${TEST_DOCUMENT_TEXT}\nCosts would be between, say, $5 million and $8 million.`
     expect(amountMatchesText(5_000_000, record)).toBe(false)

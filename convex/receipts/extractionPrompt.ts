@@ -14,7 +14,7 @@ import {
 import type { ReceiptDraft } from '../validators'
 import { LIMITS } from './validation'
 
-export const EXTRACTION_PROMPT_VERSION = 'extraction-2026-12-08.2'
+export const EXTRACTION_PROMPT_VERSION = 'extraction-2026-12-08.3'
 export const MAX_RECEIPTS_PER_DOCUMENT = 3
 
 export const extractionResult = v.object({
@@ -82,7 +82,7 @@ Rules for every receipt
 3. Blunt and nonpartisan. State what happened and what it costs. Never take sides, recommend a vote, guess motives, or use loaded words like "shady" or "wasteful".
 4. Only facts in the record. Every dollar figure, date, name, and count must appear in the record. Do not add up numbers, invent totals, or claim one figure is included inside another unless the record says so. State facts as of the dates in the record, not "now" or "currently", and keep time windows exact ("from January 2024 to July 2026", not "since January 2024"; "over the last five years", not "a five-year investigation").
 5. Proposals, agendas, and conditions.
-   - An agenda or notice only schedules future items. Write "is on the [date] agenda", "could vote [date]", or "is up for introduction [date]" for scheduled business. Never write "votes", "voted", "approves", "passed", "introduces", or "introduced" for a scheduled item unless the agenda itself explicitly records that an introduction or vote already happened on a prior date.
+   - An agenda or notice only schedules future items. Write "is on the [date] agenda", "could vote [date]", or "is up for introduction [date]" for scheduled business. Never write "votes", "voted", "approves", "passed", "introduces", or "introduced" for a scheduled item unless the agenda itself records that the introduction or vote already happened.
    - Use conditional wording ("proposed", "would increase", "would rezone") when an item is not final, including when another body must still approve it.
    - Keep a recommendation, request, or expectation marked as one. Never turn a conditional rule ("eligible for base-rate recovery only if customer rates do not rise") into a guarantee ("customers cannot face a rate increase").
    - Match the exact action in the record: authorizing advertisement for bids is not considering bids, and a separate fee motion is not part of a hearing.
