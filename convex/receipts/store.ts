@@ -395,6 +395,83 @@ export const flaggedReview = internalQuery({
   },
 })
 
+// Puts a receipt claimed for a repair back to flagged when the repair
+// could not produce a new draft. Its notes are untouched. Only the attempt
+// that holds the claim can do it.
+export const releaseRepairClaim = internalMutation({
+  args: { receiptId: v.id('receipts'), attemptId: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const receipt = await ctx.db.get('receipts', args.receiptId)
+    if (
+      !receipt ||
+      receipt.reviewState !== 'pending' ||
+      receipt.reviewAttemptId !== args.attemptId
+    ) {
+      return false
+    }
+    await ctx.db.patch('receipts', receipt._id, {
+      reviewState: 'flagged',
+      reviewAttemptId: undefined,
+      reviewClaimedAt: undefined,
+    })
+    return true
+  },
+})
+
+// Saves a repaired draft over the flagged receipt it came from, with its
+// review decision. Only the attempt that holds a live claim can save. The
+// receipt was never public, so it takes a new slug when its headline
+// changed.
+export const applyRepairedDraft = internalMutation({
+  args: {
+    receiptId: v.id('receipts'),
+    attemptId: v.string(),
+    baseSlug: v.string(),
+    receipt: newReceipt,
+  },
+  returns: v.union(v.null(), v.string()),
+  handler: async (ctx, args) => {
+    const receipt = await ctx.db.get('receipts', args.receiptId)
+    const now = Date.now()
+    if (
+      !receipt ||
+      receipt.reviewState !== 'pending' ||
+      receipt.publishedAt !== undefined ||
+      receipt.reviewAttemptId !== args.attemptId ||
+      claimExpired(receipt.reviewClaimedAt, now) ||
+      receipt.documentId !== args.receipt.documentId
+    ) {
+      return null
+    }
+    const document = await ctx.db.get('sourceDocuments', receipt.documentId)
+    if (!document) return null
+    const slug =
+      receipt.slug === args.baseSlug
+        ? receipt.slug
+        : await uniqueSlug(ctx, args.baseSlug)
+    await ctx.db.patch('receipts', receipt._id, {
+      // Fields the new draft may leave out must not keep the old value.
+      plainEnglishSummary: undefined,
+      whoIsAffected: undefined,
+      reviewModel: undefined,
+      ...args.receipt,
+      // Never trust a locator handed in. Read it again from the record.
+      citations: deriveCitations(args.receipt.citations, document),
+      slug,
+      reviewAttemptId: undefined,
+      reviewClaimedAt: undefined,
+      ...(args.receipt.reviewState === 'verified' ? { publishedAt: now } : {}),
+    })
+    if (args.receipt.reviewState === 'verified') {
+      await ctx.scheduler.runAfter(0, internal.trackerLinks.linkReceipt, {
+        receiptId: receipt._id,
+      })
+    }
+    return slug
+  },
+})
+
 async function uniqueSlug(ctx: MutationCtx, baseSlug: string): Promise<string> {
   if (!isValidSlug(baseSlug)) throw new Error(`Invalid slug: ${baseSlug}`)
   for (let attempt = 0; attempt < 20; attempt += 1) {

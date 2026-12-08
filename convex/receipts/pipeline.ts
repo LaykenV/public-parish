@@ -38,6 +38,7 @@ import {
   checkReview,
   decideReviewState,
   EMPTY_SUMMARY_PROBLEM,
+  FAILED_CHECKS_PREFIX,
   normalizeDraft,
   slugify,
 } from './validation'
@@ -584,6 +585,116 @@ export const reviewFlaggedAgain = internalAction({
       status: 'previewed',
       reviewState: decision.reviewState,
       reviewNotes: decision.reviewNotes,
+    }
+  },
+})
+
+export const flaggedRepairSummary = v.object({
+  status: v.union(
+    v.literal('repaired'),
+    v.literal('failed'),
+    v.literal('skipped'),
+  ),
+  detail: v.optional(v.string()),
+  slug: v.optional(v.string()),
+  reviewState: v.optional(reviewState),
+  reviewNotes: v.optional(v.string()),
+})
+type FlaggedRepairSummary = Infer<typeof flaggedRepairSummary>
+
+// The reviewer's notes for a flagged receipt, as one problem the
+// extraction model can act on. A receipt that failed the code checks has
+// no reviewer notes; checkDraft gives those problems fresh.
+function reviewerProblem(receipt: Doc<'receipts'>): string[] {
+  const notes = (receipt.reviewNotes ?? '').trim()
+  if (notes.length === 0 || notes.startsWith(FAILED_CHECKS_PREFIX)) return []
+  return [
+    `A fact-checker compared this receipt with the record and rejected it. Rewrite the parts it names so they say only what the record says: ${notes.slice(0, 2_000)}`,
+  ]
+}
+
+// Sends a flagged receipt back to the extraction model once, with the
+// problems that flagged it, then runs the new draft through the same code
+// checks and reviewer as a new receipt. The result is saved over the
+// flagged receipt, so one that now passes publishes and one that does not
+// stays flagged with fresh notes. If the model returns no usable draft the
+// receipt goes back to flagged unchanged. A receipt left pending by a
+// reviewer failure is picked up by reviewFlaggedAgain. Spends one
+// extraction and up to one review from the sources allowance.
+//   npx convex run receipts/pipeline:repairFlagged '{"receiptId":"..."}'
+export const repairFlagged = internalAction({
+  args: { receiptId: v.id('receipts') },
+  returns: flaggedRepairSummary,
+  handler: async (ctx, args): Promise<FlaggedRepairSummary> => {
+    const attemptId = randomCode()
+    const found = await ctx.runQuery(internal.receipts.store.flaggedReview, {
+      receiptId: args.receiptId,
+    })
+    if (!found) return { status: 'skipped' }
+    const claimed = await ctx.runMutation(
+      internal.receipts.store.claimPendingReview,
+      { receiptId: args.receiptId, attemptId, includeFlagged: true },
+    )
+    if (!claimed) return { status: 'skipped' }
+    const release = async (detail: string): Promise<FlaggedRepairSummary> => {
+      await ctx.runMutation(internal.receipts.store.releaseRepairClaim, {
+        receiptId: args.receiptId,
+        attemptId,
+      })
+      return { status: 'failed', detail }
+    }
+    const { receipt } = claimed
+    const document = await ctx.runQuery(internal.receipts.store.loadDocument, {
+      documentId: receipt.documentId,
+    })
+    if (!document)
+      return await release('The document or its source is missing.')
+
+    const oldDraft = draftFromReceipt(receipt)
+    const problems = [
+      ...checkDraft(oldDraft, document.text),
+      ...reviewerProblem(receipt),
+    ]
+    if (problems.length === 0) {
+      return await release('Nothing is recorded as wrong with this receipt.')
+    }
+    let draft: ReceiptDraft
+    let modelId: string
+    try {
+      const outcome = await extract(
+        ctx,
+        document,
+        EXTRACTION_REASONING_EFFORT,
+        [{ draft: oldDraft, problems }],
+      )
+      if (outcome.kind === 'failed') return await release(outcome.detail)
+      if (outcome.result.receipts.length !== 1) {
+        return await release(
+          `The model returned ${outcome.result.receipts.length} receipts, not one.`,
+        )
+      }
+      draft = normalizeDraft(outcome.result.receipts[0])
+      modelId = outcome.modelId
+    } catch (error) {
+      return await release(`Extraction stopped: ${errorText(error)}`)
+    }
+
+    const reviewed = await reviewAndDecide(ctx, document, draft)
+    const slug = await ctx.runMutation(
+      internal.receipts.store.applyRepairedDraft,
+      {
+        receiptId: args.receiptId,
+        attemptId,
+        baseSlug: slugify(draft.headline),
+        receipt: receiptFields(document, draft, modelId, reviewed),
+      },
+    )
+    if (slug === null) return { status: 'skipped' }
+    return {
+      status: 'repaired',
+      slug,
+      reviewState: reviewed.decision.reviewState,
+      reviewNotes: reviewed.decision.reviewNotes,
     }
   },
 })
