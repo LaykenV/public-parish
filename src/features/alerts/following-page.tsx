@@ -85,8 +85,11 @@ export function FollowingPage({
               <span className="text-[17px] leading-snug font-[550]">
                 {slug === 'louisiana' ? 'Statewide money' : PLACE_LABELS[slug]}
                 {/* Wait for the overview, so a covered parish never says
-                    this while it loads. */}
-                {overview !== undefined && added.includes(slug) ? (
+                    this while it loads. A capped overview did not count
+                    every receipt, so it cannot say this at all. */}
+                {overview !== undefined &&
+                !overview.capped &&
+                added.includes(slug) ? (
                   <span className="block text-[14.5px] font-[450] text-ink-soft">
                     No records yet. Your alerts start when we add this parish.
                   </span>
