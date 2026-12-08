@@ -613,6 +613,12 @@ function reviewerProblem(receipt: Doc<'receipts'>): string[] {
   ]
 }
 
+function sharesCitation(before: ReceiptDraft, after: ReceiptDraft): boolean {
+  const squash = (quote: string) => quote.replace(/\s+/g, ' ').trim()
+  const cited = new Set(before.citations.map(({ quote }) => squash(quote)))
+  return after.citations.some(({ quote }) => cited.has(squash(quote)))
+}
+
 // Sends a flagged receipt back to the extraction model once, with the
 // problems that flagged it, then runs the new draft through the same code
 // checks and reviewer as a new receipt. The result is saved over the
@@ -627,13 +633,9 @@ export const repairFlagged = internalAction({
   returns: flaggedRepairSummary,
   handler: async (ctx, args): Promise<FlaggedRepairSummary> => {
     const attemptId = randomCode()
-    const found = await ctx.runQuery(internal.receipts.store.flaggedReview, {
-      receiptId: args.receiptId,
-    })
-    if (!found) return { status: 'skipped' }
     const claimed = await ctx.runMutation(
       internal.receipts.store.claimPendingReview,
-      { receiptId: args.receiptId, attemptId, includeFlagged: true },
+      { receiptId: args.receiptId, attemptId, flaggedOnly: true },
     )
     if (!claimed) return { status: 'skipped' }
     const release = async (detail: string): Promise<FlaggedRepairSummary> => {
@@ -678,17 +680,28 @@ export const repairFlagged = internalAction({
     } catch (error) {
       return await release(`Extraction stopped: ${errorText(error)}`)
     }
+    // A record can hold several items. A repair that cites none of the
+    // passages the old draft cited may be about another item, and saving it
+    // would publish a second receipt for that one.
+    if (!sharesCitation(oldDraft, draft)) {
+      return await release(
+        'The new draft cites none of the passages the old one cited, so it may be about a different item.',
+      )
+    }
 
-    const reviewed = await reviewAndDecide(ctx, document, draft)
-    const slug = await ctx.runMutation(
-      internal.receipts.store.applyRepairedDraft,
-      {
+    let slug: string | null
+    let reviewed: ReviewedDraft
+    try {
+      reviewed = await reviewAndDecide(ctx, document, draft)
+      slug = await ctx.runMutation(internal.receipts.store.applyRepairedDraft, {
         receiptId: args.receiptId,
         attemptId,
         baseSlug: slugify(draft.headline),
         receipt: receiptFields(document, draft, modelId, reviewed),
-      },
-    )
+      })
+    } catch (error) {
+      return await release(`Saving the repair failed: ${errorText(error)}`)
+    }
     if (slug === null) return { status: 'skipped' }
     return {
       status: 'repaired',

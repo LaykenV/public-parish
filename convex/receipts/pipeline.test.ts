@@ -1016,12 +1016,41 @@ describe('review retry', () => {
     expect(
       await t.action(internal.receipts.pipeline.repairFlagged, { receiptId }),
     ).toMatchObject({ status: 'failed' })
+    expect(calls.length).toBeGreaterThan(0)
     expect(
       calls.every((call) => String(call.body.model).startsWith('google/')),
     ).toBe(true)
     const [receipt] = (await rows()).receipts
     expect(receipt.reviewState).toBe('flagged')
     expect(receipt.reviewNotes).toBe(before.reviewNotes)
+    expect(receipt.headline).toBe(before.headline)
+    expect(receipt.reviewAttemptId).toBeUndefined()
+  })
+
+  test('a repair about a different item is refused and the receipt stays flagged', async () => {
+    const { t, receiptId, rows } = await flaggedReceipt()
+    const before = (await rows()).receipts[0]
+    const other = cleanDraft()
+    const calls = stubModels({
+      google: extractionReply([
+        { ...other, citations: [other.citations[other.citations.length - 1]] },
+      ]),
+      openai: reviewReply(supportedReview()),
+    })
+    await t.run(async (ctx) => {
+      await ctx.db.patch('receipts', receiptId, {
+        citations: before.citations.slice(0, 1),
+      })
+    })
+    expect(
+      await t.action(internal.receipts.pipeline.repairFlagged, { receiptId }),
+    ).toMatchObject({ status: 'failed' })
+    // The reviewer never runs on a draft that is refused.
+    expect(calls.map((call) => call.body.model)).toEqual([
+      'google/gemini-4-neon',
+    ])
+    const [receipt] = (await rows()).receipts
+    expect(receipt.reviewState).toBe('flagged')
     expect(receipt.headline).toBe(before.headline)
     expect(receipt.reviewAttemptId).toBeUndefined()
   })

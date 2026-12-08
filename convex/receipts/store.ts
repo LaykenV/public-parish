@@ -278,6 +278,9 @@ export const claimPendingReview = internalMutation({
     receiptId: v.id('receipts'),
     attemptId: v.string(),
     includeFlagged: v.optional(v.boolean()),
+    // Take only a flagged receipt that was never published. A repair
+    // rewrites the draft, so it must not pick up a pending one.
+    flaggedOnly: v.optional(v.boolean()),
   },
   returns: v.union(
     v.null(),
@@ -291,8 +294,13 @@ export const claimPendingReview = internalMutation({
     const receipt = await ctx.db.get('receipts', args.receiptId)
     if (!receipt) return null
     const flagged =
-      args.includeFlagged === true && receipt.reviewState === 'flagged'
-    if (receipt.reviewState !== 'pending' && !flagged) return null
+      (args.includeFlagged === true || args.flaggedOnly === true) &&
+      receipt.reviewState === 'flagged'
+    if (args.flaggedOnly === true) {
+      if (!flagged || receipt.publishedAt !== undefined) return null
+    } else if (receipt.reviewState !== 'pending' && !flagged) {
+      return null
+    }
     const now = Date.now()
     if (
       receipt.reviewAttemptId !== undefined &&
@@ -446,8 +454,12 @@ export const applyRepairedDraft = internalMutation({
     }
     const document = await ctx.db.get('sourceDocuments', receipt.documentId)
     if (!document) return null
+    // Keep the slug when the headline did not change, numbered or not.
+    const suffix = receipt.slug.startsWith(`${args.baseSlug}-`)
+      ? receipt.slug.slice(args.baseSlug.length + 1)
+      : null
     const slug =
-      receipt.slug === args.baseSlug
+      receipt.slug === args.baseSlug || (suffix && /^\d+$/.test(suffix))
         ? receipt.slug
         : await uniqueSlug(ctx, args.baseSlug)
     await ctx.db.patch('receipts', receipt._id, {
