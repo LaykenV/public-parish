@@ -10,23 +10,33 @@ free and nonpartisan. Layken Varholdt builds it. It has three jobs:
 
 ## State
 
-v2 is a clean-slate rebuild in progress. It has two concepts: receipts and
-trackers. The v1 modules (decisions, issues, stories, meetings, ballot, and
-the coverage compiler) are gone. Don't bring them back.
+v2 is live in production. It has two concepts: receipts and trackers. The
+v1 modules (decisions, issues, stories, meetings, ballot, and the coverage
+compiler) are gone. Don't bring them back.
 
-This guide describes the v2 target. The v2 schema, the receipt pipeline,
-and the model roles (`MODEL_PRIMARY_ID`, `MODEL_REVIEW_ID`) are in `main`.
-The backend for Wave 3 is built: 8 sources in `convex/sources/registry.ts`
-(run one with `npx convex run sources/run:runSource '{"slug":"lpsc"}'`),
-six seeded trackers with rule-based linking (`convex/trackerLinks.ts`),
-instant, weekly, or both email alerts (`convex/email/alerts.ts`), Ask
+What is built: 8 sources in `convex/sources/registry.ts` (run one with
+`npx convex run sources/run:runSource '{"slug":"lpsc"}'`), six seeded
+trackers with rule-based linking (`convex/trackerLinks.ts`), instant,
+weekly, or both email alerts (`convex/email/alerts.ts`), Ask
 (`convex/ask.ts`), replies to alert emails answered by Ask
-(`convex/email/inbound.ts`), and the studio radar API (`GET /api/studio/radar`). The
-source cron runs only when `SOURCE_MONITORING_ENABLED` is `true`. The v2
-pages are built: home, `/receipt`, `/tracker`, `/ask`, `/following`, the
-email pages, and the owner-only `/studio`. `npm run test:e2e` runs a
-Playwright smoke check against the built site and dev Convex. Production
-still runs v1 until the cutover.
+(`convex/email/inbound.ts`), and the studio radar API
+(`GET /api/studio/radar`). The model roles are `MODEL_PRIMARY_ID` and
+`MODEL_REVIEW_ID`. The source cron runs only when
+`SOURCE_MONITORING_ENABLED` is `true`.
+
+The pages are home, `/receipt`, `/tracker`, `/ask`, `/following`, the email
+pages, and the owner-only `/studio`. Residents can follow any of the 64
+parishes. A parish with no source yet shows the alert signup in place of
+receipts. `npm run test:e2e` runs a Playwright smoke check against the
+built site and dev Convex.
+
+An instant alert goes out only for a verified receipt with a heat score of
+80 or more, on a 15-minute cron. Everything else waits for the Monday
+roundup.
+
+A flagged receipt does not publish. `npx convex run
+receipts/pipeline:reviewFlaggedAgain '{"receiptId":"..."}'` sends one back
+through review without extracting again.
 
 ## Evidence rules
 
@@ -68,10 +78,10 @@ same four checks across two jobs.
   production needs a reviewed, committed change.
 - One concern per PR. Real PRs, never drafts. Title is a conventional prefix
   plus the user-facing why. Body is the problem, then the fix.
-- Merging to `main` does not deploy. Production deploys are manual
-  (`Deploy production`, `workflow_dispatch`) until the v2 cutover. After a
-  manual deploy, run `npm run smoke:production`. Never deploy from a dirty
-  tree.
+- Merging to `main` does not deploy. Run the `Deploy production` workflow
+  by hand (`workflow_dispatch`). It verifies, deploys, and smoke-tests the
+  site. Then run `npm run smoke:production` yourself. Never deploy from a
+  dirty tree.
 - Two PR-Agent reviewers run on every push. See `pr-agent.md`.
 
 ## Review guidelines
