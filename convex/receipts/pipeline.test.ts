@@ -782,6 +782,108 @@ describe('review retry', () => {
       await t.query(internal.receipts.store.pendingReviews, { limit: 10 }),
     ).toEqual([])
   })
+  async function flaggedReceipt() {
+    const context = await pendingReceipt()
+    const review = supportedReview()
+    review.results[0].claims[0] = {
+      span: 'Parish pays $1.25 million to repave Main Street',
+      status: 'contradicted',
+      supportingPassage: null,
+      note: 'The record names a contract, not a payment.',
+    }
+    stubModels({
+      google: extractionReply([cleanDraft()]),
+      openai: reviewReply(review),
+    })
+    expect(
+      await context.t.action(internal.receipts.pipeline.retryReview, {
+        receiptId: context.receiptId,
+      }),
+    ).toMatchObject({ status: 'reviewed', reviewState: 'flagged' })
+    vi.unstubAllGlobals()
+    return context
+  }
+
+  test('a flagged receipt can be previewed without saving anything', async () => {
+    const { t, receiptId, rows } = await flaggedReceipt()
+    const calls = stubModels({
+      google: () => {
+        throw new Error('Extraction must not run again.')
+      },
+      openai: reviewReply(supportedReview()),
+    })
+    expect(
+      await t.action(internal.receipts.pipeline.reviewFlaggedAgain, {
+        receiptId,
+        dryRun: true,
+      }),
+    ).toMatchObject({ status: 'previewed', reviewState: 'verified' })
+    expect(calls).toHaveLength(1)
+    const [receipt] = (await rows()).receipts
+    expect(receipt.reviewState).toBe('flagged')
+    expect(receipt.publishedAt).toBeUndefined()
+    expect(
+      await t.query(api.receipts.public.bySlug, { slug: receipt.slug }),
+    ).toBeNull()
+  })
+
+  test('a flagged receipt is reviewed again, without extraction, and published', async () => {
+    const { t, receiptId, rows } = await flaggedReceipt()
+    const calls = stubModels({
+      google: () => {
+        throw new Error('Extraction must not run again.')
+      },
+      openai: reviewReply(supportedReview()),
+    })
+    expect(
+      await t.action(internal.receipts.pipeline.reviewFlaggedAgain, {
+        receiptId,
+      }),
+    ).toMatchObject({ status: 'reviewed', reviewState: 'verified' })
+    expect(calls.map((call) => call.body.model)).toEqual([
+      'openai/gpt-6.1-terra',
+    ])
+    const [receipt] = (await rows()).receipts
+    expect(receipt.reviewState).toBe('verified')
+    expect(receipt.publishedAt).toBeTypeOf('number')
+    expect(
+      await t.query(api.receipts.public.bySlug, { slug: receipt.slug }),
+    ).not.toBeNull()
+    // It is no longer flagged, so a second run does nothing and spends
+    // nothing.
+    expect(
+      await t.action(internal.receipts.pipeline.reviewFlaggedAgain, {
+        receiptId,
+      }),
+    ).toEqual({ status: 'skipped' })
+    expect(calls).toHaveLength(1)
+  })
+
+  test('a flagged receipt the reviewer still rejects stays flagged', async () => {
+    const { t, receiptId, rows } = await flaggedReceipt()
+    const review = supportedReview()
+    review.results[0].claims[0] = {
+      span: 'Parish pays $1.25 million to repave Main Street',
+      status: 'contradicted',
+      supportingPassage: null,
+      note: 'The record names a contract, not a payment.',
+    }
+    stubModels({
+      google: () => {
+        throw new Error('Extraction must not run again.')
+      },
+      openai: reviewReply(review),
+    })
+    expect(
+      await t.action(internal.receipts.pipeline.reviewFlaggedAgain, {
+        receiptId,
+      }),
+    ).toMatchObject({ status: 'reviewed', reviewState: 'flagged' })
+    const [receipt] = (await rows()).receipts
+    expect(receipt.reviewState).toBe('flagged')
+    expect(receipt.publishedAt).toBeUndefined()
+  })
+
   test('round 3 (T2): a stored page is re-derived when a retry publishes', async () => {
     const { t, receiptId, rows } = await pendingReceipt()
     await t.run(async (ctx) => {

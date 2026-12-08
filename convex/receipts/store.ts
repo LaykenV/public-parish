@@ -360,6 +360,49 @@ export const applyRetriedReview = internalMutation({
   },
 })
 
+// Reads a flagged receipt and its record for a review preview. Null when
+// the receipt is not flagged.
+export const flaggedReview = internalQuery({
+  args: { receiptId: v.id('receipts') },
+  returns: v.union(
+    v.null(),
+    v.object({
+      receipt: schema.doc('receipts'),
+      documentText: v.string(),
+      documentTitle: v.string(),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const receipt = await ctx.db.get('receipts', args.receiptId)
+    if (!receipt || receipt.reviewState !== 'flagged') return null
+    const document = await ctx.db.get('sourceDocuments', receipt.documentId)
+    if (!document) return null
+    return {
+      receipt,
+      documentText: document.extractedText,
+      documentTitle: document.title,
+    }
+  },
+})
+
+// Sends a flagged receipt back to pending, so a review retry reads it again
+// under the current prompt and checks. Returns false when the receipt is
+// not flagged.
+export const requeueFlaggedReview = internalMutation({
+  args: { receiptId: v.id('receipts') },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const receipt = await ctx.db.get('receipts', args.receiptId)
+    if (!receipt || receipt.reviewState !== 'flagged') return false
+    await ctx.db.patch('receipts', receipt._id, {
+      reviewState: 'pending',
+      reviewAttemptId: undefined,
+      reviewClaimedAt: undefined,
+    })
+    return true
+  },
+})
+
 async function uniqueSlug(ctx: MutationCtx, baseSlug: string): Promise<string> {
   if (!isValidSlug(baseSlug)) throw new Error(`Invalid slug: ${baseSlug}`)
   for (let attempt = 0; attempt < 20; attempt += 1) {

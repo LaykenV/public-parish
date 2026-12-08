@@ -490,46 +490,106 @@ export const reviewRetrySummary = v.object({
 export const retryReview = internalAction({
   args: { receiptId: v.id('receipts') },
   returns: reviewRetrySummary,
-  handler: async (ctx, args): Promise<Infer<typeof reviewRetrySummary>> => {
-    const attemptId = randomCode()
-    const found = await ctx.runMutation(
-      internal.receipts.store.claimPendingReview,
-      { receiptId: args.receiptId, attemptId },
-    )
-    if (!found) return { status: 'skipped' }
-    const draft = draftFromReceipt(found.receipt)
-    const reviewed = await reviewAndDecide(
-      ctx,
-      {
-        documentId: found.receipt.documentId,
-        text: found.documentText,
-        title: found.documentTitle,
-      },
-      draft,
-      { summaryOptional: found.receipt.plainEnglishSummary === undefined },
-    )
-    const { decision } = reviewed
-    const applied = await ctx.runMutation(
-      internal.receipts.store.applyRetriedReview,
-      {
-        receiptId: args.receiptId,
-        attemptId,
-        reviewState: decision.reviewState,
-        reviewNotes: decision.reviewNotes.slice(0, 4_000),
-        ...(reviewed.reviewModel === null
-          ? {}
-          : { reviewModel: reviewed.reviewModel }),
-        citizenHeatScore: decision.heat.score,
-        heatSignals: decision.heat.signals,
-        reviewPromptVersion: REVIEW_PROMPT_VERSION,
-      },
-    )
-    if (!applied) return { status: 'skipped' }
-    return {
-      status: 'reviewed',
+  handler: async (ctx, args): Promise<Infer<typeof reviewRetrySummary>> =>
+    await retryPendingReview(ctx, args.receiptId),
+})
+
+// A stored receipt's draft, reviewed against its record. A receipt saved
+// before the summary existed is not flagged for having none.
+async function reviewStoredReceipt(
+  ctx: ActionCtx,
+  found: {
+    receipt: Doc<'receipts'>
+    documentText: string
+    documentTitle: string
+  },
+): Promise<ReviewedDraft> {
+  return await reviewAndDecide(
+    ctx,
+    {
+      documentId: found.receipt.documentId,
+      text: found.documentText,
+      title: found.documentTitle,
+    },
+    draftFromReceipt(found.receipt),
+    { summaryOptional: found.receipt.plainEnglishSummary === undefined },
+  )
+}
+
+async function retryPendingReview(
+  ctx: ActionCtx,
+  receiptId: Id<'receipts'>,
+): Promise<Infer<typeof reviewRetrySummary>> {
+  const attemptId = randomCode()
+  const found = await ctx.runMutation(
+    internal.receipts.store.claimPendingReview,
+    { receiptId, attemptId },
+  )
+  if (!found) return { status: 'skipped' }
+  const reviewed = await reviewStoredReceipt(ctx, found)
+  const { decision } = reviewed
+  const applied = await ctx.runMutation(
+    internal.receipts.store.applyRetriedReview,
+    {
+      receiptId,
+      attemptId,
       reviewState: decision.reviewState,
-      reviewNotes: decision.reviewNotes,
+      reviewNotes: decision.reviewNotes.slice(0, 4_000),
+      ...(reviewed.reviewModel === null
+        ? {}
+        : { reviewModel: reviewed.reviewModel }),
+      citizenHeatScore: decision.heat.score,
+      heatSignals: decision.heat.signals,
+      reviewPromptVersion: REVIEW_PROMPT_VERSION,
+    },
+  )
+  if (!applied) return { status: 'skipped' }
+  return {
+    status: 'reviewed',
+    reviewState: decision.reviewState,
+    reviewNotes: decision.reviewNotes,
+  }
+}
+
+export const flaggedReviewSummary = v.object({
+  status: v.union(
+    v.literal('reviewed'),
+    v.literal('previewed'),
+    v.literal('skipped'),
+  ),
+  reviewState: v.optional(reviewState),
+  reviewNotes: v.optional(v.string()),
+})
+
+// Reviews a flagged receipt again under the current prompt and checks,
+// without extracting again, so a receipt an older prompt flagged can
+// publish. With dryRun it returns the decision and saves nothing. A draft
+// that fails the code checks is flagged again before any model call, which
+// costs nothing. Anything else spends one review from the sources
+// allowance.
+//   npx convex run receipts/pipeline:reviewFlaggedAgain '{"receiptId":"...","dryRun":true}'
+export const reviewFlaggedAgain = internalAction({
+  args: { receiptId: v.id('receipts'), dryRun: v.optional(v.boolean()) },
+  returns: flaggedReviewSummary,
+  handler: async (ctx, args): Promise<Infer<typeof flaggedReviewSummary>> => {
+    if (args.dryRun) {
+      const found = await ctx.runQuery(internal.receipts.store.flaggedReview, {
+        receiptId: args.receiptId,
+      })
+      if (!found) return { status: 'skipped' }
+      const { decision } = await reviewStoredReceipt(ctx, found)
+      return {
+        status: 'previewed',
+        reviewState: decision.reviewState,
+        reviewNotes: decision.reviewNotes,
+      }
     }
+    const queued: boolean = await ctx.runMutation(
+      internal.receipts.store.requeueFlaggedReview,
+      { receiptId: args.receiptId },
+    )
+    if (!queued) return { status: 'skipped' }
+    return await retryPendingReview(ctx, args.receiptId)
   },
 })
 
