@@ -491,7 +491,7 @@ export const retryReview = internalAction({
   args: { receiptId: v.id('receipts') },
   returns: reviewRetrySummary,
   handler: async (ctx, args): Promise<Infer<typeof reviewRetrySummary>> =>
-    await retryPendingReview(ctx, args.receiptId),
+    await retryPendingReview(ctx, args.receiptId, false),
 })
 
 // A stored receipt's draft, reviewed against its record. A receipt saved
@@ -519,11 +519,12 @@ async function reviewStoredReceipt(
 async function retryPendingReview(
   ctx: ActionCtx,
   receiptId: Id<'receipts'>,
+  includeFlagged: boolean,
 ): Promise<Infer<typeof reviewRetrySummary>> {
   const attemptId = randomCode()
   const found = await ctx.runMutation(
     internal.receipts.store.claimPendingReview,
-    { receiptId, attemptId },
+    { receiptId, attemptId, includeFlagged },
   )
   if (!found) return { status: 'skipped' }
   const reviewed = await reviewStoredReceipt(ctx, found)
@@ -563,33 +564,27 @@ export const flaggedReviewSummary = v.object({
 
 // Reviews a flagged receipt again under the current prompt and checks,
 // without extracting again, so a receipt an older prompt flagged can
-// publish. With dryRun it returns the decision and saves nothing. A draft
-// that fails the code checks is flagged again before any model call, which
-// costs nothing. Anything else spends one review from the sources
-// allowance.
+// publish. If the reviewer fails, the receipt is left pending, and running
+// this again picks it up. With dryRun the receipt is not changed: the
+// decision is only returned. A draft that fails the code checks is flagged
+// again before any model call, which costs nothing. Anything else, a dry
+// run included, spends one review from the sources allowance and logs it.
 //   npx convex run receipts/pipeline:reviewFlaggedAgain '{"receiptId":"...","dryRun":true}'
 export const reviewFlaggedAgain = internalAction({
   args: { receiptId: v.id('receipts'), dryRun: v.optional(v.boolean()) },
   returns: flaggedReviewSummary,
   handler: async (ctx, args): Promise<Infer<typeof flaggedReviewSummary>> => {
-    if (args.dryRun) {
-      const found = await ctx.runQuery(internal.receipts.store.flaggedReview, {
-        receiptId: args.receiptId,
-      })
-      if (!found) return { status: 'skipped' }
-      const { decision } = await reviewStoredReceipt(ctx, found)
-      return {
-        status: 'previewed',
-        reviewState: decision.reviewState,
-        reviewNotes: decision.reviewNotes,
-      }
+    if (!args.dryRun) return await retryPendingReview(ctx, args.receiptId, true)
+    const found = await ctx.runQuery(internal.receipts.store.flaggedReview, {
+      receiptId: args.receiptId,
+    })
+    if (!found) return { status: 'skipped' }
+    const { decision } = await reviewStoredReceipt(ctx, found)
+    return {
+      status: 'previewed',
+      reviewState: decision.reviewState,
+      reviewNotes: decision.reviewNotes,
     }
-    const queued: boolean = await ctx.runMutation(
-      internal.receipts.store.requeueFlaggedReview,
-      { receiptId: args.receiptId },
-    )
-    if (!queued) return { status: 'skipped' }
-    return await retryPendingReview(ctx, args.receiptId)
   },
 })
 

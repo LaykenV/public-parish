@@ -868,7 +868,7 @@ describe('review retry', () => {
       supportingPassage: null,
       note: 'The record names a contract, not a payment.',
     }
-    stubModels({
+    const calls = stubModels({
       google: () => {
         throw new Error('Extraction must not run again.')
       },
@@ -879,9 +879,56 @@ describe('review retry', () => {
         receiptId,
       }),
     ).toMatchObject({ status: 'reviewed', reviewState: 'flagged' })
+    expect(calls).toHaveLength(1)
     const [receipt] = (await rows()).receipts
     expect(receipt.reviewState).toBe('flagged')
     expect(receipt.publishedAt).toBeUndefined()
+  })
+
+  test('a flagged receipt left pending by a reviewer failure can be run again', async () => {
+    const { t, receiptId, rows } = await flaggedReceipt()
+    stubModels({
+      google: () => {
+        throw new Error('Extraction must not run again.')
+      },
+      openai: () =>
+        Response.json(
+          { error: { message: 'Upstream timeout' } },
+          { status: 500 },
+        ),
+    })
+    expect(
+      await t.action(internal.receipts.pipeline.reviewFlaggedAgain, {
+        receiptId,
+      }),
+    ).toMatchObject({ status: 'reviewed', reviewState: 'pending' })
+    expect((await rows()).receipts[0].reviewState).toBe('pending')
+    vi.unstubAllGlobals()
+    stubModels({
+      google: () => {
+        throw new Error('Extraction must not run again.')
+      },
+      openai: reviewReply(supportedReview()),
+    })
+    expect(
+      await t.action(internal.receipts.pipeline.reviewFlaggedAgain, {
+        receiptId,
+      }),
+    ).toMatchObject({ status: 'reviewed', reviewState: 'verified' })
+    expect((await rows()).receipts[0].publishedAt).toBeTypeOf('number')
+  })
+
+  test('retryReview alone never takes a flagged receipt', async () => {
+    const { t, receiptId, rows } = await flaggedReceipt()
+    const calls = stubModels({
+      google: extractionReply([cleanDraft()]),
+      openai: reviewReply(supportedReview()),
+    })
+    expect(
+      await t.action(internal.receipts.pipeline.retryReview, { receiptId }),
+    ).toEqual({ status: 'skipped' })
+    expect(calls).toHaveLength(0)
+    expect((await rows()).receipts[0].reviewState).toBe('flagged')
   })
 
   test('round 3 (T2): a stored page is re-derived when a retry publishes', async () => {
