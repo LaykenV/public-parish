@@ -141,6 +141,7 @@ export const STATUS_LABELS: Record<ReceiptStatus, string> = {
   upcoming_vote: 'Vote coming',
   approved: 'Approved',
   denied: 'Denied',
+  completed: 'Completed',
   audit_finding: 'Audit finding',
   ongoing: 'Ongoing',
 }

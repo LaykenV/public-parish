@@ -289,7 +289,7 @@ export type ReviewedDraft = {
 // leaves the receipt pending.
 export async function reviewAndDecide(
   ctx: ActionCtx,
-  document: Pick<PipelineDocument, 'documentId' | 'text'>,
+  document: Pick<PipelineDocument, 'documentId' | 'text'> & { title?: string },
   draft: ReceiptDraft,
   // A receipt saved before the summary existed has none. Its retry is not
   // flagged for that.
@@ -318,7 +318,7 @@ export async function reviewAndDecide(
 // One call to the reviewer, which never runs on the extraction model.
 async function runReviewer(
   ctx: ActionCtx,
-  document: Pick<PipelineDocument, 'documentId' | 'text'>,
+  document: Pick<PipelineDocument, 'documentId' | 'text'> & { title?: string },
   statements: Statement[],
 ): Promise<{ review: ReviewInput; reviewModel: string | null }> {
   try {
@@ -331,7 +331,12 @@ async function runReviewer(
         documentId: document.documentId,
       },
       request: {
-        messages: buildReviewMessages(document.text, statements, randomCode()),
+        messages: buildReviewMessages(
+          document.text,
+          statements,
+          randomCode(),
+          document.title,
+        ),
         schemaName: 'receipt_review',
         jsonSchema: REVIEW_JSON_SCHEMA,
         reasoningEffort: 'high',

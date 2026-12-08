@@ -87,7 +87,13 @@ import {
 // bug. The screens are described where they are coded below.
 
 export type QualifierClass =
-  'about' | 'nearly' | 'atLeast' | 'moreThan' | 'atMost' | 'lessThan'
+  | 'about'
+  | 'nearly'
+  | 'atLeast'
+  | 'moreThan'
+  | 'atMost'
+  | 'lessThan'
+  | 'average'
 export type Qualifier = QualifierClass | 'unknown'
 
 // A written value: units × 10^exp cents. exp is the step the writing
@@ -258,25 +264,53 @@ function editDistance(a: string, b: string): number {
 }
 
 // A word right after an unscaled figure and a space makes the figure
-// unreadable when it could be a scale word misspelled, cut short, or grown:
-// a single scale letter ("$5 m"), the same first three letters as a scale
-// word ("$5 mill", "$5 military"), within two edits of a long scale word
-// or "hundred" ("$5 millon"), or a two-letter abbreviation plus letters
-// ("$5 mnx"). "$5 monthly", "$5 base", and "$5 kWh" stay prose.
+// unreadable when it looks like a misspelled, plural, or cut-off scale word
+// ("$5 m", "$5 mill", "$5 millon", "$5 millions", "$5 mnx"). Ordinary words
+// such as "funded", "billing", "bill", "millage", and "monthly" stay prose.
+const JUNK_SCALE_WORDS = new Set([
+  'hundred',
+  'hundreds',
+  'thousands',
+  'millions',
+  'billions',
+  'trillions',
+  'thousandth',
+  'mill',
+  'milli',
+  'mils',
+  'bil',
+  'bils',
+  'thou',
+  'thous',
+  'tril',
+  'trill',
+  'hund',
+  'mlns',
+  'blns',
+])
+const SHORT_SCALE_JUNK = /^(?:mm|mn|bn|tn|mil|mln|bln)\p{L}$/u
+
+function isOneEditOrSwap(a: string, b: string): boolean {
+  if (Math.abs(a.length - b.length) > 1) return false
+  if (editDistance(a, b) <= 1) return true
+  if (a.length !== b.length) return false
+  const diffs: number[] = []
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) diffs.push(i)
+  }
+  return (
+    diffs.length === 2 &&
+    diffs[1] === diffs[0] + 1 &&
+    a[diffs[0]] === b[diffs[1]] &&
+    a[diffs[1]] === b[diffs[0]]
+  )
+}
+
 function scaleJunk(word: string): boolean {
   if (word.length === 1) return isScale(word)
-  const prefix = word.slice(0, 3)
-  return (
-    (word.length >= 3 &&
-      [...LONG_SCALES, 'mln', 'bln'].some((scale) =>
-        scale.startsWith(prefix),
-      )) ||
-    [...LONG_SCALES, 'hundred'].some(
-      (scale) =>
-        Math.abs(scale.length - word.length) <= 2 &&
-        editDistance(word, scale) <= 2,
-    ) ||
-    ['mm', 'mn', 'bn', 'tn'].some((scale) => word.startsWith(scale))
+  if (JUNK_SCALE_WORDS.has(word) || SHORT_SCALE_JUNK.test(word)) return true
+  return [...LONG_SCALES, 'hundred'].some((scale) =>
+    isOneEditOrSwap(word, scale),
   )
 }
 
@@ -766,6 +800,14 @@ const BEFORE_PHRASES: Record<Qualifier, readonly string[]> = {
     'not greater than',
   ],
   lessThan: ['less than', 'under', 'below', 'fewer than', 'lower than'],
+  average: [
+    'average',
+    'an average',
+    'an average of',
+    'average of',
+    'averaging',
+    'averaged',
+  ],
   unknown: [
     'some',
     'close to',
@@ -773,8 +815,6 @@ const BEFORE_PHRASES: Record<Qualifier, readonly string[]> = {
     'upward of',
     'north of',
     'shy of',
-    'projected',
-    'a projected',
     'in the neighborhood of',
     'on the order of',
     'starting at',
@@ -807,7 +847,7 @@ const AFTER_PHRASES: Partial<Record<Qualifier, readonly string[]>> = {
   unknown: ['more or less', 'give or take', 'or thereabouts', 'plus'],
 }
 // S2. Words that may sit between a listed phrase and its figure.
-const LEAD_INS = [
+const CORE_LEAD_INS = [
   'a total of',
   'the sum of',
   'an amount of',
@@ -815,6 +855,34 @@ const LEAD_INS = [
   'a maximum of',
   'amount of',
   'total of',
+]
+// Common public-record wording between a qualifier and its amount, such as
+// "not to exceed budget of $105,000" and "estimated to cost $168 million".
+const LEAD_INS = [
+  ...CORE_LEAD_INS,
+  'total budget of',
+  'a budget of',
+  'the budget of',
+  'budget of',
+  'construction cost is',
+  'project cost is',
+  'total cost is',
+  'cost is',
+  'total is',
+  'construction cost of',
+  'project cost of',
+  'total cost of',
+  'a cost of',
+  'the cost of',
+  'cost of',
+  'a fee of',
+  'fee of',
+  'a price of',
+  'price of',
+  'contract amount of',
+  'contract of',
+  'to cost',
+  'to be',
 ]
 
 // The zone screen. A figure's zone is up to six words each way, stopping at
@@ -824,13 +892,21 @@ const LEAD_INS = [
 // up, about, around, more, less, above, below) count only inside a listed
 // phrase or with a negation (S1), so "a $2 million contract approved over
 // objections" stays exact.
+const ESTIMATE_WORDS = new Set([
+  'estimated',
+  'estimate',
+  'est',
+  'estimates',
+  'estimating',
+])
+// Averages stay non-exact so bare figures and amountUsd fail, while a draft
+// that keeps "average" near the amount matches the record.
+const AVERAGE_WORDS = new Set(['average', 'averaging', 'averages', 'averaged'])
 const RISK_WORDS = new Set([
   'approximately',
   'approx',
   'roughly',
-  'estimated',
-  'estimate',
-  'est',
+  ...ESTIMATE_WORDS,
   'nearly',
   'almost',
   'minimum',
@@ -852,23 +928,15 @@ const RISK_WORDS = new Set([
   'ranges',
   'ranged',
   'ranging',
-  'average',
-  'averaging',
   'circa',
   // Other forms of the same words.
   'approximate',
   'approximated',
   'approximation',
-  'estimates',
-  'estimating',
-  'projected',
-  'projection',
   'minimums',
   'maximums',
   'limits',
   'caps',
-  'averages',
-  'averaged',
 ])
 const ZONE_WORDS = 6
 // S1.
@@ -938,14 +1006,15 @@ const cutsWord = (text: string, at: number) =>
   isWordCharacter(codePointBefore(text, at)) &&
   isWordCharacter(codePointAt(text, at))
 
-// Back over what may sit between a phrase and its figure: spaces,
+// Back over what may sit between a phrase and its figure: spaces, quotes,
 // parentheses, a spaced dash, and leader runs of dots, underscores, or
-// ellipses (S6).
+// ellipses (S6). Quotes let agendas like 'in an amount "not to exceed" $4M'
+// keep their cap class.
 function skipSeparators(text: string, end: number): number {
   let at = end
   while (at > 0) {
     const character = text[at - 1]
-    if (/[ ()_…]/.test(character)) at -= 1
+    if (/[ ()_…"']/.test(character)) at -= 1
     else if (character === '.' && text[at - 2] === '.') {
       while (at > 0 && text[at - 1] === '.') at -= 1
     } else if (character === '-' && text[at - 2] === ' ') at -= 1
@@ -954,9 +1023,18 @@ function skipSeparators(text: string, end: number): number {
   return at
 }
 
+const isEstimatedKey = (key: string) =>
+  key === 'estimated' ||
+  key === 'an estimated' ||
+  key === 'estimated at' ||
+  key === 'est' ||
+  key === 'est.'
+
 // The listed phrases right before `end`, and where the first one starts.
 // "not" before a phrase that does not start with it ("not about"), and two
-// phrases of different classes ("up to about"), make it unknown.
+// phrases of different classes ("up to about"), make it unknown. Combining
+// an upper bound with "estimated" ("not to exceed an estimated $400,000")
+// stays an upper bound.
 function phraseBefore(text: string, end: number) {
   const symbol = SYMBOL_BEFORE.exec(text.slice(Math.max(0, end - 8), end))
   if (symbol !== null) {
@@ -964,6 +1042,7 @@ function phraseBefore(text: string, end: number) {
   }
   let start = end
   let found: Qualifier | null = null
+  let foundEstimated = false
   for (let step = 0; step < 2; step += 1) {
     const to = skipSeparators(text, start)
     const from = Math.max(0, to - 80)
@@ -981,7 +1060,17 @@ function phraseBefore(text: string, end: number) {
       qualifier = 'unknown'
       start -= negation[0].length
     }
-    found = combineQualifiers(found, qualifier)
+    const estimated = isEstimatedKey(key) && qualifier === 'about'
+    if (
+      (found === 'atMost' && estimated) ||
+      (foundEstimated && qualifier === 'atMost')
+    ) {
+      found = 'atMost'
+      foundEstimated = false
+    } else {
+      found = combineQualifiers(found, qualifier)
+      foundEstimated = found === 'about' && estimated
+    }
   }
   return { qualifier: found, start }
 }
@@ -1035,10 +1124,31 @@ function words(
 
 const hasDigit = (word: Word) => /\d/.test(word.word)
 
-// S10. "between" is a risk word only when a digit-bearing word follows
-// within three words, or two digit-bearing words follow, within twelve,
-// with "and" between them.
-function betweenIsRisk(text: string, word: Word): boolean {
+// S10. "between" before a figure is a risk word only when the figure could
+// still be part of its range: a digit-bearing word follows within three
+// words (or two separated by "and" within twelve), and the range has not
+// already closed with a clause break or completed "X and Y" pair before the
+// figure (as in "Between 2021-22 and 2024-25, costs rose $49.3 million").
+function betweenIsRisk(
+  text: string,
+  word: Word,
+  figureStart: number = text.length,
+): boolean {
+  if (figureStart < text.length) {
+    const span = text.slice(word.end, figureStart)
+    if (/[,;.]/.test(span)) return false
+    const inside = words(text, word.end, figureStart, 12, 1)
+    let seenDigit = false
+    let seenAnd = false
+    for (const each of inside) {
+      if (hasDigit(each)) {
+        if (seenDigit && seenAnd) return false
+        seenDigit = true
+      } else if (seenDigit && each.word === 'and') {
+        seenAnd = true
+      }
+    }
+  }
   const after = words(text, word.end, text.length, 12, 1)
   if (after.slice(0, 3).some(hasDigit)) return true
   let digit = false
@@ -1054,8 +1164,11 @@ function betweenIsRisk(text: string, word: Word): boolean {
   return false
 }
 
+// "No." with a period is either the abbreviation for "Number" ("District No. 2")
+// or the end of a prior sentence, never a negation of a later comparator.
 const isNegation = (text: string, word: Word) =>
-  NEGATIONS.has(word.word) ||
+  (NEGATIONS.has(word.word) &&
+    !(word.word === 'no' && text[word.end] === '.')) ||
   (word.word === 't' && /n'$/i.test(text.slice(word.start - 2, word.start)))
 
 type Unit = {
@@ -1123,15 +1236,16 @@ const AND_AFTER = / and /iy
 // may borrow it: "$5 or $10 million", "$5, $10 and $15 million".
 const LIST_GAP = /^(?:,? (?:and|or|nor) |, )$/i
 // S5. The words the walk after a connector passes over: articles, "from",
-// "of", and the words of the listed phrases and lead-ins.
+// "of", and the words of the listed phrases and core lead-ins.
 const SKIP_WORDS = new Set([
   'a',
   'an',
   'the',
   'from',
   'of',
-  ...[...Object.values(BEFORE_PHRASES).flat(), ...LEAD_INS].flatMap((phrase) =>
-    phrase.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean),
+  ...[...Object.values(BEFORE_PHRASES).flat(), ...CORE_LEAD_INS].flatMap(
+    (phrase) =>
+      phrase.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean),
   ),
 ])
 const SKIP_WALK = 24
@@ -1301,10 +1415,19 @@ function screen(
       ZONE_WORDS,
       1,
     )
-    const risky = [...back, ...ahead].some((word) =>
-      word.word === 'between'
-        ? betweenIsRisk(text, word)
-        : RISK_WORDS.has(word.word),
+    // "between" only qualifies figures that follow it; a date range after a
+    // figure ("$49.3 million ... between 2021-22 and 2024-25") is not a dollar
+    // range. An estimate word before a cap ("Estimated cost not to exceed
+    // $400,000") keeps the cap class instead of turning unknown.
+    const risky =
+      back.some((word) =>
+        word.word === 'between'
+          ? betweenIsRisk(text, word, unit.start)
+          : RISK_WORDS.has(word.word) &&
+            !(unit.before === 'atMost' && ESTIMATE_WORDS.has(word.word)),
+      ) || ahead.some((word) => RISK_WORDS.has(word.word))
+    const hasAverage = [...back, ...ahead].some((word) =>
+      AVERAGE_WORDS.has(word.word),
     )
     // S1. A negation and a comparator before the figure that the listed
     // phrase does not cover make it unknown.
@@ -1335,6 +1458,7 @@ function screen(
         ),
       )
     let qualifier = combineQualifiers(unit.before, unit.after)
+    if (hasAverage) qualifier = combineQualifiers(qualifier, 'average')
     if (risky || negated || afterForm) qualifier = 'unknown'
     if (unit.atoms.length === 2 && qualifier !== null) qualifier = 'unknown'
     for (const atom of unit.atoms) {
@@ -1353,11 +1477,15 @@ export function labelQualifier(label: string): Qualifier | null {
   if (
     back.some((word) =>
       word.word === 'between'
-        ? betweenIsRisk(text, word)
-        : RISK_WORDS.has(word.word),
+        ? betweenIsRisk(text, word, text.length)
+        : RISK_WORDS.has(word.word) &&
+          !(before.qualifier === 'atMost' && ESTIMATE_WORDS.has(word.word)),
     )
   ) {
     return 'unknown'
   }
-  return before.qualifier
+  const hasAverage = back.some((word) => AVERAGE_WORDS.has(word.word))
+  return hasAverage
+    ? combineQualifiers(before.qualifier, 'average')
+    : before.qualifier
 }

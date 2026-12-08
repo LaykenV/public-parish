@@ -509,7 +509,19 @@ describe('round 5: V9 hyphenated rates', () => {
 })
 
 describe('round 5: V10 a whole ordinary word after a space', () => {
-  test.each(['monthly', 'base', 'bond', 'kWh'])(
+  test.each([
+    'monthly',
+    'base',
+    'bond',
+    'kWh',
+    'funded',
+    'billing',
+    'bill',
+    'military',
+    'mileage',
+    'miles',
+    'millage',
+  ])(
     'a five-dollar figure then %s reads as five dollars',
     (word) => {
       expect(read(`A $5 ${word} fee.`)).toEqual([[500, null]])
@@ -531,18 +543,11 @@ describe('round 5: V10 a whole ordinary word after a space', () => {
     'mile',
     'mnn',
     'bil',
-    'bill',
     'billions',
     'thousands',
     'thousandth',
     'k',
     'b',
-    // Round 6 (W5): the safe side.
-    'military',
-    'mileage',
-    'miles',
-    'millage',
-    'billing',
   ])('a five-dollar figure then %s stays unreadable', (word) => {
     expect(read(`A $5 ${word} fee.`)).toBe('unreadable')
   })
@@ -1106,8 +1111,6 @@ describe('round 6: W5 rates first, and scale words cut short or misspelled', () 
     'thousnd',
     'hundred',
     'milion',
-    'military',
-    'billing',
   ])('"$5 %s" is unreadable', (word) => {
     expect(read(`A $5 ${word} grant.`)).toBe('unreadable')
     expect(
@@ -1579,7 +1582,7 @@ describe('round 6: self-review against the contract', () => {
     ['C3', 'It costs $5 million.', 'More than $5 million.', 'flag'],
     // unsure: "about" on the same value is not a rounding.
     ['C3', 'It costs $5 million.', 'About $5 million.', 'flag'],
-    ['C3', 'A projected $5 million.', 'A projected $5 million.', 'flag'],
+    ['C3', 'A projected $5 million.', 'A projected $5 million.', 'pass'],
     ['C3', 'Grants of $5 million or more.', 'At least $5 million.', 'pass'],
     ['C3', 'A not-to-exceed $1 million deal.', 'Up to $1 million.', 'pass'],
     // C4 pairs

@@ -127,43 +127,91 @@ type TableRow = {
   cells: Array<{ value: Exact; hasSign: boolean; start: number }>
 }
 
-// A row read from one line already through moneyText.
+function parseCellToken(
+  token: string,
+  start: number,
+): TableRow['cells'][number] | null {
+  const normalized = token
+    .replace(/^\(\s*/, '(')
+    .replace(/\s*\)$/, ')')
+    .replace(/^\$\s+/, '$')
+    .replace(/^\(\$\s+/, '($')
+  const match = TABLE_CELL.exec(normalized)
+  if (!match) return null
+  // Groups that did not match are undefined at runtime.
+  const groups = match as unknown as Array<string | undefined>
+  const paren = groups[2] !== undefined
+  const digits = paren ? groups[2]! : groups[6]!
+  const cents = paren ? groups[3] : groups[7]
+  const units = BigInt(`${digits.replaceAll(',', '')}${(cents ?? '').slice(1)}`)
+  return {
+    value: {
+      units: paren || groups[4] !== undefined ? -units : units,
+      exp: cents === undefined ? 2 : 0,
+    },
+    hasSign: (paren ? groups[1] : groups[5]) !== undefined,
+    start,
+  }
+}
+
+// A row read from one line already through moneyText, either whitespace-
+// separated or pipe-delimited (Markdown tables extracted from PDFs).
 function tableRow(folded: string): TableRow | null {
-  const tokens: Array<{ text: string; start: number }> = []
-  for (const match of folded.matchAll(/\S+/g)) {
-    const last = tokens[tokens.length - 1] as
-      { text: string; start: number } | undefined
-    // "$ 2,859,000" is one cell.
-    if (last?.text === '$' && match.index === last.start + 2) {
-      last.text = `$${match[0]}`
-    } else {
-      tokens.push({ text: match[0], start: match.index })
-    }
-  }
   const cells: TableRow['cells'] = []
-  while (tokens.length > 0) {
-    const token = tokens[tokens.length - 1]
-    const match = TABLE_CELL.exec(token.text)
-    if (!match) break
-    tokens.pop()
-    // Groups that did not match are undefined at runtime.
-    const groups = match as unknown as Array<string | undefined>
-    const paren = groups[2] !== undefined
-    const digits = paren ? groups[2]! : groups[6]!
-    const cents = paren ? groups[3] : groups[7]
-    const units = BigInt(
-      `${digits.replaceAll(',', '')}${(cents ?? '').slice(1)}`,
-    )
-    cells.unshift({
-      value: {
-        units: paren || groups[4] !== undefined ? -units : units,
-        exp: cents === undefined ? 2 : 0,
-      },
-      hasSign: (paren ? groups[1] : groups[5]) !== undefined,
-      start: token.start,
-    })
+  let label: string
+  if (folded.includes('|')) {
+    const segments: Array<{ text: string; start: number }> = []
+    let at = 0
+    while (at <= folded.length) {
+      const next = folded.indexOf('|', at)
+      const end = next === -1 ? folded.length : next
+      let trimStart = at
+      while (trimStart < end && folded[trimStart] === ' ') trimStart += 1
+      let trimEnd = end
+      while (trimEnd > trimStart && folded[trimEnd - 1] === ' ') trimEnd -= 1
+      const isOuterEmpty =
+        trimStart === trimEnd && (at === 0 || next === -1)
+      if (!isOuterEmpty) {
+        segments.push({
+          text: folded.slice(trimStart, trimEnd),
+          start: trimStart,
+        })
+      }
+      if (next === -1) break
+      at = next + 1
+    }
+    while (segments.length > 0) {
+      const segment = segments[segments.length - 1]
+      const cell = parseCellToken(segment.text, segment.start)
+      if (!cell) break
+      segments.pop()
+      cells.unshift(cell)
+    }
+    label = segments
+      .map((segment) => segment.text)
+      .filter((part) => part.length > 0)
+      .join(' ')
+  } else {
+    const tokens: Array<{ text: string; start: number }> = []
+    for (const match of folded.matchAll(/\S+/g)) {
+      const last = tokens[tokens.length - 1] as
+        { text: string; start: number } | undefined
+      // "$ 2,859,000" is one cell.
+      if (last?.text === '$' && match.index === last.start + 2) {
+        last.text = `$${match[0]}`
+      } else {
+        tokens.push({ text: match[0], start: match.index })
+      }
+    }
+    while (tokens.length > 0) {
+      const token = tokens[tokens.length - 1]
+      const cell = parseCellToken(token.text, token.start)
+      if (!cell) break
+      tokens.pop()
+      cells.unshift(cell)
+    }
+    label = tokens.map((token) => token.text).join(' ')
   }
-  const label = tokens.map((token) => token.text).join(' ')
   if (cells.length === 0 || !/\p{L}/u.test(label) || PAIR_LABEL.test(label)) {
     return null
   }
@@ -389,6 +437,54 @@ export function compatibleRecordFigures(
   })
 }
 
+// Prose loss words that let a positive amount stand for a negative record
+// figure, such as "a $540,677,905 shortfall" for "($540,677,905)".
+// amountUsd stays strictly signed; this applies only to reader-facing prose.
+const LOSS_WORD =
+  /\b(?:shortfall|shortfalls|deficit|deficits|loss|losses|shortage|shortages|overdraft|overdrafts)\b/i
+const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/
+
+function sentenceHasLossWord(text: string, start: number, end: number): boolean {
+  let left = start
+  while (left > 0) {
+    if (/[.!?]/.test(text[left - 1]) && text[left] === ' ') break
+    left -= 1
+  }
+  let right = end
+  while (right < text.length) {
+    if (
+      /[.!?]/.test(text[right]) &&
+      (right + 1 === text.length || text[right + 1] === ' ')
+    ) {
+      right += 1
+      break
+    }
+    right += 1
+  }
+  return LOSS_WORD.test(text.slice(left, right))
+}
+
+function negatedFigure(figure: DollarFigure): DollarFigure {
+  return {
+    ...figure,
+    cents: -figure.cents,
+    value: { units: -figure.value.units, exp: figure.value.exp },
+  }
+}
+
+const QUALIFIER_FIX_HINTS: Record<Exclude<Qualifier, 'unknown'>, string> = {
+  atMost:
+    'drops the record\'s cap qualifier. Put "up to" or "not to exceed" right before',
+  about:
+    'drops the record\'s estimate qualifier. Put "about" or "estimated" right before',
+  atLeast:
+    'drops the record\'s lower-bound qualifier. Put "at least" right before',
+  moreThan: 'drops the record\'s qualifier. Put "more than" right before',
+  lessThan: 'drops the record\'s qualifier. Put "less than" right before',
+  nearly: 'drops the record\'s qualifier. Put "nearly" right before',
+  average: 'must keep "average" near',
+}
+
 // Why a draft figure matched nothing, in words the extraction model and the
 // owner can act on.
 function figureProblem(
@@ -417,6 +513,23 @@ function figureProblem(
     return `${where} rounds a figure the record qualifies. Copy the record's figure exactly.`
   }
   if (close.length > 0) {
+    const expected = close.find(
+      (candidate): candidate is RecordFigure & {
+        qualifier: Exclude<Qualifier, 'unknown'>
+      } => candidate.qualifier !== null && candidate.qualifier !== 'unknown',
+    )
+    if (expected !== undefined) {
+      const hint = QUALIFIER_FIX_HINTS[expected.qualifier]
+      return expected.qualifier === 'average'
+        ? `${where} ${hint} "${figure.text}" to match the record.`
+        : `${where} ${hint} "${figure.text}".`
+    }
+    if (
+      close.some((candidate) => candidate.qualifier === null) &&
+      figure.qualifier !== null
+    ) {
+      return `${where} adds a qualifier the record does not put on it. Write "${figure.text}" plain, or round it with "about".`
+    }
     return `${where} does not keep the record's kind of qualifier. "about" for "approximately" is fine; "more than" for "at least" is not.`
   }
   return `${where} does not match any dollar figure in the record.`
@@ -468,7 +581,11 @@ export function unmatchedFiguresIn(
   const record = recordFigures(documentText, options)
   const problems: string[] = []
   for (const { label, text } of texts) {
-    const reading = readMoney(text, options)
+    const { text: folded, lines } = moneyLines(text.split(LINE_BREAK))
+    const reading = readMoneyText(folded, {
+      ...options,
+      lineStarts: lines.map((line) => line.start),
+    })
     for (const snippet of reading.unreadable) {
       problems.push(
         `The ${label} has money the checker cannot read near "${snippet}".`,
@@ -476,6 +593,14 @@ export function unmatchedFiguresIn(
     }
     for (const figure of reading.figures) {
       if (compatibleRecordFigures(figure, record).length > 0) continue
+      if (
+        figure.value.units > 0n &&
+        figure.pair === null &&
+        sentenceHasLossWord(folded, figure.start, figure.end) &&
+        compatibleRecordFigures(negatedFigure(figure), record).length > 0
+      ) {
+        continue
+      }
       problems.push(figureProblem(figure, label, record))
     }
   }
@@ -810,10 +935,19 @@ function passageProblem(
   documentText: string,
 ): string | null {
   const passage = claim.supportingPassage ?? ''
+  const trimmed = passage.trim()
   const where = `"${claim.span}" (${statement.id})`
+  // A single-word span (such as a year like "2027.") may point to a matching
+  // single-word passage with real content instead of failing the two-word floor.
+  const singleWordOk =
+    wordCount(claim.span) === 1 &&
+    wordCount(trimmed) >= 1 &&
+    trimmed.length >= 3 &&
+    /[\p{L}\p{N}]{3}/u.test(trimmed)
   if (
-    passage.trim().length < MIN_PASSAGE_CHARACTERS ||
-    wordCount(passage) < MIN_PASSAGE_WORDS
+    !singleWordOk &&
+    (trimmed.length < MIN_PASSAGE_CHARACTERS ||
+      wordCount(trimmed) < MIN_PASSAGE_WORDS)
   ) {
     return `The reviewer's passage for ${where} is too short to support anything.`
   }
@@ -855,9 +989,18 @@ function statementProblems(
   if (entry.claims.length === 0) {
     return [`The reviewer did not check ${statement.id}.`]
   }
+  // Ignore stray empty supported spans when other spans are present. Coverage
+  // still checks that the remaining spans cover every word of the statement.
+  const hasNonEmpty = entry.claims.some((claim) => claim.span.trim().length > 0)
+  const claims = hasNonEmpty
+    ? entry.claims.filter(
+        (claim) =>
+          claim.span.trim().length > 0 || claim.status !== 'supported',
+      )
+    : entry.claims
   const coverage = spanCoverage(
     statement.text,
-    entry.claims.map((claim) => claim.span),
+    claims.map((claim) => claim.span),
   )
   const problems = [
     ...coverage.missing.map(
@@ -870,7 +1013,7 @@ function statementProblems(
     ),
   ]
   problems.push(
-    ...entry.claims.flatMap((claim) =>
+    ...claims.flatMap((claim) =>
       claimProblems(statement, claim, documentText),
     ),
   )
