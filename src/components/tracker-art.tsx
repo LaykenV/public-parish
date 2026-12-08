@@ -30,13 +30,14 @@ export function TrackerArt({
   const src = sources.at(0)
   return (
     <div
-      className={`relative aspect-video overflow-hidden bg-surface ${className}`}
+      className={`relative aspect-video overflow-hidden bg-violet-tint/50 ${className}`}
     >
       {src ? (
         <img
           alt=""
           className="size-full object-cover"
           decoding="async"
+          fetchPriority={eager ? 'high' : undefined}
           height={720}
           loading={eager ? 'eager' : 'lazy'}
           onError={() => setFailed((current) => [...current, src])}

@@ -11,7 +11,14 @@ import type { JurisdictionSlug, ReceiptCategory } from './validators'
 // (civicNotesFor), so it can explain the process without a filing on file.
 
 export type ContextNoteKey =
-  'itep' | 'lpsc' | 'lla' | 'jlcb' | 'cpra' | 'local' | 'open_meetings'
+  | 'itep'
+  | 'lpsc'
+  | 'lla'
+  | 'jlcb'
+  | 'cpra'
+  | 'roads'
+  | 'local'
+  | 'open_meetings'
 
 export type ContextNote = {
   key: ContextNoteKey
@@ -72,6 +79,15 @@ export const CONTEXT_NOTES: Record<ContextNoteKey, ContextNote> = {
     ],
     source: { label: 'coastal.la.gov', href: 'https://coastal.la.gov' },
   },
+  roads: {
+    key: 'roads',
+    title: 'Roads and local public works',
+    paragraphs: [
+      'Parish roads, city streets, local bridges, and sidewalks are the job of the parish council or police jury, or the city council. State highways belong to the Louisiana Department of Transportation and Development, or DOTD.',
+      'Larger paving and public works jobs go out for bids under Louisiana’s Public Bid Law. The parish or city advertises the job, opens sealed bids in public, and must award it to the lowest responsible and responsive bidder. The council or police jury approves the contract at a public meeting.',
+      'Local road money usually comes from a parish or city sales tax or property tax set aside for roads, plus state gas tax money sent to each parish through the Parish Transportation Fund.',
+    ],
+  },
   local: {
     key: 'local',
     title: 'Local budgets and ordinances',
@@ -96,6 +112,11 @@ export const CONTEXT_NOTES: Record<ContextNoteKey, ContextNote> = {
 }
 
 const has = (text: string, pattern: RegExp) => pattern.test(text)
+
+const COASTAL =
+  /Coastal Protection|\bCPRA\b|\bcoast(al)?\b|\blevees?\b|\bdrainage\b|\bflood(s|ed|ing|wall|walls)?\b|\bhurricanes?\b|\bmarsh(es)?\b/i
+const ROADS =
+  /\broads?\b|\bstreets?\b|\bpav(e|ed|ing)\b|\basphalt\b|\bresurfac(e|ed|ing)\b|\bbridges?\b|\bhighways?\b|\bsidewalks?\b|\btraffic\b|\bpublic works\b/i
 
 export type NoteSubject = {
   sourceName: string
@@ -132,12 +153,10 @@ export function contextNoteFor(receipt: NoteSubject): ContextNote | null {
   if (has(both, /Joint Legislative Committee on the Budget|\bJLCB\b/)) {
     return CONTEXT_NOTES.jlcb
   }
-  if (
-    has(both, /Coastal Protection and Restoration|\bCPRA\b/) ||
-    receipt.category === 'coastal_infra'
-  ) {
-    return CONTEXT_NOTES.cpra
-  }
+  // The coastal_infra category also holds road and bridge work, so the
+  // category alone does not pick the CPRA note. The words do.
+  if (has(both, COASTAL)) return CONTEXT_NOTES.cpra
+  if (has(both, ROADS)) return CONTEXT_NOTES.roads
   if (
     receipt.jurisdictionSlug !== 'louisiana' &&
     has(text, /\b(budget|ordinance|millage)s?\b/i)
@@ -165,11 +184,10 @@ const NOTE_CUES: Array<[ContextNoteKey, RegExp, ReceiptCategory | null]> = [
   ],
   ['lla', /Legislative Auditor|\bLLA\b|\baudit(s|or|ors)?\b/i, 'audit_waste'],
   ['jlcb', /Joint Legislative Committee|\bJLCB\b/i, null],
-  [
-    'cpra',
-    /Coastal Protection|\bCPRA\b|\bcoast(al)?\b|\blevees?\b|\bdrainage\b|\bflood(ing)?\b/i,
-    'coastal_infra',
-  ],
+  // coastal_infra holds both coast and road work, so neither note claims
+  // the category. The words decide.
+  ['cpra', COASTAL, null],
+  ['roads', ROADS, null],
   [
     'local',
     /\b(budget|ordinance|millage)s?\b|property tax|parish council|city council|police jur(y|ies)/i,

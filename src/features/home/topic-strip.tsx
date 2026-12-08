@@ -6,6 +6,9 @@ import { CATEGORY_COLORS, CATEGORY_LABELS } from '../../lib/labels'
 import type { CategoryTotal, Summary } from './overview'
 import { useCenterPressed } from './use-center-pressed'
 
+// The smallest topic total that gets a dollar figure on its chip.
+const MIN_DOLLAR_CHIP = 1_000
+
 const plural = (count: number) =>
   `${count} ${count === 1 ? 'receipt' : 'receipts'}`
 
@@ -37,9 +40,11 @@ export function TopicStrip({
   const measure = (total: CategoryTotal) =>
     byDollars ? total.dollars : total.receipts
   const whole = byDollars ? summary.dollars : summary.receipts
+  // A topic under $1,000 is a per-unit rate or fee, such as a $10.50 toll,
+  // not a lump sum. Its chip shows no dollar figure, like a $0 topic.
   const value = (total: CategoryTotal) =>
     byDollars
-      ? total.dollars > 0
+      ? total.dollars >= MIN_DOLLAR_CHIP
         ? formatAmountCompact(total.dollars)
         : null
       : String(total.receipts)

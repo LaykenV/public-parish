@@ -155,9 +155,7 @@ test('the hero card holds the place picker, the shortcuts and the Ask bar', asyn
     hero.getByRole('group', { name: 'Jump to a place' }).getByRole('button'),
   ).toHaveText(['Statewide', 'Lafayette', 'Rapides', 'East Baton Rouge'])
   const ask = hero.getByRole('search')
-  await expect(
-    ask.getByPlaceholder('Ask Louisiana public records…'),
-  ).toBeVisible()
+  await expect(ask.getByPlaceholder('Ask public records…')).toBeVisible()
   await expect(ask.getByRole('button', { name: 'Ask' })).toBeVisible()
   await expect(
     hero.getByText('Answers come only from official records on file.'),
@@ -621,6 +619,44 @@ test('the home alert form picks Instant, Weekly, or Both, starting on Both', asy
   }
   expect(sent.udfPath).toBe('email/subscriptions:requestEmailFollow')
   expect(sent.args[0]).toMatchObject({ cadence: 'weekly' })
+})
+
+test('the home alert card names its place and can change it', async ({
+  page,
+}) => {
+  const actions = await holdActions(page)
+  await page.goto('/')
+  const card = page.locator('section').filter({
+    has: page.getByRole('heading', { name: /Get an email when/ }),
+  })
+  await expect(card.getByText('Alerts for:')).toContainText('All Louisiana')
+  await card.getByRole('button', { name: 'Change' }).click()
+  const places = card.getByRole('group', { name: 'Send alerts for' })
+  await expect(places.getByRole('button')).toHaveText([
+    'All Louisiana',
+    'Statewide',
+    'Lafayette Parish',
+    'Rapides Parish',
+    'East Baton Rouge Parish',
+  ])
+  await expect(
+    card.getByRole('link', { name: 'Pick trackers' }),
+  ).toHaveAttribute('href', '/following')
+  await places.getByRole('button', { name: 'Lafayette Parish' }).click()
+  await expect(card.getByRole('heading')).toHaveText(
+    'Get an email when something big drops in Lafayette Parish.',
+  )
+  await expect(card.getByText('Alerts for:')).toContainText('Lafayette Parish')
+  await card.getByLabel('Email address').fill('resident@example.com')
+  await card.getByRole('button', { name: 'Get alerts' }).click()
+  await expect.poll(() => actions.length).toBe(1)
+  const sent = JSON.parse(actions[0]) as {
+    args: Array<Record<string, unknown>>
+  }
+  expect(sent.args[0]).toMatchObject({
+    targetType: 'jurisdiction',
+    targetKey: 'lafayette-parish',
+  })
 })
 
 test('/following offers all three cadences and starts on Both', async ({

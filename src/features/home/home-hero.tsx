@@ -110,7 +110,7 @@ export function HomeHero({
               enterKeyHint="search"
               maxLength={MAX_QUESTION}
               name="q"
-              placeholder="Ask Louisiana public records…"
+              placeholder="Ask public records…"
               ref={question}
               type="search"
             />

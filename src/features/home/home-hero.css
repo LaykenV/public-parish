@@ -697,3 +697,20 @@
     padding: 0 13px;
   }
 }
+
+/* ---------- first paint ---------- */
+
+/* The boot shell in __root.tsx. The home hero shows on "/" only. Every
+   other path gets .pp-inner on <html> from an inline script before the
+   body paints, so it never flashes the home hero. */
+.pp-boot-inner {
+  display: none;
+}
+
+.pp-inner .pp-boot-home {
+  display: none;
+}
+
+.pp-inner .pp-boot-inner {
+  display: block;
+}

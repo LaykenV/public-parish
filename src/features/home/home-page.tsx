@@ -1,5 +1,6 @@
 import { Link } from '@tanstack/react-router'
 import { usePaginatedQuery, useQuery } from 'convex/react'
+import { useId, useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
 import type {
@@ -10,12 +11,8 @@ import { AlertSignup } from '../../components/alert-signup'
 import { EntryPlaceholders, ReceiptEntry } from '../../components/receipt-entry'
 import { Section } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
-import {
-  PLACES,
-  PLACE_LABELS,
-  PLACE_SHORT,
-  describeTracked,
-} from '../../lib/labels'
+import { PLACES, PLACE_LABELS, describeTracked } from '../../lib/labels'
+import { SEEDED_FEATURED } from './featured-trackers'
 import type { Overview } from './overview'
 import { TopicStrip } from './topic-strip'
 import { useHomeFilters } from './use-home-filters'
@@ -77,64 +74,45 @@ export function HomePage({
         </Feed>
       </div>
 
-      <section className="panel-violet mt-14 px-5 py-10 sm:mt-20 sm:px-10 sm:py-14">
-        <div className="mx-auto max-w-[520px] text-center">
-          <h2 className="title-section">
-            Get an email when something big drops
-            {place && place !== 'louisiana'
-              ? ` in ${PLACE_SHORT[place]}`
-              : ' in your parish'}
-            .
-          </h2>
-          <div className="mt-6 text-left">
-            {/* All Louisiana follows every place. */}
-            <AlertSignup
-              allowCadenceChoice
-              cadence="both"
-              targets={(place ? [place] : PLACES).map((slug) => ({
-                targetType: 'jurisdiction',
-                targetKey: slug,
-              }))}
-            />
-          </div>
-        </div>
-      </section>
+      <AlertsCard place={place} />
     </>
   )
 }
 
 function TrackerCards({ overview }: { overview: Overview | undefined }) {
-  const trackers = useQuery(api.trackers.featured)
-  const rail =
-    'scroll-row -mx-4 flex snap-x snap-mandatory scroll-px-4 gap-4 overflow-x-auto px-4 pb-2 sm:mx-0 sm:grid sm:grid-cols-2 sm:overflow-visible sm:px-0 sm:pb-0 lg:grid-cols-3'
-  if (trackers === undefined) {
-    return (
-      <div aria-busy="true" aria-label="Loading trackers" className={rail}>
-        {Array.from({ length: 3 }, (_, index) => (
-          <div
-            className="skeleton aspect-[4/3] w-[78vw] max-w-[320px] flex-none sm:w-auto sm:max-w-none"
-            key={index}
-          />
-        ))}
-      </div>
-    )
-  }
+  const live = useQuery(api.trackers.featured)
+  // Until the live list arrives, draw the seeded trackers, so a phone shows
+  // the illustrated cards at once. Live rows replace them by slug.
+  const trackers: ReadonlyArray<{
+    _id?: string
+    slug: string
+    title: string
+    category: ReceiptCategory
+    coverUrl?: string
+  }> = live ?? SEEDED_FEATURED
   return (
-    <div className={rail}>
-      {trackers.map((tracker) => {
+    <div
+      aria-busy={live === undefined || undefined}
+      className="scroll-row -mx-4 flex snap-x snap-mandatory scroll-px-4 gap-4 overflow-x-auto px-4 pb-2 sm:mx-0 sm:grid sm:grid-cols-2 sm:overflow-visible sm:px-0 sm:pb-0 lg:grid-cols-3"
+    >
+      {trackers.map((tracker, index) => {
+        const id = tracker._id
         const tracked = describeTracked(
-          overview?.trackers.find((entry) => entry.trackerId === tracker._id),
+          id === undefined
+            ? undefined
+            : overview?.trackers.find((entry) => entry.trackerId === id),
         )
         return (
           <Link
             className="card card-link press flex w-[78vw] max-w-[320px] flex-none snap-start flex-col overflow-hidden sm:w-auto sm:max-w-none"
-            key={tracker._id}
+            key={tracker.slug}
             params={{ slug: tracker.slug }}
             to="/tracker/$slug"
           >
             <TrackerArt
               category={tracker.category}
               coverUrl={tracker.coverUrl}
+              eager={index < 3}
               slug={tracker.slug}
             />
             <span className="flex flex-1 flex-col items-start gap-3 p-5">
@@ -143,7 +121,7 @@ function TrackerCards({ overview }: { overview: Overview | undefined }) {
               </span>
               {/* Nothing shows while the counts load, so a tracker with
                   receipts never flashes "Monitoring". */}
-              {overview === undefined ? null : tracked ? (
+              {overview === undefined || id === undefined ? null : tracked ? (
                 <span className="chip chip-violet mt-auto">
                   {tracked}
                   {overview.capped ? ' or more' : ''}
@@ -162,6 +140,103 @@ function TrackerCards({ overview }: { overview: Overview | undefined }) {
         )
       })}
     </div>
+  )
+}
+
+// The alert scope: every place, or one. "all" follows all of them.
+type AlertScope = JurisdictionSlug | 'all'
+
+const SCOPE_OPTIONS: ReadonlyArray<AlertScope> = ['all', ...PLACES]
+
+function scopeLabel(scope: AlertScope): string {
+  return scope === 'all' ? 'All Louisiana' : PLACE_LABELS[scope]
+}
+
+// The email signup at the bottom of the home page. It starts on the place
+// the hero card picked, says so, and lets the reader switch places here.
+function AlertsCard({ place }: { place: JurisdictionSlug | undefined }) {
+  const fromHero: AlertScope = place ?? 'all'
+  const [picked, setPicked] = useState<{ from: AlertScope; scope: AlertScope }>(
+    { from: fromHero, scope: fromHero },
+  )
+  const [changing, setChanging] = useState(false)
+  // A new place in the hero resets the scope to match it.
+  if (picked.from !== fromHero) setPicked({ from: fromHero, scope: fromHero })
+  const scope = picked.from === fromHero ? picked.scope : fromHero
+  const optionsId = useId()
+
+  return (
+    <section className="panel-violet mt-14 px-5 py-10 sm:mt-20 sm:px-10 sm:py-14">
+      <div className="mx-auto max-w-[520px] text-center">
+        <h2 className="title-section">
+          Get an email when something big drops
+          {scope === 'all'
+            ? ' in your parish'
+            : scope === 'louisiana'
+              ? ' statewide'
+              : ` in ${PLACE_LABELS[scope]}`}
+          .
+        </h2>
+        <div className="mt-6 text-left">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 text-[15px]">
+            <p className="flex min-h-11 items-center text-ink-soft">
+              Alerts for:&nbsp;
+              <span className="font-[620] text-violet-deep">
+                {scopeLabel(scope)}
+              </span>
+            </p>
+            <button
+              aria-controls={optionsId}
+              aria-expanded={changing}
+              className="link-quiet min-h-11 text-violet-deep decoration-violet-line hover:text-violet-deep hover:decoration-current"
+              onClick={() => setChanging((open) => !open)}
+              type="button"
+            >
+              {changing ? 'Done' : 'Change'}
+            </button>
+          </div>
+          {changing ? (
+            <div className="mb-4" id={optionsId}>
+              <div
+                aria-label="Send alerts for"
+                className="flex flex-wrap gap-2"
+                role="group"
+              >
+                {SCOPE_OPTIONS.map((option) => (
+                  <button
+                    aria-pressed={option === scope}
+                    className="scope-pill"
+                    key={option}
+                    onClick={() => {
+                      setPicked({ from: fromHero, scope: option })
+                      setChanging(false)
+                    }}
+                    type="button"
+                  >
+                    {scopeLabel(option)}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-3 text-[14.5px] text-ink-soft">
+                Want one story instead?{' '}
+                <Link className="font-[550]" to="/following">
+                  Pick trackers
+                </Link>
+              </p>
+            </div>
+          ) : null}
+          {/* All Louisiana follows every place. */}
+          <AlertSignup
+            allowCadenceChoice
+            cadence="both"
+            targets={(scope === 'all' ? PLACES : [scope]).map((slug) => ({
+              targetType: 'jurisdiction',
+              targetKey: slug,
+            }))}
+          />
+        </div>
+      </div>
+    </section>
   )
 }
 
