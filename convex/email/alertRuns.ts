@@ -4,7 +4,7 @@ import { v } from 'convex/values'
 import { internal } from '../_generated/api'
 import type { ActionCtx } from '../_generated/server'
 import { env, internalAction } from '../_generated/server'
-import { instantEmail, weeklyEmail } from './alertEmails'
+import { instantBatchEmail, weeklyEmail } from './alertEmails'
 import type { Job } from './alerts'
 import { createOpaqueToken, decryptAddress, hashAccessToken } from './secrets'
 
@@ -40,14 +40,13 @@ async function runAlerts(
         const token = createOpaqueToken()
         const email =
           kind === 'instant_alert'
-            ? instantEmail(env.CONVEX_SITE_URL, item.receipts[0], token)
+            ? instantBatchEmail(env.CONVEX_SITE_URL, item.receipts, token)
             : weeklyEmail(env.CONVEX_SITE_URL, item.receipts, token)
         const ok = await ctx.runMutation(internal.email.alerts.deliver, {
           ...email,
           kind,
-          idempotencyKey: item.idempotencyKey,
+          deliveries: item.deliveries,
           subscriberId: item.subscriberId,
-          receiptIds: item.receipts.map((receipt) => receipt.receiptId),
           recipient: await decryptAddress(item.encryptedAddress),
           managementTokenHash: await hashAccessToken(token),
         })

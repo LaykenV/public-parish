@@ -192,6 +192,145 @@ describe('instant alerts', () => {
     expect(sent.map((mail) => mail.to)).toEqual(['both@example.com'])
   })
 
+  test('several hot receipts go out as one email, hottest first, and a rerun sends nothing', async () => {
+    const sent = stubAgentMail()
+    const env = await setup()
+    await addReceipt(env, 'warm-hot', 82)
+    await addReceipt(env, 'hottest', 95)
+    await addReceipt(env, 'hot', 88)
+    await addReceipt(env, 'routine', 40)
+    await addSubscriber(env, 'follower@example.com', 'instant')
+
+    expect(
+      await env.t.action(internal.email.alertRuns.sendInstantAlerts, {}),
+    ).toEqual({ sent: 1, skipped: 0 })
+    expect(
+      await env.t.action(internal.email.alertRuns.sendInstantAlerts, {}),
+    ).toEqual({ sent: 0, skipped: 0 })
+    await flush(env.t)
+
+    expect(sent).toHaveLength(1)
+    expect(sent[0].subject).toBe('3 new receipts: Headline hottest')
+    const text = sent[0].text
+    expect(text.indexOf('Headline hottest')).toBeLessThan(
+      text.indexOf('Headline hot\n'),
+    )
+    expect(text.indexOf('Headline hot\n')).toBeLessThan(
+      text.indexOf('Headline warm-hot'),
+    )
+    expect(text).toContain('Money line hot')
+    expect(text).toContain(`${SITE}/receipt/warm-hot`)
+    expect(text).not.toContain('Headline routine')
+    expect(text).toContain(
+      'Have a question about any of these? Just reply to this email.',
+    )
+    expect(sent[0].html).toContain('Public Parish alert')
+    const rows = await env.t.run(
+      async (ctx) => await ctx.db.query('emailDeliveries').take(10),
+    )
+    expect(rows).toHaveLength(3)
+    expect(rows.every((row) => row.receiptIds.length === 1)).toBe(true)
+  })
+
+  test('a receipt already sent under its own key is left out of the batch', async () => {
+    const sent = stubAgentMail()
+    const env = await setup()
+    const old = await addReceipt(env, 'already-sent', 95)
+    await addReceipt(env, 'new-hot', 85)
+    const subscriberId = await addSubscriber(
+      env,
+      'follower@example.com',
+      'instant',
+    )
+    await env.t.run(async (ctx) => {
+      await ctx.db.insert('emailDeliveries', {
+        idempotencyKey: `instant:${subscriberId}:${old}`,
+        subscriberId,
+        kind: 'instant_alert',
+        receiptIds: [old],
+        status: 'queued',
+        createdAt: 0,
+        updatedAt: 0,
+      })
+    })
+
+    expect(
+      await env.t.action(internal.email.alertRuns.sendInstantAlerts, {}),
+    ).toEqual({ sent: 1, skipped: 0 })
+    await flush(env.t)
+    expect(sent).toHaveLength(1)
+    expect(sent[0].subject).toBe('New receipt: Headline new-hot')
+    expect(sent[0].text).not.toContain('Headline already-sent')
+  })
+
+  test('a follower by place and by tracker gets each receipt once', async () => {
+    const sent = stubAgentMail()
+    const env = await setup()
+    const trackerId = await env.t.run(
+      async (ctx) =>
+        await ctx.db.insert('trackers', {
+          slug: 'rapides-taxes',
+          title: 'Rapides taxes',
+          jurisdictionSlug: 'rapides-parish',
+          category: 'taxes_fees',
+          summaryPlainEnglish: 'Taxes.',
+          totalDollarsLabel: 'No running total yet',
+          statusLabel: 'Watching for new records',
+          updatedAt: 0,
+        }),
+    )
+    const first = await addReceipt(env, 'hot-a', 90)
+    const second = await addReceipt(env, 'hot-b', 85)
+    await env.t.run(async (ctx) => {
+      for (const id of [first, second]) {
+        await ctx.db.patch('receipts', id, { trackerIds: [trackerId] })
+      }
+    })
+    const subscriberId = await addSubscriber(
+      env,
+      'follower@example.com',
+      'instant',
+    )
+    await env.t.run(async (ctx) => {
+      await ctx.db.insert('follows', {
+        subscriberId,
+        targetType: 'tracker',
+        targetKey: 'rapides-taxes',
+        cadence: 'instant',
+        createdAt: 0,
+        updatedAt: 0,
+      })
+    })
+
+    expect(
+      await env.t.action(internal.email.alertRuns.sendInstantAlerts, {}),
+    ).toEqual({ sent: 1, skipped: 0 })
+    await flush(env.t)
+    expect(sent).toHaveLength(1)
+    expect(sent[0].subject).toBe('2 new receipts: Headline hot-a')
+    const text = sent[0].text
+    expect(text.split('Headline hot-a').length - 1).toBe(1)
+    expect(text.split('Headline hot-b').length - 1).toBe(1)
+  })
+
+  test('past 10 receipts, the rest wait for a later email', async () => {
+    const sent = stubAgentMail()
+    const env = await setup()
+    for (let i = 0; i < 12; i += 1) {
+      await addReceipt(env, `hot-${i}`, 80 + i)
+    }
+    await addSubscriber(env, 'follower@example.com', 'instant')
+
+    expect(
+      await env.t.action(internal.email.alertRuns.sendInstantAlerts, {}),
+    ).toEqual({ sent: 2, skipped: 0 })
+    await flush(env.t)
+    expect(sent.map((mail) => mail.subject)).toEqual([
+      '10 new receipts: Headline hot-11',
+      '2 new receipts: Headline hot-1',
+    ])
+  })
+
   test('links, the manage link, and the logo use PUBLIC_SITE_URL', async () => {
     vi.stubEnv('PUBLIC_SITE_URL', 'https://www.publicparish.com')
     const sent = stubAgentMail()
