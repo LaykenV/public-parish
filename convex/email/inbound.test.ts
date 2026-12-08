@@ -347,8 +347,20 @@ describe('reply to ask', () => {
   test('a sender gets five answers an hour, then silence', async () => {
     const { replies, modelCalls } = stubNetwork(() => generalAnswer())
     const env = await setup()
-    for (let index = 0; index < 6; index += 1) {
-      await receive(env.t, message())
+    // The limiter picks a random start for its one-hour window, and
+    // receive() runs every timer, which moves the fake clock about 90
+    // seconds a message. Left alone, the sixth message sometimes landed in
+    // a new window and got an answer. Start the window at its worst point
+    // and put the clock back after each message, so all six share it.
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.9999)
+    const start = Date.now()
+    try {
+      for (let index = 0; index < 6; index += 1) {
+        await receive(env.t, message())
+        vi.setSystemTime(start)
+      }
+    } finally {
+      random.mockRestore()
     }
     expect(modelCalls).toHaveLength(5)
     expect(replies).toHaveLength(5)
