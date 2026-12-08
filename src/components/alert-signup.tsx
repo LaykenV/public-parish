@@ -35,8 +35,9 @@ const CADENCE_SHORT: Record<Cadence, string> = {
 const ROW = 'flex min-h-[104px] flex-col gap-2 sm:min-h-12 sm:flex-row'
 const LINE =
   'mt-1 flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[14.5px]'
-const QUIET_BUTTON =
-  'inline-flex min-h-11 items-center font-[550] text-ink-soft underline decoration-line-strong underline-offset-4 hover:text-violet'
+const QUIET_BASE =
+  'inline-flex min-h-11 items-center font-[550] underline decoration-line-strong underline-offset-4 hover:text-violet'
+const QUIET_BUTTON = `${QUIET_BASE} text-ink-soft`
 
 function SubmitButton({
   busy,
@@ -302,7 +303,7 @@ export function AlertSignup({
           </p>
           <span className="flex flex-none">
             <button
-              className={`${QUIET_BUTTON} ${needsNewCode ? 'text-violet' : ''}`}
+              className={`${QUIET_BASE} ${needsNewCode ? 'text-violet' : 'text-ink-soft'}`}
               disabled={busy}
               onClick={() => void sendCode(step.targets, step.cadence)}
               type="button"
