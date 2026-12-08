@@ -225,16 +225,11 @@ test('the picker searches all 64 parishes and opens a tracked one', async ({
   ).toBeVisible()
   await expect(picker.getByText('Coming soon')).toBeVisible()
 
-  // A parish with no receipts yet is listed, not clickable.
+  // A parish with no receipts yet offers alerts, not a feed.
   await search.fill('st tammany')
-  await expect(picker.getByRole('option')).toHaveText(['St. Tammany'])
-  await expect(picker.getByRole('option')).toHaveAttribute(
-    'aria-disabled',
-    'true',
-  )
-  await search.press('Enter')
-  await expect(picker).toBeVisible()
-  await expect(page).not.toHaveURL(/place=/)
+  await expect(picker.getByRole('option')).toHaveText([
+    /^St\. Tammany\s*Get alerts$/,
+  ])
 
   await search.fill('rap')
   await expect(picker.getByRole('option')).toHaveText([/^Rapides\s*\d+/])
@@ -668,6 +663,91 @@ test('the home alert card names its place and can change it', async ({
     targetType: 'jurisdiction',
     targetKey: 'lafayette-parish',
   })
+})
+
+test('a parish with no receipts yet shows its alert signup in place of receipts', async ({
+  page,
+}) => {
+  const errors = watchErrors(page)
+  const actions = await holdActions(page)
+  await page.goto('/')
+  const hero = page.getByRole('region', { name: 'Introduction' })
+  await hero.getByRole('button', { name: TRIGGER_ALL }).click()
+  const picker = page.getByRole('dialog', { name: 'Choose your parish' })
+  const search = picker.getByPlaceholder('Search all 64 Louisiana parishes…')
+  await search.fill('st tammany')
+  await search.press('Enter')
+  await expect(picker).toHaveCount(0)
+  await expect(page).toHaveURL(/place=st-tammany-parish/)
+
+  const receipts = page.locator('#receipts')
+  await expect(receipts.getByText('Showing St. Tammany Parish')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Receipts' })).toHaveCount(0)
+  const card = page.locator('section').filter({
+    has: page.getByRole('heading', {
+      name: 'No records from St. Tammany Parish yet. Get an email when we add it.',
+    }),
+  })
+  await expect(card.getByTestId('alert-summary')).toContainText(
+    'St. Tammany Parish',
+  )
+  await card.getByLabel('Email address').fill('resident@example.com')
+  await card.getByRole('button', { name: 'Get alerts' }).click()
+  await expect.poll(() => actions.length).toBe(1)
+  const sent = JSON.parse(actions[0]) as {
+    args: Array<Record<string, unknown>>
+  }
+  expect(sent.args[0]).toMatchObject({
+    targetType: 'jurisdiction',
+    targetKey: 'st-tammany-parish',
+  })
+
+  // Its question goes to all of Louisiana, since it has no receipts.
+  await hero.getByLabel('Ask a question').fill('What is new with roads?')
+  await hero.getByRole('button', { name: 'Ask' }).click()
+  await expect(page).toHaveURL(/\/ask\?q=/)
+  await expect(page).not.toHaveURL(/place=/)
+  expect(errors).toEqual([])
+})
+
+test('/following can add a parish with no receipts yet', async ({ page }) => {
+  await page.goto('/following?place=st-tammany-parish')
+  const places = page.getByRole('group', { name: 'Places' })
+  await expect(
+    places.getByRole('checkbox', { name: /^St\. Tammany Parish/ }),
+  ).toBeChecked()
+  await expect(places.getByText('No records yet.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Get alerts' })).toBeEnabled()
+
+  const add = page.getByLabel('Don’t see your parish?')
+  await add.selectOption('winn-parish')
+  await expect(
+    places.getByRole('checkbox', { name: /^Winn Parish/ }),
+  ).toBeChecked()
+
+  // One signup saves 13 picks at most, so a 14th turns the button off.
+  for (const parish of [
+    'acadia',
+    'allen',
+    'ascension',
+    'assumption',
+    'avoyelles',
+    'beauregard',
+    'bienville',
+    'bossier',
+    'caddo',
+    'calcasieu',
+    'caldwell',
+  ]) {
+    await add.selectOption(`${parish}-parish`)
+  }
+  await expect(places.getByRole('checkbox', { checked: true })).toHaveCount(13)
+  await expect(page.getByRole('button', { name: 'Get alerts' })).toBeEnabled()
+  await add.selectOption('cameron-parish')
+  await expect(page.getByRole('button', { name: 'Get alerts' })).toBeDisabled()
+  await expect(
+    page.getByText('Pick up to 13 places and trackers at a time.'),
+  ).toBeVisible()
 })
 
 test('/following offers all three cadences and starts on Both', async ({

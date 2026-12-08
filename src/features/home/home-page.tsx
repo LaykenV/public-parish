@@ -11,9 +11,10 @@ import { AlertSignup } from '../../components/alert-signup'
 import { EntryPlaceholders, ReceiptEntry } from '../../components/receipt-entry'
 import { Section } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
-import { PLACES, PLACE_LABELS, describeTracked } from '../../lib/labels'
+import { PLACE_LABELS, describeTracked } from '../../lib/labels'
 import { SEEDED_FEATURED } from './featured-trackers'
 import type { Overview } from './overview'
+import { placeView, trackedParishes } from './parishes'
 import { TopicStrip } from './topic-strip'
 import { useHomeFilters } from './use-home-filters'
 
@@ -29,6 +30,8 @@ export function HomePage({
   topic: ReceiptCategory | undefined
 }) {
   const { overview, summary, activeTopic, show } = useHomeFilters(place, topic)
+  const live = overview?.places.map((entry) => entry.jurisdictionSlug)
+  const view = placeView(place, live, overview?.capped ?? false)
 
   return (
     <>
@@ -65,16 +68,27 @@ export function HomePage({
             </button>
           </p>
         ) : null}
-        <Feed place={place} topic={activeTopic}>
-          <TopicStrip
-            onTopic={(next) => show({ place, topic: next })}
-            summary={summary}
-            topic={activeTopic}
-          />
-        </Feed>
+        {view === 'feed' ? (
+          <Feed place={place} topic={activeTopic}>
+            <TopicStrip
+              onTopic={(next) => show({ place, topic: next })}
+              summary={summary}
+              topic={activeTopic}
+            />
+          </Feed>
+        ) : view === 'waiting' ? (
+          <Section className="" title="Receipts">
+            <EntryPlaceholders />
+          </Section>
+        ) : null}
       </div>
 
-      <AlertsCard place={place} />
+      {/* A parish with no receipts yet shows the signup in their place. */}
+      <AlertsCard
+        covered={['louisiana', ...trackedParishes(live)]}
+        place={place}
+        soon={view === 'soon'}
+      />
     </>
   )
 }
@@ -143,10 +157,9 @@ function TrackerCards({ overview }: { overview: Overview | undefined }) {
   )
 }
 
-// The alert scope: every place, or one. "all" follows all of them.
+// The alert scope: every place with receipts, or one place. "all" follows
+// each covered place, not the parishes with no source yet.
 type AlertScope = JurisdictionSlug | 'all'
-
-const SCOPE_OPTIONS: ReadonlyArray<AlertScope> = ['all', ...PLACES]
 
 function scopeLabel(scope: AlertScope): string {
   return scope === 'all' ? 'All Louisiana' : PLACE_LABELS[scope]
@@ -154,7 +167,17 @@ function scopeLabel(scope: AlertScope): string {
 
 // The email signup at the bottom of the home page. It starts on the place
 // the hero card picked, says so, and lets the reader switch places here.
-function AlertsCard({ place }: { place: JurisdictionSlug | undefined }) {
+function AlertsCard({
+  place,
+  covered,
+  soon,
+}: {
+  place: JurisdictionSlug | undefined
+  // Statewide, then the parishes with receipts.
+  covered: Array<JurisdictionSlug>
+  // The picked parish has no receipts yet, so this card stands in for them.
+  soon: boolean
+}) {
   const fromHero: AlertScope = place ?? 'all'
   const [picked, setPicked] = useState<{ from: AlertScope; scope: AlertScope }>(
     { from: fromHero, scope: fromHero },
@@ -162,26 +185,46 @@ function AlertsCard({ place }: { place: JurisdictionSlug | undefined }) {
   // A new place in the hero resets the scope to match it.
   if (picked.from !== fromHero) setPicked({ from: fromHero, scope: fromHero })
   const scope = picked.from === fromHero ? picked.scope : fromHero
+  // A parish with no receipts yet gets a pill while the hero has it picked.
+  const options: Array<AlertScope> = [
+    'all',
+    ...covered,
+    ...(place === undefined || covered.includes(place) ? [] : [place]),
+  ]
 
   return (
-    <section className="panel-violet mt-14 px-5 py-10 sm:mt-20 sm:px-10 sm:py-14">
+    <section
+      className={`panel-violet px-5 py-10 sm:px-10 sm:py-14 ${soon ? '' : 'mt-14 sm:mt-20'}`}
+    >
       <div className="mx-auto max-w-[520px] text-center">
         <h2 className="title-section">
-          Get an email when something big drops
-          {scope === 'all'
-            ? ' in your parish'
-            : scope === 'louisiana'
-              ? ' statewide'
-              : ` in ${PLACE_LABELS[scope]}`}
-          .
+          {soon && scope === place ? (
+            <>
+              No records from {PLACE_LABELS[scope]} yet. Get an email when we
+              add it.
+            </>
+          ) : (
+            <>
+              Get an email when something big drops
+              {scope === 'all'
+                ? ' in your parish'
+                : scope === 'louisiana'
+                  ? ' statewide'
+                  : ` in ${PLACE_LABELS[scope]}`}
+              .
+            </>
+          )}
         </h2>
         <div className="mt-6">
           {/* All Louisiana follows every place. */}
+          {/* A new place in the hero starts a new signup, so "You are signed
+              up" never sits under a parish the reader did not follow. */}
           <AlertSignup
             allowCadenceChoice
             cadence="both"
+            key={fromHero}
             scopeLabel={scopeLabel(scope)}
-            targets={(scope === 'all' ? PLACES : [scope]).map((slug) => ({
+            targets={(scope === 'all' ? covered : [scope]).map((slug) => ({
               targetType: 'jurisdiction',
               targetKey: slug,
             }))}
@@ -193,7 +236,7 @@ function AlertsCard({ place }: { place: JurisdictionSlug | undefined }) {
                 className="flex flex-wrap gap-2"
                 role="group"
               >
-                {SCOPE_OPTIONS.map((option) => (
+                {options.map((option) => (
                   <button
                     aria-pressed={option === scope}
                     className="scope-pill"

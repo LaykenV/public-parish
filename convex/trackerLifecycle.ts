@@ -202,12 +202,19 @@ export function validateProposal(
       reason: `The phrases match ${matched.length} recent receipts, which is not enough for a story.`,
     }
   }
+  // Every parish is a valid slug, so the model can name one no receipt came
+  // from. A tracker is a parish story only when its receipts share that
+  // parish. Anything else is statewide.
+  const shared = matched.every(
+    (receipt) => receipt.jurisdictionSlug === proposal.jurisdictionSlug,
+  )
   return {
     ok: true,
     proposal: {
       ...proposal,
       slug,
       title,
+      jurisdictionSlug: shared ? proposal.jurisdictionSlug : 'louisiana',
       summaryPlainEnglish: summary,
       phrases,
     },

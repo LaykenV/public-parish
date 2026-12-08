@@ -31,8 +31,10 @@ export function receiptCount(
 }
 
 // The place chooser on the home card. It lists the places with receipts,
-// then every other Louisiana parish as coming soon. A popover on a desktop,
-// a sheet on a phone, where it is the only place control on the card.
+// then every other Louisiana parish as coming soon. Picking one of those
+// shows the alert signup for it, so a reader can follow a parish before it
+// has a source. A popover on a desktop, a sheet on a phone, where it is the
+// only place control on the card.
 export function ParishPicker({
   place,
   tracked,
@@ -60,10 +62,15 @@ export function ParishPicker({
   const optionId = (key: string) => `${id}-opt-${key}`
 
   const rows = pickerRows(query, tracked)
-  const activeKey = rows.tracked.some((row) => rowKey(row.place) === active)
-    ? active
-    : null
-  const current = receiptCount(overview, place)
+  // Every row the arrow keys can land on, top to bottom.
+  const keys: Array<string> = [
+    ...rows.tracked.map((row) => rowKey(row.place)),
+    ...rows.soon.map((row) => row.place),
+  ]
+  const activeKey = active !== null && keys.includes(active) ? active : null
+  // A picked parish with no receipts shows its name alone, not "0".
+  const counted = receiptCount(overview, place)
+  const current = place && counted?.receipts === 0 ? undefined : counted
 
   const close = (refocus = false) => {
     setOpen(false)
@@ -149,13 +156,13 @@ export function ParishPicker({
   }
 
   const move = (step: 1 | -1 | 'first' | 'last') => {
-    if (rows.tracked.length === 0) return
-    const at = rows.tracked.findIndex((row) => rowKey(row.place) === activeKey)
-    let next = step === 'first' ? 0 : rows.tracked.length - 1
-    if (step === 1) next = (at + 1) % rows.tracked.length
-    if (step === -1) next = at <= 0 ? rows.tracked.length - 1 : at - 1
+    if (keys.length === 0) return
+    const at = activeKey === null ? -1 : keys.indexOf(activeKey)
+    let next = step === 'first' ? 0 : keys.length - 1
+    if (step === 1) next = (at + 1) % keys.length
+    if (step === -1) next = at <= 0 ? keys.length - 1 : at - 1
     follow.current = true
-    setActive(rowKey(rows.tracked[next].place))
+    setActive(keys[next])
   }
 
   const onInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -170,7 +177,9 @@ export function ParishPicker({
       const row = rows.tracked.find(
         (entry) => rowKey(entry.place) === activeKey,
       )
-      if (row) choose(row.place)
+      if (row) return choose(row.place)
+      const soon = rows.soon.find((entry) => entry.place === activeKey)
+      if (soon) choose(soon.place)
     }
   }
 
@@ -259,7 +268,8 @@ export function ParishPicker({
                 enterKeyHint="search"
                 onChange={(event) => {
                   const typed = event.target.value
-                  const first = pickerRows(typed, tracked).tracked.at(0)
+                  const found = pickerRows(typed, tracked)
+                  const first = found.tracked.at(0) ?? found.soon.at(0)
                   setQuery(typed)
                   setActive(typed.trim() && first ? rowKey(first.place) : null)
                   if (list.current) list.current.scrollTop = 0
@@ -349,19 +359,23 @@ export function ParishPicker({
                       {rows.soon.length}
                     </span>
                   </p>
-                  {rows.soon.map((name) => (
-                    <div
-                      aria-disabled="true"
-                      aria-selected="false"
-                      className="opt is-soon"
-                      key={name}
+                  {rows.soon.map((row) => (
+                    <button
+                      aria-selected={row.place === place}
+                      className={`opt is-soon ${row.place === activeKey ? 'is-active' : ''}`}
+                      id={optionId(row.place)}
+                      key={row.place}
+                      onClick={() => choose(row.place)}
                       role="option"
+                      tabIndex={-1}
+                      type="button"
                     >
                       <span aria-hidden="true" className="opt-dot" />
                       <span className="opt-name">
-                        <Marked name={name} query={query} />
+                        <Marked name={row.name} query={query} />
                       </span>
-                    </div>
+                      <span className="opt-count">Get alerts</span>
+                    </button>
                   ))}
                 </div>
               ) : null}

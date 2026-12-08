@@ -37,6 +37,10 @@ export function HomeHero({
   const quick: Array<JurisdictionSlug> = (
     ['louisiana', ...tracked] as const
   ).slice(0, QUICK_LIMIT)
+  const askPlace =
+    place === 'louisiana' || (place && tracked.includes(place))
+      ? place
+      : undefined
   const question = useRef<HTMLInputElement>(null)
   useThemeColor(BAND_TOP)
 
@@ -97,7 +101,9 @@ export function HomeHero({
               }
               void navigate({
                 to: '/ask',
-                search: { q: asked, ...(place ? { place } : {}) },
+                // A parish with no receipts has nothing to answer from, so
+                // its question goes to all of Louisiana.
+                search: { q: asked, ...(askPlace ? { place: askPlace } : {}) },
               })
             }}
             role="search"

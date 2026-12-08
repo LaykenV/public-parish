@@ -107,6 +107,23 @@ describe('email verification', () => {
     expect(subscriber.state).toBe('pending')
   })
 
+  test('a parish with no source yet can be followed, and a made-up place cannot', async () => {
+    stubAgentMail(200)
+    const t = setup()
+    const follow = (targetKey: string) =>
+      t.action(api.email.subscriptions.requestEmailFollow, {
+        email: ADDRESS,
+        targetType: 'jurisdiction',
+        targetKey,
+        cadence: 'weekly',
+      })
+    const { challengeId } = await follow('st-tammany-parish')
+    expect(challengeId).toEqual(expect.any(String))
+    await expect(follow('harris-county')).rejects.toThrow(
+      'That is not a Louisiana parish.',
+    )
+  })
+
   test('a rejected send reports failed, not sent', async () => {
     stubAgentMail(400)
     const t = setup()

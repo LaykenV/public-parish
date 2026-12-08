@@ -236,4 +236,14 @@ describe('home feed', () => {
     })
     expect(lafayette.page.map((receipt) => receipt.slug)).toEqual(['e'])
   })
+
+  test('a parish with no source yet has an empty feed, not an error', async () => {
+    const { t } = await setup()
+    const winn = await t.query(api.receipts.public.feed, {
+      jurisdictionSlug: 'winn-parish',
+      paginationOpts: { numItems: 20, cursor: null },
+    })
+    expect(winn.page).toEqual([])
+    expect(winn.isDone).toBe(true)
+  })
 })
