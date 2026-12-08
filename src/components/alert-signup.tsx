@@ -34,9 +34,9 @@ const CADENCE_SHORT: Record<Cadence, string> = {
 // across steps, so moving from email to code to done never shifts the page.
 const ROW = 'flex min-h-[104px] flex-col gap-2 sm:min-h-12 sm:flex-row'
 const LINE =
-  'mt-2 flex min-h-7 flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[14.5px]'
+  'mt-1 flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[14.5px]'
 const QUIET_BUTTON =
-  'font-[550] text-ink-soft underline decoration-line-strong underline-offset-4 hover:text-violet'
+  'inline-flex min-h-11 items-center font-[550] text-ink-soft underline decoration-line-strong underline-offset-4 hover:text-violet'
 
 function SubmitButton({
   busy,
@@ -208,7 +208,7 @@ export function AlertSignup({
     return (
       <div className="text-left" role="status">
         <div className={ROW}>
-          <div className="flex flex-1 items-center gap-3 rounded-[var(--radius-control)] border border-line bg-white px-4 py-3">
+          <div className="flex flex-1 items-center gap-3 rounded-[var(--radius-control)] border border-line bg-white px-4 py-3 sm:py-0">
             <span className="grid size-8 flex-none place-items-center rounded-full bg-verified text-white">
               <svg
                 aria-hidden="true"
@@ -240,7 +240,7 @@ export function AlertSignup({
             </p>
           ) : (
             <span className="text-ink-soft">
-              Reply to any alert to ask a question.
+              Questions? Reply to any alert.
             </span>
           )}
           <Link
@@ -248,7 +248,7 @@ export function AlertSignup({
             params={{ token: step.token }}
             to="/email/manage/$token"
           >
-            Manage alerts
+            Manage
           </Link>
         </div>
       </div>
@@ -263,15 +263,13 @@ export function AlertSignup({
         </label>
         <div className={ROW}>
           <input
+            aria-describedby={`${id}-code-note`}
             autoComplete="one-time-code"
             className={`field ${code ? 'font-[600] tracking-[0.28em] tabular-nums' : ''}`}
             id={`${id}-code`}
             inputMode="numeric"
             maxLength={6}
-            onChange={(event) => {
-              setCode(event.target.value.replace(/\D/g, ''))
-              if (error && !needsNewCode) setError(null)
-            }}
+            onChange={(event) => setCode(event.target.value.replace(/\D/g, ''))}
             pattern="[0-9]{6}"
             placeholder="6-digit code"
             ref={codeInputRef}
@@ -287,11 +285,18 @@ export function AlertSignup({
         </div>
         <div className={LINE}>
           {error ? (
-            <p className="font-[550] text-alert" role="alert">
+            <p
+              className="font-[550] text-alert"
+              id={`${id}-code-note`}
+              role="alert"
+            >
               {error}
             </p>
           ) : (
-            <p className="min-w-0 flex-1 truncate text-ink-soft">
+            <p
+              className="min-w-0 flex-1 text-ink-soft [overflow-wrap:anywhere]"
+              id={`${id}-code-note`}
+            >
               Sent to{' '}
               <span className="font-[600] text-ink">{email.trim()}</span>
             </p>
@@ -313,7 +318,7 @@ export function AlertSignup({
                 setNeedsNewCode(false)
                 goTo({ name: 'email' })
               }}
-              aria-label="Change email"
+              aria-label="Edit email"
               type="button"
             >
               Edit
