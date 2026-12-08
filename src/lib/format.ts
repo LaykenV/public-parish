@@ -49,7 +49,8 @@ const COMPACT_UNITS = [
 export function formatAmountCompact(amountUsd: number): string {
   const size = Math.abs(amountUsd)
   const unit = COMPACT_UNITS.find((candidate) => size >= candidate.size)
-  if (!unit) return whole.format(amountUsd)
+  // Under $1,000 the exact amount shows, so a $10.50 toll never reads $11.
+  if (!unit) return formatAmount(amountUsd)
   // Round down, so a total never reads higher than it is.
   const scaled = Math.floor((size / unit.size) * 10) / 10
   const sign = amountUsd < 0 ? '-' : ''

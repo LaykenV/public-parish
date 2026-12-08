@@ -44,6 +44,25 @@ describe('civicNotesFor', () => {
     ).toEqual(['open_meetings', 'lpsc'])
   })
 
+  test('a road question gets the roads note, not CPRA', () => {
+    expect(keys('Who decides which roads get paved in my parish?')).toEqual([
+      'roads',
+    ])
+  })
+
+  test('a flood question still gets the CPRA note', () => {
+    expect(keys('Who pays for levee and flood protection?')[0]).toBe('cpra')
+  })
+
+  test('the coastal_infra category alone brings no note', () => {
+    expect(
+      keys('Who pays for this?', {
+        text: 'Rapides Parish approves $67,252 for road paving',
+        categories: ['coastal_infra'],
+      }),
+    ).toEqual(['roads'])
+  })
+
   test('an off-topic question gets no note, and notes are capped', () => {
     expect(keys('What is the weather tomorrow?')).toEqual([])
     expect(

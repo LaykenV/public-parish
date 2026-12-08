@@ -389,7 +389,7 @@ function Marked({ name, query }: { name: string; query: string }) {
   )
 }
 
-function Chevron() {
+export function Chevron() {
   return (
     <svg aria-hidden="true" className="picker-chev" viewBox="0 0 16 16">
       <path

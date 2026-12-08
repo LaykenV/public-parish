@@ -1,6 +1,7 @@
 import { HeadContent, Scripts, createRootRoute } from '@tanstack/react-router'
-import { Suspense, lazy } from 'react'
+import { Suspense, lazy, useLayoutEffect, useState } from 'react'
 
+import { BOOT_ROUTE_SCRIPT, BootShell } from '../components/boot-shell'
 import { NotFound } from '../components/site-shell'
 import ConvexProvider from '../integrations/convex/provider'
 
@@ -23,7 +24,8 @@ export const Route = createRootRoute({
           'width=device-width, initial-scale=1, interactive-widget=resizes-content',
       },
       {
-        title: 'Public Parish | Understand what Louisiana’s government is deciding',
+        title:
+          'Public Parish | Understand what Louisiana’s government is deciding',
       },
       {
         name: 'description',
@@ -128,18 +130,29 @@ export const Route = createRootRoute({
 })
 
 function RootDocument({ children }: { children: React.ReactNode }) {
+  // The prerendered HTML and the first client render both hold the boot
+  // shell, so hydration matches. The layout effect swaps in the app before
+  // the browser paints again.
+  const [mounted, setMounted] = useState(false)
+  useLayoutEffect(() => setMounted(true), [])
   return (
-    <html lang="en">
+    // The boot script adds .pp-inner to <html> before hydration.
+    <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
+        <script dangerouslySetInnerHTML={{ __html: BOOT_ROUTE_SCRIPT }} />
       </head>
       <body>
-        <ConvexProvider>
-          {children}
-          <Suspense>
-            <Devtools />
-          </Suspense>
-        </ConvexProvider>
+        {mounted ? (
+          <ConvexProvider>
+            {children}
+            <Suspense>
+              <Devtools />
+            </Suspense>
+          </ConvexProvider>
+        ) : (
+          <BootShell />
+        )}
         <Scripts />
       </body>
     </html>

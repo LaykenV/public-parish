@@ -58,6 +58,7 @@ describe('formatAmountCompact', () => {
     [320_000, '$320K'],
     [999_999, '$999.9K'],
     [950, '$950'],
+    [10.5, '$10.50'],
     [0, '$0'],
   ])('%d shows as %s', (amount, shown) => {
     expect(formatAmountCompact(amount)).toBe(shown)
