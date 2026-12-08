@@ -702,7 +702,14 @@ export const repairFlagged = internalAction({
     } catch (error) {
       return await release(`Saving the repair failed: ${errorText(error)}`)
     }
-    if (slug === null) return { status: 'skipped' }
+    if (slug === null) {
+      // The models already ran, so this is not a skip.
+      return {
+        status: 'failed',
+        detail:
+          'The claim on this receipt was lost before the repair could be saved, so nothing was saved.',
+      }
+    }
     return {
       status: 'repaired',
       slug,
