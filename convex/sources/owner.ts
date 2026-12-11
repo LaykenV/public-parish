@@ -9,9 +9,10 @@ import {
   sourceCategory,
   sourceStatus,
 } from '../validators'
+import { configuredMonthlyCap, monthKeyFor } from './firecrawlLedger'
 import { SOURCES } from './registry'
 
-// Owner-only source functions. Both are gated by requireOwner.
+// Owner-only source functions. All are gated by requireOwner.
 
 const runView = v.object({
   startedAt: v.number(),
@@ -98,6 +99,32 @@ export const health = query({
       })
     }
     return rows
+  },
+})
+
+// Monthly Firecrawl fallback usage tracked on this deployment (local estimate
+// against FIRECRAWL_MONTHLY_CREDIT_CAP; direct PDF parses use 0 credits).
+export const firecrawlUsage = query({
+  args: { now: v.number() },
+  returns: v.object({
+    month: v.string(),
+    creditsCharged: v.number(),
+    callsCount: v.number(),
+    cap: v.number(),
+  }),
+  handler: async (ctx, args) => {
+    await requireOwner(ctx)
+    const month = monthKeyFor(args.now)
+    const row = await ctx.db
+      .query('firecrawlUsage')
+      .withIndex('by_month', (q) => q.eq('month', month))
+      .unique()
+    return {
+      month,
+      creditsCharged: row?.creditsCharged ?? 0,
+      callsCount: row?.callsCount ?? 0,
+      cap: configuredMonthlyCap(),
+    }
   },
 })
 

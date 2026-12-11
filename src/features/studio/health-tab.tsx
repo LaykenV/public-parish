@@ -16,6 +16,7 @@ export function HealthTab() {
   const sources = useQuery(api.sources.owner.health)
   // Queries never read the clock, so the tab keeps its own, a minute at a time.
   const [now, setNow] = useState(() => Date.now())
+  const firecrawl = useQuery(api.sources.owner.firecrawlUsage, { now })
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 60_000)
     return () => clearInterval(timer)
@@ -23,6 +24,17 @@ export function HealthTab() {
   return (
     <>
       <h2 className="title-section">Sources</h2>
+      {firecrawl ? (
+        <p className="mt-2 text-[14.5px] text-ink-soft">
+          Firecrawl Cloud fallback ({firecrawl.month}, deployment estimate):{' '}
+          <span className="font-[600] text-ink">
+            {firecrawl.creditsCharged} / {firecrawl.cap} credits
+          </span>{' '}
+          across {firecrawl.callsCount}{' '}
+          {firecrawl.callsCount === 1 ? 'fallback call' : 'fallback calls'}{' '}
+          (direct PDF parses use 0 credits).
+        </p>
+      ) : null}
       {sources === undefined ? (
         <div aria-busy="true" className="skeleton mt-4 h-40" />
       ) : (

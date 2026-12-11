@@ -3,6 +3,7 @@ import { usePaginatedQuery, useQuery } from 'convex/react'
 import { useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
+import { ALL_JURISDICTIONS_KEY } from '../../../convex/validators'
 import type {
   JurisdictionSlug,
   ReceiptCategory,
@@ -11,7 +12,7 @@ import { AlertSignup } from '../../components/alert-signup'
 import { EntryPlaceholders, ReceiptEntry } from '../../components/receipt-entry'
 import { Section } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
-import { PLACE_LABELS, describeTracked } from '../../lib/labels'
+import { PLACE_LABELS, parsePlace, describeTracked } from '../../lib/labels'
 import { SEEDED_FEATURED } from './featured-trackers'
 import type { Overview } from './overview'
 import { placeView, trackedParishes } from './parishes'
@@ -157,8 +158,7 @@ function TrackerCards({ overview }: { overview: Overview | undefined }) {
   )
 }
 
-// The alert scope: every place with receipts, or one place. "all" follows
-// each covered place, not the parishes with no source yet.
+// The alert scope: all Louisiana (one 'all' target), statewide, or one parish.
 type AlertScope = JurisdictionSlug | 'all'
 
 function scopeLabel(scope: AlertScope): string {
@@ -185,12 +185,19 @@ function AlertsCard({
   // A new place in the hero resets the scope to match it.
   if (picked.from !== fromHero) setPicked({ from: fromHero, scope: fromHero })
   const scope = picked.from === fromHero ? picked.scope : fromHero
-  // A parish with no receipts yet gets a pill while the hero has it picked.
-  const options: Array<AlertScope> = [
-    'all',
-    ...covered,
-    ...(place === undefined || covered.includes(place) ? [] : [place]),
-  ]
+  const coveredParishes = covered.filter((slug) => slug !== 'louisiana')
+  const useDropdown = coveredParishes.length > 5
+  const pillOptions: Array<AlertScope> = useDropdown
+    ? [
+        'all',
+        'louisiana',
+        ...(scope !== 'all' && scope !== 'louisiana' ? [scope] : []),
+      ]
+    : [
+        'all',
+        ...covered,
+        ...(place === undefined || covered.includes(place) ? [] : [place]),
+      ]
 
   return (
     <section
@@ -216,18 +223,19 @@ function AlertsCard({
           )}
         </h2>
         <div className="mt-6">
-          {/* All Louisiana follows every place. */}
-          {/* A new place in the hero starts a new signup, so "You are signed
-              up" never sits under a parish the reader did not follow. */}
+          {/* All Louisiana uses one first-class 'all' follow so it covers new
+              parishes automatically and never hits per-call follow limits. */}
           <AlertSignup
             allowCadenceChoice
             cadence="both"
             key={fromHero}
             scopeLabel={scopeLabel(scope)}
-            targets={(scope === 'all' ? covered : [scope]).map((slug) => ({
-              targetType: 'jurisdiction',
-              targetKey: slug,
-            }))}
+            targets={[
+              {
+                targetType: 'jurisdiction',
+                targetKey: scope === 'all' ? ALL_JURISDICTIONS_KEY : scope,
+              },
+            ]}
           >
             <div>
               <p className="mb-2 text-[15px] font-[600] text-ink">Where</p>
@@ -236,7 +244,7 @@ function AlertsCard({
                 className="flex flex-wrap gap-2"
                 role="group"
               >
-                {options.map((option) => (
+                {pillOptions.map((option) => (
                   <button
                     aria-pressed={option === scope}
                     className="scope-pill"
@@ -248,6 +256,30 @@ function AlertsCard({
                   </button>
                 ))}
               </div>
+              {useDropdown ? (
+                <select
+                  aria-label="Pick a parish"
+                  className="field mt-2"
+                  onChange={(event) => {
+                    const next = parsePlace(event.target.value)
+                    if (next) setPicked({ from: fromHero, scope: next })
+                  }}
+                  value={
+                    scope !== 'all' &&
+                    scope !== 'louisiana' &&
+                    coveredParishes.includes(scope)
+                      ? scope
+                      : ''
+                  }
+                >
+                  <option value="">Or pick a parish…</option>
+                  {coveredParishes.map((slug) => (
+                    <option key={slug} value={slug}>
+                      {PLACE_LABELS[slug]}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
               <p className="mt-3 text-[14.5px] text-ink-soft">
                 Want one story instead?{' '}
                 <Link className="font-[550]" to="/following">

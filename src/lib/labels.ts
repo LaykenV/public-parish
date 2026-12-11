@@ -84,6 +84,14 @@ export const PLACE_LABELS = Object.fromEntries(
   ]),
 ) as Record<JurisdictionSlug, string>
 
+// Human-readable name for any jurisdiction follow targetKey, including the
+// first-class 'all' key for All Louisiana alerts.
+export function followPlaceLabel(targetKey: string): string {
+  if (targetKey === 'all') return 'All Louisiana (statewide & every parish)'
+  const place = PLACES.find((slug) => slug === targetKey)
+  return place ? PLACE_LABELS[place] : targetKey
+}
+
 // Reads a ?place= value. Anything that is not Statewide or a parish is
 // dropped.
 export function parsePlace(value: unknown): JurisdictionSlug | undefined {

@@ -12,6 +12,7 @@ import {
   filmedStatus,
   heatSignal,
   jurisdictionSlug,
+  PARISH_SLUGS,
   receiptCategory,
   receiptStatus,
   storedCitation,
@@ -244,6 +245,24 @@ export const overview = query({
         if (figure > 0 && !tracker.seen.has(figure)) {
           tracker.seen.add(figure)
           tracker.dollars += figure
+        }
+      }
+    }
+    // When the overview hit its 500-receipt scan limit, do a cheap single-row
+    // existence check for any parish not yet seen so ParishPicker never hides
+    // a covered parish whose receipts sat below the top 500 by heat.
+    if (capped) {
+      for (const slug of PARISH_SLUGS) {
+        if (placeSources.has(slug)) continue
+        const found = await ctx.db
+          .query('receipts')
+          .withIndex('by_reviewState_and_jurisdictionSlug_and_publishedAt', (q) =>
+            q.eq('reviewState', 'verified').eq('jurisdictionSlug', slug),
+          )
+          .order('desc')
+          .first()
+        if (found && found.publishedAt !== undefined) {
+          placeSources.set(slug, new Set([found.sourceId]))
         }
       }
     }

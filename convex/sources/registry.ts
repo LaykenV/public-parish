@@ -4,19 +4,45 @@ import type { JurisdictionSlug, sourceCategory } from '../validators'
 
 // The sources Public Parish watches. This array is the source of truth;
 // sources/store:seed copies it into the `sources` table, keyed by slug.
-// Every listing was scouted by hand on 2026-12-06. See the notes on each.
+// Every listing was scouted live over HTTP. See the notes on each.
 
 type SourceCategory = Infer<typeof sourceCategory>
 
 // One place to look for new documents.
 // - html: a plain web page. Links whose "URL + link text" matches `match`
-//   are documents. `{year}` in the URL becomes the current year.
+//   are documents. `{year}` in the URL becomes the current year. Set
+//   `order: 'desc'` when the page lists oldest links first.
 // - lafayette_onbase: the JSON API behind apps.lafayettela.gov/obcouncil.
 // - lla_json: the Legislative Auditor's "new reports" JSON feed.
+// - legistar_json: Granicus/Legistar public Events JSON API.
+// - civicclerk_json: CivicClerk public Events OData JSON API.
 export type Listing =
-  | { kind: 'html'; label: string; url: string; match: RegExp }
+  | {
+      kind: 'html'
+      label: string
+      url: string
+      match: RegExp
+      order?: 'asc' | 'desc'
+    }
   | { kind: 'lafayette_onbase'; label: string; match: RegExp }
   | { kind: 'lla_json'; label: string }
+  | {
+      kind: 'legistar_json'
+      label: string
+      client: string
+      bodyFilter?: RegExp
+      includeMinutes?: boolean
+      lookbackDays?: number
+    }
+  | {
+      kind: 'civicclerk_json'
+      label: string
+      tenant: string
+      eventFilter?: RegExp
+      fileTypeFilter?: RegExp
+    }
+
+export type FirecrawlPolicy = 'auto' | 'never' | 'always'
 
 export type SourceConfig = {
   slug: string
@@ -24,10 +50,16 @@ export type SourceConfig = {
   jurisdictionSlug: JurisdictionSlug
   category: SourceCategory
   rootUrl: string
+  // Exact hostnames or explicit "*.domain.tld" strict-subdomain wildcards.
   allowedHosts: string[]
   cadenceHours: number
   // New documents fetched per run, across all listings.
   maxDocsPerRun: number
+  // 'auto' (default): try direct PDF extraction first (0 Firecrawl credits)
+  // and fall back to Firecrawl only on scanned PDFs, non-PDF HTML, or blocks.
+  // 'never': direct PDF only (never spends Firecrawl credits).
+  // 'always': always use Firecrawl (for JS-only or HTML-only sources).
+  firecrawl?: FirecrawlPolicy
   listings: Listing[]
 }
 
@@ -113,6 +145,222 @@ export const SOURCES: SourceConfig[] = [
         label: 'Planning Commission agendas',
         url: 'https://www.brla.gov/AgendaCenter/Planning-Commission-12',
         match: /\/ViewFile\/Agenda\/.* Planning Commission Agenda/i,
+      },
+    ],
+  },
+  {
+    // New Orleans City Council also regulates Entergy New Orleans electric and
+    // gas rates (outside LPSC jurisdiction). Legistar publishes born-digital
+    // agenda and minutes PDFs directly on cityofno.legistar1.com.
+    slug: 'orleans-parish',
+    name: 'New Orleans City Council',
+    jurisdictionSlug: 'orleans-parish',
+    category: 'parish',
+    rootUrl: 'https://council.nola.gov',
+    allowedHosts: [
+      'webapi.legistar.com',
+      'cityofno.legistar1.com',
+      'cityofno.legistar.com',
+    ],
+    cadenceHours: 24,
+    maxDocsPerRun: 3,
+    listings: [
+      {
+        kind: 'legistar_json',
+        label: 'City Council, Utility, and Budget meetings',
+        client: 'cityofno',
+        bodyFilter:
+          /City Council|Utility|Budget|Governmental Affairs|Public Works/i,
+        includeMinutes: true,
+        lookbackDays: 60,
+      },
+    ],
+  },
+  {
+    // Ascension Parish uses CivicClerk with a public OData Events API and
+    // direct born-digital PDF file streams keyed by fileId (so amended agendas
+    // receive a new fileId and URL).
+    slug: 'ascension-parish',
+    name: 'Ascension Parish Council',
+    jurisdictionSlug: 'ascension-parish',
+    category: 'parish',
+    rootUrl: 'https://ascensionparishla.portal.civicclerk.com',
+    allowedHosts: [
+      'ascensionparishla.api.civicclerk.com',
+      'ascensionparishla.portal.civicclerk.com',
+    ],
+    cadenceHours: 24,
+    maxDocsPerRun: 3,
+    listings: [
+      {
+        kind: 'civicclerk_json',
+        label: 'Parish Council, Finance, and Planning agendas',
+        tenant: 'ascensionparishla',
+        eventFilter: /Council|Finance|Planning|Strategic|Utilities|Drainage/i,
+        fileTypeFilter: /^(?:Agenda|Minutes)$/i,
+      },
+    ],
+  },
+  {
+    slug: 'livingston-parish',
+    name: 'Livingston Parish Council',
+    jurisdictionSlug: 'livingston-parish',
+    category: 'parish',
+    rootUrl: 'https://www.livingstonparishcouncil.com',
+    allowedHosts: ['www.livingstonparishcouncil.com'],
+    cadenceHours: 24,
+    maxDocsPerRun: 2,
+    listings: [
+      {
+        kind: 'html',
+        label: 'Parish Council agendas and minutes',
+        url: 'https://www.livingstonparishcouncil.com/AgendaCenter',
+        match: /\/AgendaCenter\/ViewFile\/(?:Agenda|Minutes)\/_\d{8}-\d+(?:\s|$)/i,
+      },
+    ],
+  },
+  {
+    // Vermilion Parish Police Jury posts chronological PDFs on vppj.org,
+    // including local council agendas and SpaceX public notices.
+    slug: 'vermilion-parish',
+    name: 'Vermilion Parish Police Jury',
+    jurisdictionSlug: 'vermilion-parish',
+    category: 'parish',
+    rootUrl: 'https://www.vppj.org',
+    allowedHosts: ['www.vppj.org', 'vppj.org'],
+    cadenceHours: 48,
+    maxDocsPerRun: 2,
+    listings: [
+      {
+        kind: 'html',
+        label: 'Police Jury agendas and notices',
+        url: 'https://www.vppj.org/',
+        match:
+          /\/PDFforms\/(?:Agendas\/.*(?:Agenda|Minutes)|Notices\/.*(?:SpaceX|Meeting|Hearing|Tax|Millage|Budget)).*\.pdf/i,
+        order: 'desc',
+      },
+    ],
+  },
+  {
+    // City of Lake Charles Council (Calcasieu Parish, SW Louisiana LNG and
+    // industrial corridor). CivicClerk publishes direct born-digital PDFs.
+    slug: 'calcasieu-lake-charles',
+    name: 'City of Lake Charles Council',
+    jurisdictionSlug: 'calcasieu-parish',
+    category: 'parish',
+    rootUrl: 'https://lakecharlesla.portal.civicclerk.com',
+    allowedHosts: [
+      'lakecharlesla.api.civicclerk.com',
+      'lakecharlesla.portal.civicclerk.com',
+    ],
+    cadenceHours: 24,
+    maxDocsPerRun: 2,
+    listings: [
+      {
+        kind: 'civicclerk_json',
+        label: 'City Council and Planning agendas and minutes',
+        tenant: 'lakecharlesla',
+        eventFilter: /City Council|Planning & Zoning/i,
+        fileTypeFilter: /^(?:Agenda|Minutes)$/i,
+      },
+    ],
+  },
+  {
+    slug: 'tangipahoa-parish',
+    name: 'Tangipahoa Parish Council',
+    jurisdictionSlug: 'tangipahoa-parish',
+    category: 'parish',
+    rootUrl: 'https://tangipahoaparishla.portal.civicclerk.com',
+    allowedHosts: [
+      'tangipahoaparishla.api.civicclerk.com',
+      'tangipahoaparishla.portal.civicclerk.com',
+    ],
+    cadenceHours: 24,
+    maxDocsPerRun: 2,
+    listings: [
+      {
+        kind: 'civicclerk_json',
+        label: 'Parish Council and district agendas',
+        tenant: 'tangipahoaparishla',
+        eventFilter: /Council|Fire Protection|Finance|Planning/i,
+        fileTypeFilter: /^(?:Agenda|Minutes)$/i,
+      },
+    ],
+  },
+  {
+    // Administrative Council agenda packets are 80-250 MiB, so watch the
+    // compact (~150 KiB) born-digital Minutes PDFs that record actual votes.
+    slug: 'bossier-city',
+    name: 'Bossier City Council',
+    jurisdictionSlug: 'bossier-parish',
+    category: 'parish',
+    rootUrl: 'https://www.bossiercity.org',
+    allowedHosts: ['www.bossiercity.org'],
+    cadenceHours: 24,
+    maxDocsPerRun: 2,
+    listings: [
+      {
+        kind: 'html',
+        label: 'Bossier City Council minutes',
+        url: 'https://www.bossiercity.org/AgendaCenter/Administrative-Council-11',
+        match: /\/AgendaCenter\/ViewFile\/Minutes\/_\d{8}-\d+(?:\s|$)/i,
+      },
+    ],
+  },
+  {
+    slug: 'st-bernard-parish',
+    name: 'St. Bernard Parish Council',
+    jurisdictionSlug: 'st-bernard-parish',
+    category: 'parish',
+    rootUrl: 'https://www.sbpg.net',
+    allowedHosts: ['www.sbpg.net'],
+    cadenceHours: 24,
+    maxDocsPerRun: 2,
+    listings: [
+      {
+        kind: 'html',
+        label: 'Parish Council agendas and minutes',
+        url: 'https://www.sbpg.net/AgendaCenter',
+        match:
+          /\/AgendaCenter\/ViewFile\/(?:Agenda|Minutes)\/_\d{8}-\d+ .*Council meeting/i,
+      },
+    ],
+  },
+  {
+    slug: 'plaquemines-parish',
+    name: 'Plaquemines Parish Council',
+    jurisdictionSlug: 'plaquemines-parish',
+    category: 'parish',
+    rootUrl: 'https://www.plaqueminesparish.gov',
+    allowedHosts: ['www.plaqueminesparish.gov'],
+    cadenceHours: 48,
+    maxDocsPerRun: 2,
+    listings: [
+      {
+        kind: 'html',
+        label: 'Parish Council agendas',
+        url: 'https://www.plaqueminesparish.gov/AgendaCenter',
+        match:
+          /\/AgendaCenter\/ViewFile\/(?:Agenda|Minutes)\/_\d{8}-\d+ (?!.*CANCELED).*Council Meeting/i,
+      },
+    ],
+  },
+  {
+    slug: 'ouachita-west-monroe',
+    name: 'City of West Monroe Board of Aldermen',
+    jurisdictionSlug: 'ouachita-parish',
+    category: 'parish',
+    rootUrl: 'https://www.cityofwestmonroe.com',
+    allowedHosts: ['www.cityofwestmonroe.com'],
+    cadenceHours: 48,
+    maxDocsPerRun: 2,
+    listings: [
+      {
+        kind: 'html',
+        label: 'Board of Aldermen agendas and minutes',
+        url: 'https://www.cityofwestmonroe.com/AgendaCenter',
+        match:
+          /\/AgendaCenter\/ViewFile\/(?:Agenda|Minutes)\/_\d{8}-\d+ .*Board of Aldermen/i,
       },
     ],
   },
@@ -210,6 +458,27 @@ export const SOURCES: SourceConfig[] = [
         label: 'Meeting files',
         url: 'https://jlcb.legis.la.gov/default_Archives{year}.aspx',
         match: /\/Docs\/\d{4}\/.+\.pdf .*Meeting File/i,
+      },
+    ],
+  },
+  {
+    // Approves parish, city, school-board, and state bond issues and local
+    // tax/millage elections statewide. Wix hosts the born-digital agenda
+    // packets on per-bucket *.usrfiles.com subdomains.
+    slug: 'state-bond-commission',
+    name: 'Louisiana State Bond Commission',
+    jurisdictionSlug: 'louisiana',
+    category: 'budget',
+    rootUrl: 'https://www.treasury.la.gov/download-agenda',
+    allowedHosts: ['www.treasury.la.gov', '*.usrfiles.com'],
+    cadenceHours: 48,
+    maxDocsPerRun: 2,
+    listings: [
+      {
+        kind: 'html',
+        label: 'Commission agendas and packets',
+        url: 'https://www.treasury.la.gov/download-agenda',
+        match: /\.pdf\b/i,
       },
     ],
   },

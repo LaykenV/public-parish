@@ -418,6 +418,12 @@ export const retrieve = internalQuery({
 
     if (parsed.terms.length > 0) {
       add(await search(parsed.terms, place), { searched: true })
+      // When no explicit page scope was passed, also search across all
+      // jurisdictions so statewide records about a parish (e.g. LPSC, ITEP,
+      // LLA, State Bond Commission) still surface alongside local receipts.
+      if (scope === undefined && place !== undefined) {
+        add(await search(parsed.terms, undefined), { searched: true })
+      }
       for (const term of signalTerms(parsed.terms)) {
         add(await search(term, scope), { term: true })
       }

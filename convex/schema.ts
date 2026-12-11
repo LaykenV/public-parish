@@ -5,6 +5,7 @@ import {
   aiCallOutcome,
   aiPurpose,
   aiRoute,
+  documentFetchMethod,
   emailDeliveryKind,
   emailDeliveryStatus,
   emailSubscriberState,
@@ -63,6 +64,10 @@ export default defineSchema({
     extractedTextTruncated: v.boolean(),
     publishedDate: v.optional(v.string()),
     fetchedAt: v.number(),
+    fetchMethod: v.optional(documentFetchMethod),
+    firecrawlCredits: v.optional(v.number()),
+    parsedPages: v.optional(v.number()),
+    emptyPages: v.optional(v.number()),
     status: sourceDocumentStatus,
     statusDetail: v.optional(v.string()),
     // The run that holds the document while status is 'extracting'. A claim
@@ -85,6 +90,8 @@ export default defineSchema({
     startedAt: v.number(),
     finishedAt: v.optional(v.number()),
     docsFound: v.number(),
+    pendingFetches: v.optional(v.number()),
+    failedFetches: v.optional(v.number()),
     receiptsCreated: v.number(),
     // Filled in as each stored document finishes the receipt pipeline.
     receiptCounts: v.optional(
@@ -97,6 +104,32 @@ export default defineSchema({
     status: ingestionRunStatus,
     error: v.optional(v.string()),
   }).index('by_sourceId_and_startedAt', ['sourceId', 'startedAt']),
+
+  // Tracks in-flight, duplicate, and backed-off failed document URLs per
+  // source so overlapping runs never double-fetch a URL and stuck/dead URLs
+  // cannot starve a source or burn Firecrawl credits every day.
+  sourceFetchAttempts: defineTable({
+    sourceId: v.id('sources'),
+    url: v.string(),
+    outcome: v.union(
+      v.literal('in_flight'),
+      v.literal('duplicate'),
+      v.literal('failed'),
+    ),
+    attempts: v.number(),
+    retryAfter: v.number(),
+    lastError: v.optional(v.string()),
+    updatedAt: v.number(),
+  }).index('by_sourceId_and_url', ['sourceId', 'url']),
+
+  // Monthly Firecrawl Cloud credit ledger for reserve-then-settle budgeting.
+  // Tracks this deployment's estimated usage against FIRECRAWL_MONTHLY_CREDIT_CAP.
+  firecrawlUsage: defineTable({
+    month: v.string(),
+    creditsCharged: v.number(),
+    callsCount: v.number(),
+    updatedAt: v.number(),
+  }).index('by_month', ['month']),
 
   // Core product
 

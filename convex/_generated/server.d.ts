@@ -44,6 +44,7 @@ type Env = {
   readonly EMAIL_ADDRESS_HMAC_KEY: string | undefined;
   readonly EMAIL_ENCRYPTION_KEY: string | undefined;
   readonly FIRECRAWL_API_KEY: string | undefined;
+  readonly FIRECRAWL_MONTHLY_CREDIT_CAP: string | undefined;
   readonly GEMINI_API_KEY: string | undefined;
   readonly MODEL_DECISION_ID: string | undefined;
   readonly MODEL_PRIMARY_ID: string | undefined;

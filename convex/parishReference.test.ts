@@ -29,4 +29,17 @@ describe('curated parish reference notes', () => {
     )
     expect(notes.length).toBeLessThanOrEqual(2)
   })
+
+  test('injects New Orleans council & State Bond Commission links on participation questions', () => {
+    const orleans = referenceNotesFor(
+      'Where can I find New Orleans City Council agendas for Entergy rates?',
+      { jurisdictionSlug: 'orleans-parish' },
+    )
+    expect(orleans[0].url).toContain('council.nola.gov')
+
+    const sbc = referenceNotesFor(
+      'Where are State Bond Commission agendas posted for local bond elections?',
+    )
+    expect(sbc[0].url).toContain('treasury.la.gov')
+  })
 })
