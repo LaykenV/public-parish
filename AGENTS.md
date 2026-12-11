@@ -74,12 +74,18 @@ draft. Use it when the draft itself is wrong.
   strict JSON Schema, then deterministic validation.
 - Deployments: dev `woozy-wren-227`, prod `befitting-flamingo-587`
   (`www.publicparish.com`). Paid model work stays inside the AI spending
-  allowance.
+  allowance. `MUSE_OPENROUTER_MODEL` may override the OpenRouter wire slug
+  (for example `meta/muse-ember-1.1:free`) while `MODEL_REVIEW_ID` stays
+  `meta/muse-ember-1.1`.
+- See `docs/pipeline-and-expansion.md` for measured golden-set benchmarks,
+  cost economics, and the statewide source/parish expansion plan.
 
 ## Validation
 
 Run `npm run verify` (typecheck, test, build, lint) locally. CI runs the
-same four checks across two jobs.
+same four checks across two jobs. To run the opt-in live model benchmark
+against the golden set in `evals/`, run
+`RUN_LIVE_EVAL=1 npx vitest run evals/liveBenchmark.test.ts`.
 
 ## Pull requests
 
