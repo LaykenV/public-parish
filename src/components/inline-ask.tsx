@@ -148,8 +148,8 @@ function Answer({
       ) : null}
       {answered
         ? result.citations.map((citation) => (
-            <div className="mt-4" key={citation.slug}>
-              {linkReceipts ? (
+            <div className="mt-4" key={citation.slug || citation.pdfUrl}>
+              {linkReceipts && citation.slug ? (
                 <Link
                   className="text-[16px] leading-snug font-[650]"
                   params={{ slug: citation.slug }}
@@ -157,6 +157,10 @@ function Answer({
                 >
                   {citation.headline}
                 </Link>
+              ) : linkReceipts ? (
+                <p className="text-[16px] leading-snug font-[650]">
+                  {citation.headline}
+                </p>
               ) : null}
               <blockquote className="mt-1 border-l-2 border-violet-line pl-3 text-[15px] leading-[1.6] text-ink-soft [overflow-wrap:anywhere]">
                 “{plainQuote(citation.quote)}”

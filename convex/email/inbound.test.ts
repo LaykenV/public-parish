@@ -4,10 +4,6 @@ import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { internal } from '../_generated/api'
-import {
-  overrideGatewayTokenMinterForTests,
-  resetGatewayTokenMinterForTests,
-} from '../ai/chatCompletions'
 import schema from '../schema'
 import { modules } from '../test.setup'
 import {
@@ -61,9 +57,10 @@ function stubNetwork(answer: (body: string) => ModelAnswer) {
       modelCalls.push(body)
       const parsed = answer(body)
       if (parsed === 'fail') return new Response('down', { status: 500 })
+      const req = JSON.parse(body) as { model?: string }
       return Response.json({
         id: 'gen-1',
-        model: 'google/gemini-4-neon',
+        model: req.model ?? 'gemini-4-hydrogen',
         choices: [
           {
             finish_reason: 'stop',
@@ -223,15 +220,16 @@ beforeEach(() => {
   vi.stubEnv('CONVEX_SITE_URL', SITE)
   vi.stubEnv('PUBLIC_SITE_URL', PUBLIC)
   vi.stubEnv('MODEL_PRIMARY_ID', 'google/gemini-4-neon')
-  vi.stubEnv('MODEL_REVIEW_ID', 'openai/gpt-6.1-terra')
+  vi.stubEnv('MODEL_STANDARD_ID', 'google/gemini-4-hydrogen')
+  vi.stubEnv('MODEL_REVIEW_ID', 'meta/muse-ember-1.1')
+  vi.stubEnv('GEMINI_API_KEY', 'test-gemini-key')
+  vi.stubEnv('OPENROUTER_API_KEY', 'test-openrouter-key')
   vi.stubEnv('AI_SPENDING_GUARD_ENABLED', 'true')
-  overrideGatewayTokenMinterForTests(async () => 'test-gateway-token')
 })
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
-  resetGatewayTokenMinterForTests()
 })
 
 describe('reply to ask', () => {

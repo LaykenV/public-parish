@@ -2,26 +2,28 @@ import { parse, ValidationError } from 'convex-helpers/validators'
 import type { GenericValidator } from 'convex/values'
 
 import type { ActionCtx } from '../_generated/server'
-import type { AiCallOutcome, AiRoute } from '../validators'
+import type { AiCallOutcome, AiRoute, ModelRole } from '../validators'
 import {
   fetchChatCompletion,
-  isDirectFallbackEnabled,
-  resolveDirectModelId,
+  fetchDecision,
+  resolveWireModelId,
 } from './chatCompletions'
 import type { NormalizedCompletion } from './chatCompletions'
 import type { PricedModelId } from './models'
-import { configuredModels, providerOf, servedModelAllowed } from './models'
+import { configuredModels, routeForModel, servedModelAllowed } from './models'
 import type { CallLabel, Settlement } from './spending'
 import { reserveModelCall, settleModelCall } from './spending'
 import type {
   ContentFailureKind,
+  DecisionOutcome,
+  DecisionRequest,
   StructuredFailure,
   StructuredOutcome,
   StructuredRequest,
   StructuredSuccess,
 } from './types'
 import {
-  GatewayUnavailableError,
+  ModelConfigurationError,
   PermanentModelError,
   TransientModelError,
 } from './types'
@@ -33,49 +35,112 @@ const NO_INFERENCE_STATUSES = new Set([400, 401, 403, 404, 413, 422, 425, 429])
 
 export type CompleteStructuredOptions = {
   ctx: ActionCtx
-  label: CallLabel
+  label: CallLabel & { role: Exclude<ModelRole, 'MODEL_DECISION'> }
   request: Omit<StructuredRequest, 'role'>
   responseValidator: GenericValidator
 }
 
-// Every model call goes through here. The env model config is checked before
-// any spend, each attempt reserves its worst-case cost first and settles to
-// the priced usage after, and only openai/* models may fall back to direct
-// OpenAI when the gateway is down.
+// Every structured chat model call goes through here. The env model config is
+// checked before any spend, each call reserves its worst-case cost first and
+// settles to the priced usage after, routing Google models directly to Gemini
+// API and Meta review models to OpenRouter.
 export async function completeStructured(
   options: CompleteStructuredOptions,
 ): Promise<StructuredOutcome> {
   const models = configuredModels()
   const modelId = models[options.label.role]
+  const route = routeForModel(modelId)
   const request: StructuredRequest = {
     ...options.request,
     role: options.label.role,
   }
-  try {
-    return await runRoute(options, 'ai_gateway', modelId, request)
-  } catch (error) {
-    if (
-      !(error instanceof GatewayUnavailableError) ||
-      !canFallBackToDirectOpenAi(modelId)
-    ) {
-      throw error
-    }
-    return await runRoute(options, 'direct_openai', modelId, request)
-  }
+  return await runRoute(options, route, modelId, request)
 }
 
-export function canFallBackToDirectOpenAi(modelId: string): boolean {
-  return providerOf(modelId) === 'openai' && isDirectFallbackEnabled()
+export type CompleteDecisionOptions = {
+  ctx: ActionCtx
+  label: Omit<CallLabel, 'role'>
+  request: DecisionRequest
+}
+
+// Every System 1 decision model call goes through here with the same spending
+// guard and usage logging as generative calls.
+export async function completeDecision(
+  options: CompleteDecisionOptions,
+): Promise<DecisionOutcome> {
+  const models = configuredModels()
+  const modelId = models.MODEL_DECISION
+  if (modelId === null) {
+    return { outcome: 'disabled' }
+  }
+  const route = routeForModel(modelId)
+  const wireModelId = resolveWireModelId(route, modelId)
+  const label: CallLabel = { ...options.label, role: 'MODEL_DECISION' }
+  const logId = await reserveModelCall(
+    options.ctx,
+    label,
+    route,
+    modelId,
+    JSON.stringify(options.request),
+    0,
+  )
+  const startedAt = Date.now()
+  try {
+    const decision = await fetchDecision(
+      wireModelId,
+      options.request.input,
+      options.request.questions,
+    )
+    const latencyMs = Date.now() - startedAt
+    await settleModelCall(options.ctx, logId, {
+      outcome: 'success',
+      route,
+      requestedModel: modelId,
+      servedModel: decision.modelId,
+      usage: decision.usage,
+      latencyMs,
+      requestId: null,
+      httpStatus: 200,
+      errorDetail: null,
+      noInference: false,
+    })
+    return {
+      outcome: 'success',
+      result: {
+        kind: 'success',
+        route,
+        modelId: decision.modelId,
+        answers: decision.answers,
+        usage: decision.usage,
+        latencyMs,
+      },
+    }
+  } catch (error) {
+    await settleModelCall(
+      options.ctx,
+      logId,
+      thrownSettlement(error, route, modelId, Date.now() - startedAt),
+    )
+    if (error instanceof ModelConfigurationError) {
+      throw error
+    }
+    return {
+      outcome: 'failed',
+      detail: (error instanceof Error ? error.message : String(error)).slice(
+        0,
+        500,
+      ),
+    }
+  }
 }
 
 async function runRoute(
   options: CompleteStructuredOptions,
-  route: AiRoute,
+  route: 'direct_gemini' | 'openrouter',
   modelId: PricedModelId,
   request: StructuredRequest,
 ): Promise<StructuredOutcome> {
-  const wireModelId =
-    route === 'direct_openai' ? resolveDirectModelId(modelId) : modelId
+  const wireModelId = resolveWireModelId(route, modelId)
   const logId = await reserveModelCall(
     options.ctx,
     options.label,
@@ -221,12 +286,9 @@ function thrownSettlement(
   let outcome: Exclude<AiCallOutcome, 'reserved'> = 'network_error'
   let httpStatus: number | null = null
   let noInference = false
-  if (error instanceof GatewayUnavailableError) {
-    outcome = 'gateway_unavailable'
-    httpStatus = error.httpStatus
-    noInference =
-      error.errorClass === 'ai_gateway_token' ||
-      (httpStatus !== null && NO_INFERENCE_STATUSES.has(httpStatus))
+  if (error instanceof ModelConfigurationError) {
+    outcome = 'http_permanent'
+    noInference = true
   } else if (error instanceof TransientModelError) {
     outcome =
       error.errorClass === 'network_error' ? 'network_error' : 'http_transient'

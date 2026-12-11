@@ -3,10 +3,6 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { api, internal } from './_generated/api'
 import type { Id } from './_generated/dataModel'
-import {
-  overrideGatewayTokenMinterForTests,
-  resetGatewayTokenMinterForTests,
-} from './ai/chatCompletions'
 import schema from './schema'
 import { modules } from './test.setup'
 import type { Candidate, Proposal } from './trackerLifecycle'
@@ -160,10 +156,11 @@ function stubModel(reply: unknown) {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
-      calls.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+      const parsed = JSON.parse(String(init?.body)) as Record<string, unknown>
+      calls.push(parsed)
       return Response.json({
         id: 'gen-1',
-        model: 'google/gemini-4-neon',
+        model: String(parsed.model ?? 'gemini-4-neon'),
         choices: [
           {
             finish_reason: 'stop',
@@ -250,14 +247,15 @@ async function setup() {
 
 beforeEach(() => {
   vi.stubEnv('MODEL_PRIMARY_ID', 'google/gemini-4-neon')
-  vi.stubEnv('MODEL_REVIEW_ID', 'openai/gpt-6.1-terra')
+  vi.stubEnv('MODEL_STANDARD_ID', 'google/gemini-4-hydrogen')
+  vi.stubEnv('MODEL_REVIEW_ID', 'meta/muse-ember-1.1')
+  vi.stubEnv('GEMINI_API_KEY', 'test-gemini-key')
+  vi.stubEnv('OPENROUTER_API_KEY', 'test-openrouter-key')
   vi.stubEnv('AI_SPENDING_GUARD_ENABLED', 'true')
-  overrideGatewayTokenMinterForTests(async () => 'test-gateway-token')
 })
 afterEach(() => {
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
-  resetGatewayTokenMinterForTests()
 })
 
 describe('maintainTrackers', () => {

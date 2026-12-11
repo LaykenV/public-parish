@@ -2,10 +2,6 @@ import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { api, internal } from '../_generated/api'
-import {
-  overrideGatewayTokenMinterForTests,
-  resetGatewayTokenMinterForTests,
-} from '../ai/chatCompletions'
 import schema from '../schema'
 import { modules } from '../test.setup'
 import { EXTRACTION_JSON_SCHEMA } from './extractionPrompt'
@@ -168,7 +164,7 @@ function stubModels(summary: string, review: ReviewResult) {
     vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body)) as { model: string }
       models.push(body.model)
-      return body.model.startsWith('google/')
+      return body.model.startsWith('gemini-')
         ? reply(body.model, { plainEnglishSummary: summary })
         : reply(body.model, review)
     }),
@@ -246,14 +242,15 @@ async function setupLegacyReceipt() {
 
 beforeEach(() => {
   vi.stubEnv('MODEL_PRIMARY_ID', 'google/gemini-4-neon')
-  vi.stubEnv('MODEL_REVIEW_ID', 'openai/gpt-6.1-terra')
+  vi.stubEnv('MODEL_STANDARD_ID', 'google/gemini-4-hydrogen')
+  vi.stubEnv('MODEL_REVIEW_ID', 'meta/muse-ember-1.1')
+  vi.stubEnv('GEMINI_API_KEY', 'test-gemini-key')
+  vi.stubEnv('OPENROUTER_API_KEY', 'test-openrouter-key')
   vi.stubEnv('AI_SPENDING_GUARD_ENABLED', 'true')
-  overrideGatewayTokenMinterForTests(async () => 'test-gateway-token')
 })
 afterEach(() => {
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
-  resetGatewayTokenMinterForTests()
 })
 
 describe('summary backfill', () => {
@@ -266,7 +263,7 @@ describe('summary backfill', () => {
     )
     expect(result).toEqual({ status: 'updated', detail: SUMMARY })
     // The writer and the reviewer are different models.
-    expect(models).toEqual(['google/gemini-4-neon', 'openai/gpt-6.1-terra'])
+    expect(models).toEqual(['gemini-4-neon', 'meta/muse-ember-1.1'])
     const shown = await t.query(api.receipts.public.bySlug, {
       slug: 'parish-pays-125-million-to-repave-main-street',
     })
@@ -306,7 +303,7 @@ describe('summary backfill', () => {
       { limit: 5 },
     )
     expect(result).toEqual({ updated: 0, rejected: 1, failed: 0, skipped: 0 })
-    expect(models).toEqual(['google/gemini-4-neon'])
+    expect(models).toEqual(['gemini-4-neon'])
     const row = await t.run(async (ctx) => await ctx.db.get(receiptId))
     expect(row?.plainEnglishSummary).toBeUndefined()
   })

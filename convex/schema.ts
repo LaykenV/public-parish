@@ -74,7 +74,11 @@ export default defineSchema({
     .index('by_sourceId_and_contentHash', ['sourceId', 'contentHash'])
     // A URL stored once for a source is never fetched again.
     .index('by_sourceId_and_url', ['sourceId', 'url'])
-    .index('by_status_and_fetchedAt', ['status', 'fetchedAt']),
+    .index('by_status_and_fetchedAt', ['status', 'fetchedAt'])
+    .searchIndex('search_extractedText', {
+      searchField: 'extractedText',
+      filterFields: ['status'],
+    }),
 
   ingestionRuns: defineTable({
     sourceId: v.id('sources'),

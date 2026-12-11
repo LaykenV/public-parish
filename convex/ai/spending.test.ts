@@ -5,9 +5,9 @@ import { chargeFor, reservationMicros } from './spending'
 
 const settlement = (overrides: Partial<Settlement>): Settlement => ({
   outcome: 'success',
-  route: 'ai_gateway',
+  route: 'direct_gemini',
   requestedModel: 'google/gemini-4-neon',
-  servedModel: 'google/gemini-4-neon',
+  servedModel: 'gemini-4-neon',
   usage: {
     promptTokens: 1_000,
     completionTokens: 500,
@@ -33,11 +33,13 @@ describe('reservations', () => {
     )
   })
 
-  test('assume long-context rates and a full cache write when they could apply', () => {
-    const input = 'x'.repeat(300_000)
-    // Long-context Terra: the $2.50 cache-write rate beats the $2.00 input.
-    expect(reservationMicros('openai/gpt-6.1-terra', input, 1_000)).toBe(
-      Math.ceil((300_000 + 4_096) * 2.5 + 1_000 * 7.5),
+  test('allows zero maxCompletionTokens for zero-output decision models', () => {
+    // (4 bytes + 4,096 overhead) x $0.10 per million tokens = 410 micros.
+    expect(reservationMicros('google/gemini-decision-1', 'abcd', 0)).toBe(
+      Math.ceil(4_100 * 0.1),
+    )
+    expect(() => reservationMicros('google/gemini-4-neon', 'abcd', 0)).toThrow(
+      'Invalid model output bound.',
     )
   })
 

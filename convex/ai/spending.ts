@@ -30,7 +30,7 @@ export function reservationMicros(
 ): number {
   if (
     !Number.isSafeInteger(maxCompletionTokens) ||
-    maxCompletionTokens <= 0 ||
+    maxCompletionTokens < 0 ||
     maxCompletionTokens > MAX_COMPLETION_TOKENS
   ) {
     throw new Error('Invalid model output bound.')
@@ -38,10 +38,13 @@ export function reservationMicros(
   const promptTokens =
     new TextEncoder().encode(input).byteLength + PROMPT_OVERHEAD_TOKENS
   const rates = ratesFor(modelId, promptTokens)
+  if (maxCompletionTokens === 0 && rates.output > 0) {
+    throw new Error('Invalid model output bound.')
+  }
   const cost =
     (promptTokens / 1_000_000) * Math.max(rates.input, rates.cacheWrite) +
     (maxCompletionTokens / 1_000_000) * rates.output
-  return Math.max(1, Math.ceil(cost * MICROS_PER_DOLLAR))
+  return Math.max(1, toMicros(cost))
 }
 
 export type CallLabel = {

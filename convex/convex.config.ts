@@ -10,7 +10,12 @@ const app = defineApp({
   env: {
     AI_SPENDING_GUARD_ENABLED: v.optional(v.string()),
     MODEL_PRIMARY_ID: v.optional(v.string()),
+    MODEL_STANDARD_ID: v.optional(v.string()),
     MODEL_REVIEW_ID: v.optional(v.string()),
+    MODEL_DECISION_ID: v.optional(v.string()),
+    GEMINI_API_KEY: v.optional(v.string()),
+    OPENROUTER_API_KEY: v.optional(v.string()),
+    MUSE_OPENROUTER_MODEL: v.optional(v.string()),
     DIRECT_OPENAI_FALLBACK_ENABLED: v.optional(v.string()),
     OPENAI_API_KEY: v.optional(v.string()),
     AUTH_PRIVATE_KEY: v.string(),
