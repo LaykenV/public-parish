@@ -92,6 +92,7 @@ export default defineSchema({
     docsFound: v.number(),
     pendingFetches: v.optional(v.number()),
     failedFetches: v.optional(v.number()),
+    failedExtractions: v.optional(v.number()),
     receiptsCreated: v.number(),
     // Filled in as each stored document finishes the receipt pipeline.
     receiptCounts: v.optional(

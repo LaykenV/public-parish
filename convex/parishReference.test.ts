@@ -41,5 +41,21 @@ describe('curated parish reference notes', () => {
       'Where are State Bond Commission agendas posted for local bond elections?',
     )
     expect(sbc[0].url).toContain('treasury.la.gov')
+
+    const bossier = referenceNotesFor(
+      'Where can I find Bossier City Council agendas and minutes?',
+      { jurisdictionSlug: 'bossier-parish' },
+    )
+    expect(bossier[0].summary).toContain(
+      'bossiercity.org/AgendaCenter/City-Council-7',
+    )
+
+    const lafayette = referenceNotesFor(
+      'Where do Lafayette councils post meeting agendas?',
+      { jurisdictionSlug: 'lafayette-parish' },
+    )
+    expect(lafayette[0].url).toBe(
+      'https://www.lafayettela.gov/your-government/city-and-parish-councils/',
+    )
   })
 })

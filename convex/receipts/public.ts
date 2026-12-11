@@ -8,6 +8,7 @@ import type { Doc, Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
 import { query } from '../_generated/server'
 import { requireOwner } from '../auth/authorization'
+import { sourceNameForDocument } from '../sources/registry'
 import {
   filmedStatus,
   heatSignal,
@@ -49,10 +50,15 @@ export const publicReceipt = v.object({
   publishedAt: v.number(),
 })
 
-// Public views of verified receipts, in order. Each source name is read once
-// per call. Anything not verified and published is dropped.
+// Public views of verified receipts, in order. Each source is read once per
+// call. For bossier-city, also checks the backing sourceDocument so legacy
+// Administrative Council minutes are never stamped as Bossier City Council.
 async function toPublicList(ctx: QueryCtx, receipts: Array<Doc<'receipts'>>) {
-  const names = new Map<Id<'sources'>, string>()
+  const sources = new Map<Id<'sources'>, Doc<'sources'> | null>()
+  const bossierDocs = new Map<
+    Id<'sourceDocuments'>,
+    Doc<'sourceDocuments'> | null
+  >()
   const views = []
   for (const receipt of receipts) {
     if (
@@ -61,10 +67,19 @@ async function toPublicList(ctx: QueryCtx, receipts: Array<Doc<'receipts'>>) {
     ) {
       continue
     }
-    let sourceName = names.get(receipt.sourceId)
-    if (sourceName === undefined) {
-      sourceName = (await ctx.db.get('sources', receipt.sourceId))?.name ?? ''
-      names.set(receipt.sourceId, sourceName)
+    let source = sources.get(receipt.sourceId)
+    if (source === undefined) {
+      source = await ctx.db.get('sources', receipt.sourceId)
+      sources.set(receipt.sourceId, source)
+    }
+    let sourceName = source?.name ?? ''
+    if (source?.slug === 'bossier-city') {
+      let doc = bossierDocs.get(receipt.documentId)
+      if (doc === undefined) {
+        doc = await ctx.db.get('sourceDocuments', receipt.documentId)
+        bossierDocs.set(receipt.documentId, doc)
+      }
+      sourceName = sourceNameForDocument(source, doc)
     }
     views.push({
       _id: receipt._id,

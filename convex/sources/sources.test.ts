@@ -8,12 +8,18 @@ import {
   documentLinks,
   extractPublishedDate,
   hostAllowed,
+  listDocuments,
   parseCivicClerkEvents,
   parseDiligentMeetingDocuments,
   parseLegistarEvents,
+  probeSourceListings,
 } from './adapters'
 import { hasGarbledEncoding } from './pdfText'
-import { SOURCES } from './registry'
+import {
+  isBossierAdminDocument,
+  sourceNameForDocument,
+  SOURCES,
+} from './registry'
 
 // Trimmed from the live pages on 2026-12-06.
 const EBR_SNIPPET = `
@@ -329,6 +335,149 @@ describe('listing filters & platform adapters', () => {
       extractPublishedDate('https://www.oppj.org/12.7.2026%20agenda.pdf', 'Agenda'),
     ).toBe('2026-12-07')
   })
+
+  test('bossier-city targets City-Council-7 and relabels legacy Administrative Council records', () => {
+    const bossier = config('bossier-city')
+    const listing = bossier.listings[0]
+    if (listing.kind !== 'html') throw new Error('expected html')
+    expect(listing.url).toBe(
+      'https://www.bossiercity.org/AgendaCenter/City-Council-7',
+    )
+    const found = documentLinks(
+      `<a href="/AgendaCenter/ViewFile/Minutes/_12012026-825"></a>
+       <a href="/AgendaCenter/ViewFile/Agenda/_12012026-825">Agenda</a>`,
+      listing.url,
+      listing.match,
+      bossier.allowedHosts,
+    )
+    expect(found).toEqual([
+      {
+        url: 'https://www.bossiercity.org/AgendaCenter/ViewFile/Minutes/_12012026-825',
+        title: '_12012026-825',
+        publishedDate: '2026-12-01',
+      },
+    ])
+
+    const adminDoc = {
+      url: 'https://www.bossiercity.org/AgendaCenter/ViewFile/Minutes/_12012026-824',
+      title: '_12012026-824',
+      extractedText:
+        '[[Page 1]] PROCEEDINGS OF THE ADMINISTRATIVE COUNCIL OF BOSSIER CITY STATE OF LOUISIANA',
+    }
+    const councilDoc = {
+      url: 'https://www.bossiercity.org/AgendaCenter/ViewFile/Minutes/_12012026-825',
+      title: '_12012026-825',
+      extractedText:
+        '[[Page 1]] PROCEEDINGS OF THE CITY COUNCIL OF BOSSIER CITY STATE OF LOUISIANA',
+    }
+    expect(isBossierAdminDocument(adminDoc)).toBe(true)
+    expect(isBossierAdminDocument(councilDoc)).toBe(false)
+    expect(
+      sourceNameForDocument(
+        { slug: 'bossier-city', name: 'Bossier City Council' },
+        adminDoc,
+      ),
+    ).toBe('Bossier City Administrative Council')
+    expect(
+      sourceNameForDocument(
+        { slug: 'bossier-city', name: 'Bossier City Council' },
+        councilDoc,
+      ),
+    ).toBe('Bossier City Council')
+  })
+
+  test('lafayetteOnBase reports connect timeouts clearly without retrying, retries fast 503, and preserves partial dates', async () => {
+    const lafayette = config('lafayette-parish')
+    const onbase = lafayette.listings[0]
+    if (onbase.kind !== 'lafayette_onbase') throw new Error('expected onbase')
+
+    // 1. Connect timeout throws clear diagnostic without double-hanging.
+    const timeoutFetch = vi.fn(async () => {
+      const err = new TypeError('fetch failed')
+      ;(err as { cause?: unknown }).cause = { code: 'UND_ERR_CONNECT_TIMEOUT' }
+      throw err
+    })
+    vi.stubGlobal('fetch', timeoutFetch)
+    await expect(
+      listDocuments(lafayette, onbase, new Date('2026-12-11T12:00:00Z')),
+    ).rejects.toThrow(
+      /Lafayette OnBase \(apps\.lafayettela\.gov\/obcouncil\) timed out/,
+    )
+    expect(timeoutFetch).toHaveBeenCalledTimes(1)
+
+    // 2. Fast HTTP 503 retries once and recovers; if 2nd meeting date fails,
+    //    items from 1st meeting date are still returned.
+    let keywordAttempts = 0
+    let searchCalls = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) => {
+        const url = String(input)
+        if (url.endsWith('/Keywords')) {
+          keywordAttempts += 1
+          if (keywordAttempts === 1) {
+            return new Response('Service Unavailable', { status: 503 })
+          }
+          return Response.json({
+            Data: [{ Dataset: ['12/01/2026', '11/17/2026'] }],
+          })
+        }
+        if (url.endsWith('/CustomQuery/KeywordSearch')) {
+          searchCalls += 1
+          if (searchCalls === 1) {
+            return Response.json({
+              Data: [{ ID: 2581071, Name: 'CO-072-2026 Grid grant ordinance' }],
+            })
+          }
+          const err = new TypeError('fetch failed')
+          ;(err as { cause?: unknown }).cause = {
+            code: 'UND_ERR_CONNECT_TIMEOUT',
+          }
+          throw err
+        }
+        throw new Error(`Unexpected fetch ${url}`)
+      }),
+    )
+    const probe = await probeSourceListings(
+      { ...lafayette, listings: [onbase] },
+      new Date('2026-12-11T12:00:00Z'),
+    )
+    expect(probe.failures).toBe(1)
+    expect(probe.listings[0].error).toContain('11/17/2026')
+    const recovered = probe.sampleDocs
+    expect(keywordAttempts).toBe(2)
+    expect(recovered).toEqual([
+      {
+        url: 'https://apps.lafayettela.gov/obcouncil/api/Document/2581071/',
+        title: 'CO-072-2026 Grid grant ordinance',
+        publishedDate: '2026-12-01',
+      },
+    ])
+    vi.unstubAllGlobals()
+  })
+
+  test('zero-cost probe flags empty listings even when a sibling listing succeeds', async () => {
+    const lafayette = config('lafayette-parish')
+    const probed = await probeSourceListings(
+      lafayette,
+      new Date('2026-12-11T12:00:00Z'),
+      async (_source, listing) => {
+        if (listing.kind === 'lafayette_onbase') return []
+        return [
+          {
+            url: 'https://www.lafayettela.gov/media/a1ddp2ge/budget.pdf',
+            title: 'Budget',
+          },
+        ]
+      },
+    )
+    expect(probed.failures).toBe(1)
+    expect(probed.listings[0]).toMatchObject({
+      kind: 'lafayette_onbase',
+      error: 'empty listing (0 documents matched)',
+    })
+    expect(probed.sampleDocs).toHaveLength(1)
+  })
 })
 
 describe('due sources', () => {
@@ -375,6 +524,65 @@ describe('runSource and fetchNode waterfall', () => {
     vi.useRealTimers()
     vi.unstubAllEnvs()
     vi.unstubAllGlobals()
+  })
+
+  test('a failed council listing remains visible until a clean run, even with a working budget page', async () => {
+    const t = convexTest(schema, modules)
+    await t.mutation(internal.sources.store.seed, {})
+    const slug = 'lafayette-parish'
+    const url = 'https://www.lafayettela.gov/media/a1ddp2ge/budget.pdf'
+    await t.run(async (ctx) => {
+      const source = await ctx.db
+        .query('sources')
+        .withIndex('by_slug', (q) => q.eq('slug', slug))
+        .unique()
+      await ctx.db.insert('aiSpendingAllowances', {
+        scope: 'sources',
+        allowanceMicros: 5_000_000,
+        chargedMicros: 0,
+        enabled: true,
+        expiresAt: Date.now() + 86_400_000,
+        updatedAt: 0,
+      })
+      for (const link of [
+        url,
+        'https://apps.lafayettela.gov/obcouncil/api/Document/123/',
+      ]) {
+        await ctx.db.insert('sourceDocuments', {
+          sourceId: source!._id,
+          url: link,
+          title: 'Known document',
+          contentHash: link,
+          extractedText: 'text',
+          extractedTextTruncated: false,
+          fetchedAt: 1,
+          status: 'no_receipts',
+        })
+      }
+    })
+    let online = false
+    vi.stubGlobal('fetch', async (input: string) => {
+      if (input.includes('/budget/'))
+        return new Response(`<a href="${url}">Budget</a>`)
+      if (!online) throw new DOMException('Aborted', 'AbortError')
+      return input.endsWith('/Keywords')
+        ? Response.json({ Data: [{ Dataset: ['01/01/2020'] }] })
+        : Response.json({ Data: [{ ID: 123, Name: 'CO-001-2020 Ordinance' }] })
+    })
+    const source = () =>
+      t.run((ctx) =>
+        ctx.db
+          .query('sources')
+          .withIndex('by_slug', (q) => q.eq('slug', slug))
+          .unique(),
+      )
+    const partial = await t.action(internal.sources.run.runSource, { slug })
+    expect(partial.scheduledFetches).toBe(0)
+    expect((await source())?.lastError).toContain('Council meeting items')
+    online = true
+    const recovered = await t.action(internal.sources.run.runSource, { slug })
+    expect(recovered.problems).toEqual([])
+    expect((await source())?.lastError).toBeUndefined()
   })
 
   test('a born-digital PDF parses directly with 0 Firecrawl credits and archives raw PDF', async () => {
@@ -633,6 +841,257 @@ describe('runSource and fetchNode waterfall', () => {
 })
 
 describe('owner functions', () => {
+  test('legacy Bossier Administrative Council docs are never presented as Bossier City Council in receipts, extraction, or Ask', async () => {
+    const t = convexTest(schema, modules)
+    await t.mutation(internal.sources.store.seed, {})
+    const { adminDocId, councilDocId } = await t.run(async (ctx) => {
+      const source = (await ctx.db
+        .query('sources')
+        .withIndex('by_slug', (q) => q.eq('slug', 'bossier-city'))
+        .unique())!
+      const adminDoc = await ctx.db.insert('sourceDocuments', {
+        sourceId: source._id,
+        url: 'https://www.bossiercity.org/AgendaCenter/ViewFile/Minutes/_12012026-824',
+        title: '_12012026-824',
+        contentHash: 'admin-hash',
+        extractedText:
+          '[[Page 1]] PROCEEDINGS OF THE ADMINISTRATIVE COUNCIL OF BOSSIER CITY STATE OF LOUISIANA. Special permit discussion for administrative review.',
+        extractedTextTruncated: false,
+        fetchedAt: 1,
+        status: 'no_receipts',
+      })
+      const councilDoc = await ctx.db.insert('sourceDocuments', {
+        sourceId: source._id,
+        url: 'https://www.bossiercity.org/AgendaCenter/ViewFile/Minutes/_12012026-825',
+        title: '_12012026-825',
+        contentHash: 'council-hash',
+        extractedText:
+          '[[Page 1]] PROCEEDINGS OF THE CITY COUNCIL OF BOSSIER CITY STATE OF LOUISIANA. Adopted $2,500,000 drainage contract.',
+        extractedTextTruncated: false,
+        fetchedAt: 2,
+        status: 'extracted',
+      })
+      const baseReceipt = {
+        sourceId: source._id,
+        jurisdictionSlug: 'bossier-parish' as const,
+        category: 'contracts_spending' as const,
+        tldrBullets: ['One.'],
+        moneyImpact: { summary: 'Money.' },
+        status: 'approved' as const,
+        nextDeadline: {},
+        citizenHeatScore: 60,
+        heatSignals: ['contract_over_100k' as const],
+        heatReason: 'r',
+        heatModelScore: 60,
+        citations: [
+          {
+            quote: 'q',
+            pageOrSection: 'Page 1',
+            url: 'https://www.bossiercity.org/AgendaCenter/ViewFile/Minutes/_12012026-824',
+          },
+        ],
+        trackerIds: [],
+        videoBrief: { hook: 'Hook', beats: [] },
+        filmedStatus: 'unfilmed' as const,
+        reviewState: 'verified' as const,
+        extractionModel: 'google/gemini-4-hydrogen',
+        promptVersions: { extraction: 'x', review: 'y' },
+        publishedAt: 10,
+        searchText: 'bossier',
+      }
+      await ctx.db.insert('receipts', {
+        ...baseReceipt,
+        slug: 'bossier-admin-item',
+        documentId: adminDoc,
+        headline: 'Admin item',
+      })
+      await ctx.db.insert('receipts', {
+        ...baseReceipt,
+        slug: 'bossier-council-item',
+        documentId: councilDoc,
+        headline: 'Council item',
+      })
+      return { adminDocId: adminDoc, councilDocId: councilDoc }
+    })
+
+    const adminReceipt = await t.query(api.receipts.public.bySlug, {
+      slug: 'bossier-admin-item',
+    })
+    const councilReceipt = await t.query(api.receipts.public.bySlug, {
+      slug: 'bossier-council-item',
+    })
+    expect(adminReceipt?.sourceName).toBe('Bossier City Administrative Council')
+    expect(councilReceipt?.sourceName).toBe('Bossier City Council')
+
+    const loadedAdmin = await t.query(internal.receipts.store.loadDocument, {
+      documentId: adminDocId,
+    })
+    const loadedCouncil = await t.query(internal.receipts.store.loadDocument, {
+      documentId: councilDocId,
+    })
+    expect(loadedAdmin?.sourceName).toBe('Bossier City Administrative Council')
+    expect(loadedCouncil?.sourceName).toBe('Bossier City Council')
+
+    const retrieved = await t.query(internal.ask.retrieve, {
+      question: 'What happened with the special permit administrative review?',
+      jurisdictionSlug: 'bossier-parish',
+    })
+    expect(retrieved.archivedDocs[0]?.sourceName).toBe(
+      'Bossier City Administrative Council',
+    )
+  })
+
+  test('health surfaces partial listing/fetch errors and failed stored documents separately from flagged drafts even when source is active', async () => {
+    vi.stubEnv('ADMIN_EMAIL', 'owner@example.com')
+    const t = convexTest(schema, modules)
+    await t.mutation(internal.sources.store.seed, {})
+    const ownerUserId = await t.run(async (ctx) => {
+      const userId = await ctx.db.insert('users', {
+        googleAccountId: 'g-owner',
+        email: 'owner@example.com',
+        emailVerified: true,
+        createdAt: 0,
+        updatedAt: 0,
+        lastSignedInAt: 0,
+      })
+      const lafayette = (await ctx.db
+        .query('sources')
+        .withIndex('by_slug', (q) => q.eq('slug', 'lafayette-parish'))
+        .unique())!
+      const lafRunId = await ctx.db.insert('ingestionRuns', {
+        sourceId: lafayette._id,
+        startedAt: 1000,
+        finishedAt: 2000,
+        docsFound: 1,
+        failedFetches: 1,
+        receiptsCreated: 1,
+        receiptCounts: { verified: 0, flagged: 1, pending: 0 },
+        status: 'succeeded',
+        error: 'Council meeting items: Lafayette OnBase timed out after 15s.',
+      })
+      await ctx.db.patch('sources', lafayette._id, {
+        status: 'active',
+        lastSuccessAt: 2000,
+        lastError:
+          'Council meeting items: Lafayette OnBase timed out after 15s.',
+      })
+
+      // Active source whose latest run succeeded cleanly with NO lastError,
+      // yet still has 2 budget-blocked stored documents in status='failed' and
+      // 1 flagged receipt draft (which must NOT inflate failedDocuments).
+      const ebr = (await ctx.db
+        .query('sources')
+        .withIndex('by_slug', (q) => q.eq('slug', 'ebr-school-board'))
+        .unique())!
+      await ctx.db.insert('ingestionRuns', {
+        sourceId: ebr._id,
+        startedAt: 5000,
+        finishedAt: 6000,
+        docsFound: 0,
+        failedFetches: 0,
+        receiptsCreated: 0,
+        status: 'succeeded',
+      })
+      await ctx.db.patch('sources', ebr._id, {
+        status: 'active',
+        lastSuccessAt: 6000,
+      })
+      await ctx.db.insert('sourceDocuments', {
+        sourceId: ebr._id,
+        url: 'https://ebr-schools.community.diligentoneplatform.com/document/1',
+        title: 'Nov Minutes',
+        contentHash: 'h1',
+        extractedText: 'text',
+        extractedTextTruncated: false,
+        fetchedAt: 3000,
+        status: 'failed',
+        statusDetail: 'Extraction budget_exceeded: sources allowance depleted',
+      })
+      await ctx.db.insert('sourceDocuments', {
+        sourceId: ebr._id,
+        url: 'https://ebr-schools.community.diligentoneplatform.com/document/2',
+        title: 'Dec Minutes',
+        contentHash: 'h2',
+        extractedText: 'text',
+        extractedTextTruncated: false,
+        fetchedAt: 4000,
+        status: 'failed',
+        statusDetail: 'Extraction budget_exceeded: sources allowance depleted',
+      })
+      const okDocId = await ctx.db.insert('sourceDocuments', {
+        sourceId: ebr._id,
+        url: 'https://ebr-schools.community.diligentoneplatform.com/document/3',
+        title: 'Oct Minutes',
+        contentHash: 'h3',
+        extractedText: 'text',
+        extractedTextTruncated: false,
+        fetchedAt: 2500,
+        status: 'extracted',
+      })
+      await ctx.db.insert('receipts', {
+        slug: 'flagged-draft-not-failed-doc',
+        sourceId: ebr._id,
+        documentId: okDocId,
+        jurisdictionSlug: 'east-baton-rouge-parish',
+        category: 'contracts_spending',
+        headline: 'Flagged draft',
+        tldrBullets: ['One.'],
+        moneyImpact: { summary: 'Money.' },
+        status: 'approved',
+        nextDeadline: {},
+        citizenHeatScore: 55,
+        heatSignals: ['contract_over_100k'],
+        heatReason: 'r',
+        heatModelScore: 55,
+        citations: [
+          {
+            quote: 'q',
+            pageOrSection: 'Page 1',
+            url: 'https://ebr-schools.community.diligentoneplatform.com/document/3',
+          },
+        ],
+        trackerIds: [],
+        videoBrief: { hook: 'Hook', beats: [] },
+        filmedStatus: 'unfilmed',
+        reviewState: 'flagged',
+        extractionModel: 'google/gemini-4-hydrogen',
+        promptVersions: { extraction: 'x', review: 'y' },
+        searchText: 'flagged',
+      })
+      return { userId, lafRunId }
+    })
+
+    // Also verify recordDocumentResult tracks extraction failures cleanly.
+    await t.mutation(internal.sources.store.recordDocumentResult, {
+      runId: ownerUserId.lafRunId,
+      reviewStates: [],
+      documentFailed: true,
+    })
+
+    const owner = t.withIdentity({ subject: ownerUserId.userId })
+    const health = await owner.query(api.sources.owner.health, {})
+    const lafRow = health.find((row) => row.slug === 'lafayette-parish')!
+    expect(lafRow.status).toBe('active')
+    expect(lafRow.lastRun?.hasPartialFailure).toBe(true)
+    expect(lafRow.lastRun?.failedFetches).toBe(1)
+    expect(lafRow.lastRun?.failedExtractions).toBe(1)
+    expect(lafRow.lastRun?.error).toContain('Lafayette OnBase timed out')
+
+    const ebrRow = health.find((row) => row.slug === 'ebr-school-board')!
+    expect(ebrRow.status).toBe('active')
+    expect(ebrRow.lastRun?.hasPartialFailure).toBe(false)
+    // Both failed stored docs surfaced even though source is active and latest
+    // run succeeded cleanly; the flagged receipt draft is NOT counted here.
+    expect(ebrRow.failedDocuments).toEqual({
+      count: 2,
+      latestTitle: 'Dec Minutes',
+      latestDetail: 'Check the sources AI allowance before retrying.',
+      latestFetchedAt: 4000,
+      scanCapped: false,
+    })
+    vi.unstubAllEnvs()
+  })
+
   test('runNow, health, and firecrawlUsage reject a signed-in user who is not the owner', async () => {
     vi.stubEnv('ADMIN_EMAIL', 'owner@example.com')
     const t = convexTest(schema, modules)

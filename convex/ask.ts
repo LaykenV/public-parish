@@ -20,6 +20,7 @@ import { receiptUrl } from './email/alertEmails'
 import { sha256HexOfText } from './lib/hashing'
 import { referenceContextText, referenceNotesFor } from './parishReference'
 import { appearsInRecord } from './receipts/locators'
+import { sourceNameForDocument } from './sources/registry'
 import { jurisdictionSlug, receiptCategory } from './validators'
 import type { JurisdictionSlug, ReceiptCategory } from './validators'
 
@@ -516,7 +517,8 @@ export const retrieve = internalQuery({
         archivedDocs.push({
           key: `archive:${index + 1}`,
           title: doc.title,
-          sourceName: source?.name ?? 'Louisiana public record',
+          sourceName:
+            sourceNameForDocument(source, doc) || 'Louisiana public record',
           publishedDate: doc.publishedDate ?? null,
           url: doc.url,
           excerpt,
