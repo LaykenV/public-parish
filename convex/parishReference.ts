@@ -19,16 +19,16 @@ const ACTION_OR_PORTAL_CUE =
 const JURISDICTION_NOTES: Partial<Record<JurisdictionSlug, ReferenceNote>> = {
   'lafayette-parish': {
     key: 'ref-lafayette',
-    title: 'Lafayette City-Parish Council meetings & agendas',
+    title: 'Lafayette City-Parish Council & School Board',
     summary:
-      'Lafayette City and Parish Councils meet at the Ted A. Ardoin City-Parish Council Auditorium, 705 W. University Ave., Lafayette. Agendas and ordinances are posted on the official council portal.',
+      'Lafayette City and Parish Councils meet at 705 W. University Ave., Lafayette (apps.lafayettela.gov/obcouncil). Lafayette Parish School Board agendas and minutes are posted at lpss-online.community.diligentoneplatform.com.',
     url: 'https://apps.lafayettela.gov/obcouncil',
   },
   'east-baton-rouge-parish': {
     key: 'ref-ebr',
-    title: 'East Baton Rouge Metro Council & Planning agendas',
+    title: 'East Baton Rouge Metro Council, Planning & School Board',
     summary:
-      'East Baton Rouge Metro Council and Planning Commission agendas, schedules, and public-comment instructions are posted on the City-Parish Agenda Center.',
+      'East Baton Rouge Metro Council and Planning Commission agendas are posted at brla.gov/AgendaCenter. East Baton Rouge Parish School Board minutes and agendas are posted at ebr-schools.community.diligentoneplatform.com.',
     url: 'https://www.brla.gov/AgendaCenter/Metropolitan-Council-3',
   },
   'rapides-parish': {
@@ -40,16 +40,16 @@ const JURISDICTION_NOTES: Partial<Record<JurisdictionSlug, ReferenceNote>> = {
   },
   'orleans-parish': {
     key: 'ref-orleans',
-    title: 'New Orleans City Council & Utility Committee',
+    title: 'New Orleans City Council, Utility Committee & SWBNO',
     summary:
-      'New Orleans City Council agendas, minutes, and Utility Committee dockets (including Entergy New Orleans electric and gas rates) are posted at council.nola.gov.',
+      'New Orleans City Council agendas, minutes, and Utility Committee dockets (including Entergy New Orleans rates) are posted at council.nola.gov. Sewerage & Water Board of New Orleans (SWBNO) agendas are posted at swbno.org/BoardMeetings.',
     url: 'https://council.nola.gov/meetings/',
   },
   'ascension-parish': {
     key: 'ref-ascension',
-    title: 'Ascension Parish Council agendas & minutes',
+    title: 'Ascension Parish Council & City of Gonzales agendas',
     summary:
-      'Ascension Parish Council, Finance, and Planning agendas and meeting schedules are posted on the parish CivicClerk portal.',
+      'Ascension Parish Council, Finance, and Planning agendas are posted on the parish CivicClerk portal (ascensionparishla.portal.civicclerk.com), and City of Gonzales Council agendas are posted at gonzalesla.com/about/city-council/.',
     url: 'https://ascensionparishla.portal.civicclerk.com',
   },
   'livingston-parish': {
@@ -68,24 +68,24 @@ const JURISDICTION_NOTES: Partial<Record<JurisdictionSlug, ReferenceNote>> = {
   },
   'calcasieu-parish': {
     key: 'ref-calcasieu',
-    title: 'City of Lake Charles Council agendas & minutes',
+    title: 'Calcasieu Parish Police Jury, Lake Charles & Sulphur',
     summary:
-      'Lake Charles City Council and Planning & Zoning agendas and minutes are posted on the city CivicClerk portal.',
-    url: 'https://lakecharlesla.portal.civicclerk.com',
+      'Calcasieu Parish Police Jury agendas are posted at calcasieu.gov/government/pj-minutes-and-agendas, Lake Charles City Council at lakecharlesla.portal.civicclerk.com, and Sulphur City Council at sulphurla.gov/agendacenter.',
+    url: 'https://www.calcasieu.gov/government/pj-minutes-and-agendas',
   },
   'tangipahoa-parish': {
     key: 'ref-tangipahoa',
-    title: 'Tangipahoa Parish Council agendas & minutes',
+    title: 'Tangipahoa Parish Council & School Board agendas',
     summary:
-      'Tangipahoa Parish Council and district agendas, meeting packets, and schedules are posted on the parish CivicClerk portal.',
+      'Tangipahoa Parish Council agendas are posted on tangipahoaparishla.portal.civicclerk.com, and Tangipahoa Parish School Board agendas and minutes are posted on tangischools.community.diligentoneplatform.com.',
     url: 'https://tangipahoaparishla.portal.civicclerk.com',
   },
   'bossier-parish': {
     key: 'ref-bossier',
-    title: 'Bossier City Council agendas & minutes',
+    title: 'Bossier Parish Police Jury, Bossier City & School Board',
     summary:
-      'Bossier City Council agendas, meeting schedules, and minutes are posted on the city Agenda Center.',
-    url: 'https://www.bossiercity.org/AgendaCenter',
+      'Bossier Parish Police Jury agendas and minutes are posted at bossierparishla.gov, Bossier City Council minutes at bossiercity.org/AgendaCenter, and Bossier Parish School Board packets at bossierschools.community.diligentoneplatform.com.',
+    url: 'https://www.bossierparishla.gov/police-jury/meetings-and-agendas',
   },
   'st-bernard-parish': {
     key: 'ref-st-bernard',
@@ -103,10 +103,10 @@ const JURISDICTION_NOTES: Partial<Record<JurisdictionSlug, ReferenceNote>> = {
   },
   'ouachita-parish': {
     key: 'ref-ouachita',
-    title: 'West Monroe Board of Aldermen agendas & minutes',
+    title: 'Ouachita Parish Police Jury & West Monroe agendas',
     summary:
-      'City of West Monroe Board of Aldermen agendas and minutes are posted on the city Agenda Center.',
-    url: 'https://www.cityofwestmonroe.com/AgendaCenter',
+      'Ouachita Parish Police Jury agendas, budget packets, and minutes are posted at oppj.org, and City of West Monroe Board of Aldermen agendas are posted at cityofwestmonroe.com/AgendaCenter.',
+    url: 'https://www.oppj.org/departments/administration/documents/meetingsagendaandminutes.php',
   },
 }
 
