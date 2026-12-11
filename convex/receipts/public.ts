@@ -2,12 +2,15 @@ import {
   paginationOptsValidator,
   paginationResultValidator,
 } from 'convex/server'
+import type { Infer } from 'convex/values'
 import { v } from 'convex/values'
 
+import { internal } from '../_generated/api'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
-import { query } from '../_generated/server'
+import { internalAction, query } from '../_generated/server'
 import { requireOwner } from '../auth/authorization'
+import schema from '../schema'
 import { sourceNameForDocument } from '../sources/registry'
 import {
   filmedStatus,
@@ -165,37 +168,229 @@ export const feed = query({
   },
 })
 
-// The most receipts one overview reads. Past this the totals carry a plus
-// sign. Move to a stored rollup before the table gets near it.
+// Fallback live scan cap used only before the stored overview rollup is built.
 const OVERVIEW_SCAN_LIMIT = 500
+// Paginated rollup rebuild bounds: at most 200 rows per query and 250 pages
+// (50,000 receipts) per rebuild so every database read stays strictly bounded.
+const OVERVIEW_REBUILD_PAGE_SIZE = 200
+const OVERVIEW_REBUILD_MAX_PAGES = 250
 
-// Counts and dollars behind the home picker, the money bar, and the tracker
-// cards. Several receipts often cite the same dollar figure (an agenda, the
-// minutes, a press release), so a figure counts once per place, and once per
-// tracker. It lands on the category of the hottest receipt that names it.
-export const overview = query({
-  args: {},
+const overviewResult = schema.tables.overviewRollups.validator.omit(
+  'key',
+  'updatedAt',
+)
+
+type OverviewReceiptInput = {
+  jurisdictionSlug: Doc<'receipts'>['jurisdictionSlug']
+  category: Doc<'receipts'>['category']
+  sourceId: Id<'sources'>
+  amountUsd?: number
+  trackerIds: Array<Id<'trackers'>>
+  publishedAt?: number
+}
+
+function createOverviewAccumulator() {
+  return {
+    cells: new Map<
+      string,
+      {
+        jurisdictionSlug: Doc<'receipts'>['jurisdictionSlug']
+        category: Doc<'receipts'>['category']
+        receipts: number
+        dollars: number
+      }
+    >(),
+    placeSources: new Map<
+      Doc<'receipts'>['jurisdictionSlug'],
+      Set<Id<'sources'>>
+    >(),
+    allSources: new Set<Id<'sources'>>(),
+    trackers: new Map<
+      Id<'trackers'>,
+      { receipts: number; dollars: number; seen: Set<number> }
+    >(),
+    seenFigures: new Set<string>(),
+    receiptCount: 0,
+  }
+}
+
+type OverviewAccumulator = ReturnType<typeof createOverviewAccumulator>
+
+function addReceiptToOverview(
+  acc: OverviewAccumulator,
+  receipt: OverviewReceiptInput,
+): void {
+  if (receipt.publishedAt === undefined) return
+  acc.receiptCount += 1
+  const place = receipt.jurisdictionSlug
+  const key = `${place}|${receipt.category}`
+  let cell = acc.cells.get(key)
+  if (!cell) {
+    cell = {
+      jurisdictionSlug: place,
+      category: receipt.category,
+      receipts: 0,
+      dollars: 0,
+    }
+    acc.cells.set(key, cell)
+  }
+  cell.receipts += 1
+
+  let sources = acc.placeSources.get(place)
+  if (!sources) {
+    sources = new Set()
+    acc.placeSources.set(place, sources)
+  }
+  sources.add(receipt.sourceId)
+  acc.allSources.add(receipt.sourceId)
+
+  const amount = receipt.amountUsd
+  const figure = amount === undefined ? 0 : Math.abs(amount)
+  if (figure > 0 && !acc.seenFigures.has(`${place}|${figure}`)) {
+    acc.seenFigures.add(`${place}|${figure}`)
+    cell.dollars += figure
+  }
+  for (const trackerId of receipt.trackerIds) {
+    let tracker = acc.trackers.get(trackerId)
+    if (!tracker) {
+      tracker = { receipts: 0, dollars: 0, seen: new Set() }
+      acc.trackers.set(trackerId, tracker)
+    }
+    tracker.receipts += 1
+    if (figure > 0 && !tracker.seen.has(figure)) {
+      tracker.seen.add(figure)
+      tracker.dollars += figure
+    }
+  }
+}
+
+function finalizeOverview(
+  acc: OverviewAccumulator,
+  capped: boolean,
+): Infer<typeof overviewResult> {
+  return {
+    cells: [...acc.cells.values()],
+    places: [...acc.placeSources].map(([place, sources]) => ({
+      jurisdictionSlug: place,
+      sources: sources.size,
+    })),
+    sources: acc.allSources.size,
+    trackers: [...acc.trackers].map(([trackerId, tracker]) => ({
+      trackerId,
+      receipts: tracker.receipts,
+      dollars: tracker.dollars,
+    })),
+    capped,
+  }
+}
+
+// Rebuilds the stored home overview rollup across bounded paginated pages of
+// verified receipts (hottest first), preserving exact figure deduplication per
+// place/tracker and exact parish availability well past 500 receipts.
+export const rebuildOverview = internalAction({
+  args: {
+    pageSize: v.optional(v.number()),
+    maxPages: v.optional(v.number()),
+  },
   returns: v.object({
-    cells: v.array(
-      v.object({
-        jurisdictionSlug,
-        category: receiptCategory,
-        receipts: v.number(),
-        dollars: v.number(),
-      }),
-    ),
-    places: v.array(v.object({ jurisdictionSlug, sources: v.number() })),
-    sources: v.number(),
-    trackers: v.array(
-      v.object({
-        trackerId: v.id('trackers'),
-        receipts: v.number(),
-        dollars: v.number(),
-      }),
-    ),
+    receipts: v.number(),
+    pages: v.number(),
     capped: v.boolean(),
   }),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{ receipts: number; pages: number; capped: boolean }> => {
+    const generation: number = await ctx.runMutation(
+      internal.receipts.store.claimOverviewRebuild,
+      {},
+    )
+    const pageSize = Math.min(
+      Math.max(Math.floor(args.pageSize ?? OVERVIEW_REBUILD_PAGE_SIZE), 1),
+      OVERVIEW_REBUILD_PAGE_SIZE,
+    )
+    const maxPages = Math.min(
+      Math.max(Math.floor(args.maxPages ?? OVERVIEW_REBUILD_MAX_PAGES), 1),
+      OVERVIEW_REBUILD_MAX_PAGES,
+    )
+
+    const acc = createOverviewAccumulator()
+    let cursor: string | null = null
+    let pages = 0
+    let isDone = false
+
+    while (!isDone && pages < maxPages) {
+      const page: {
+        page: Array<OverviewReceiptInput>
+        isDone: boolean
+        continueCursor: string
+      } = await ctx.runQuery(internal.receipts.store.readOverviewPage, {
+        paginationOpts: {
+          numItems: pageSize,
+          cursor,
+          maximumBytesRead: 6 * 1024 * 1024,
+        },
+      })
+      for (const receipt of page.page) {
+        addReceiptToOverview(acc, receipt)
+      }
+      pages += 1
+      isDone = page.isDone
+      cursor = page.continueCursor
+    }
+
+    const capped = !isDone
+    if (capped) {
+      const missing: Array<{
+        jurisdictionSlug: Doc<'receipts'>['jurisdictionSlug']
+        sourceId: Id<'sources'>
+      }> = await ctx.runQuery(
+        internal.receipts.store.findMissingOverviewParishes,
+        { seenParishes: [...acc.placeSources.keys()] },
+      )
+      for (const entry of missing) {
+        if (!acc.placeSources.has(entry.jurisdictionSlug)) {
+          acc.placeSources.set(
+            entry.jurisdictionSlug,
+            new Set([entry.sourceId]),
+          )
+        }
+      }
+    }
+
+    const snapshot = finalizeOverview(acc, capped)
+    await ctx.runMutation(internal.receipts.store.saveOverviewRollup, {
+      generation,
+      snapshot,
+    })
+    return { receipts: acc.receiptCount, pages, capped }
+  },
+})
+
+// Counts and dollars behind the home picker, the money bar, and the tracker
+// cards. Reads the single precomputed overviewRollups snapshot when available;
+// falls back to a bounded 500-receipt scan only before the first rollup runs.
+// Several receipts often cite the same dollar figure (an agenda, the minutes,
+// a press release), so a figure counts once per place, and once per tracker.
+// It lands on the category of the hottest receipt that names it.
+export const overview = query({
+  args: {},
+  returns: overviewResult,
   handler: async (ctx) => {
+    const stored = await ctx.db
+      .query('overviewRollups')
+      .withIndex('by_key', (q) => q.eq('key', 'home'))
+      .unique()
+    if (stored) {
+      return {
+        cells: stored.cells,
+        places: stored.places,
+        sources: stored.sources,
+        trackers: stored.trackers,
+        capped: stored.capped,
+      }
+    }
+
     const rows = await ctx.db
       .query('receipts')
       .withIndex('by_reviewState_and_citizenHeatScore', (q) =>
@@ -204,97 +399,41 @@ export const overview = query({
       .order('desc')
       .take(OVERVIEW_SCAN_LIMIT + 1)
     const capped = rows.length > OVERVIEW_SCAN_LIMIT
-    const cells = new Map<
-      string,
-      {
-        jurisdictionSlug: Doc<'receipts'>['jurisdictionSlug']
-        category: Doc<'receipts'>['category']
-        receipts: number
-        dollars: number
-      }
-    >()
-    const placeSources = new Map<string, Set<Id<'sources'>>>()
-    const allSources = new Set<Id<'sources'>>()
-    const trackers = new Map<
-      Id<'trackers'>,
-      { receipts: number; dollars: number; seen: Set<number> }
-    >()
-    const seenFigures = new Set<string>()
+    const acc = createOverviewAccumulator()
     for (const receipt of rows.slice(0, OVERVIEW_SCAN_LIMIT)) {
-      if (receipt.publishedAt === undefined) continue
-      const place = receipt.jurisdictionSlug
-      const key = `${place}|${receipt.category}`
-      let cell = cells.get(key)
-      if (!cell) {
-        cell = {
-          jurisdictionSlug: place,
-          category: receipt.category,
-          receipts: 0,
-          dollars: 0,
-        }
-        cells.set(key, cell)
-      }
-      cell.receipts += 1
-
-      let sources = placeSources.get(place)
-      if (!sources) {
-        sources = new Set()
-        placeSources.set(place, sources)
-      }
-      sources.add(receipt.sourceId)
-      allSources.add(receipt.sourceId)
-
-      const amount = receipt.moneyImpact.amountUsd
-      const figure = amount === undefined ? 0 : Math.abs(amount)
-      if (figure > 0 && !seenFigures.has(`${place}|${figure}`)) {
-        seenFigures.add(`${place}|${figure}`)
-        cell.dollars += figure
-      }
-      for (const trackerId of receipt.trackerIds) {
-        let tracker = trackers.get(trackerId)
-        if (!tracker) {
-          tracker = { receipts: 0, dollars: 0, seen: new Set() }
-          trackers.set(trackerId, tracker)
-        }
-        tracker.receipts += 1
-        if (figure > 0 && !tracker.seen.has(figure)) {
-          tracker.seen.add(figure)
-          tracker.dollars += figure
-        }
-      }
+      addReceiptToOverview(acc, {
+        jurisdictionSlug: receipt.jurisdictionSlug,
+        category: receipt.category,
+        sourceId: receipt.sourceId,
+        ...(receipt.moneyImpact.amountUsd === undefined
+          ? {}
+          : { amountUsd: receipt.moneyImpact.amountUsd }),
+        trackerIds: receipt.trackerIds,
+        ...(receipt.publishedAt === undefined
+          ? {}
+          : { publishedAt: receipt.publishedAt }),
+      })
     }
-    // When the overview hit its 500-receipt scan limit, do a cheap single-row
+    // When the fallback scan hits 500 receipts, do a cheap single-row
     // existence check for any parish not yet seen so ParishPicker never hides
     // a covered parish whose receipts sat below the top 500 by heat.
     if (capped) {
       for (const slug of PARISH_SLUGS) {
-        if (placeSources.has(slug)) continue
+        if (acc.placeSources.has(slug)) continue
         const found = await ctx.db
           .query('receipts')
-          .withIndex('by_reviewState_and_jurisdictionSlug_and_publishedAt', (q) =>
-            q.eq('reviewState', 'verified').eq('jurisdictionSlug', slug),
+          .withIndex(
+            'by_reviewState_and_jurisdictionSlug_and_publishedAt',
+            (q) => q.eq('reviewState', 'verified').eq('jurisdictionSlug', slug),
           )
           .order('desc')
           .first()
         if (found && found.publishedAt !== undefined) {
-          placeSources.set(slug, new Set([found.sourceId]))
+          acc.placeSources.set(slug, new Set([found.sourceId]))
         }
       }
     }
-    return {
-      cells: [...cells.values()],
-      places: [...placeSources].map(([place, sources]) => ({
-        jurisdictionSlug: place as Doc<'receipts'>['jurisdictionSlug'],
-        sources: sources.size,
-      })),
-      sources: allSources.size,
-      trackers: [...trackers].map(([trackerId, tracker]) => ({
-        trackerId,
-        receipts: tracker.receipts,
-        dollars: tracker.dollars,
-      })),
-      capped,
-    }
+    return finalizeOverview(acc, capped)
   },
 })
 

@@ -1,7 +1,7 @@
 import { convexTest } from 'convex-test'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
-import { api } from '../_generated/api'
+import { api, internal } from '../_generated/api'
 import type { Id } from '../_generated/dataModel'
 import schema from '../schema'
 import { modules } from '../test.setup'
@@ -181,6 +181,268 @@ describe('receipts overview', () => {
     expect(overview.trackers).toEqual([
       { trackerId, receipts: 3, dollars: 267_000_000 },
     ])
+  })
+
+  test('rebuildOverview paginates across bounded pages with exact figure dedup and persists the rollup', async () => {
+    const { t, trackerId } = await setup()
+    // Page size 2 forces 3 bounded pages across the 6 verified receipts, splitting
+    // the repeated $265M across separate pages while preserving hottest-first dedup.
+    const rebuilt = await t.action(internal.receipts.public.rebuildOverview, {
+      pageSize: 2,
+    })
+    expect(rebuilt).toEqual({ receipts: 6, pages: 3, capped: false })
+
+    const overview = await t.query(api.receipts.public.overview, {})
+    const cell = (place: JurisdictionSlug, category: ReceiptCategory) =>
+      overview.cells.find(
+        (entry) =>
+          entry.jurisdictionSlug === place && entry.category === category,
+      )
+    expect(cell('louisiana', 'utilities')).toMatchObject({
+      receipts: 3,
+      dollars: 265_000_000,
+    })
+    expect(cell('louisiana', 'contracts_spending')).toMatchObject({
+      receipts: 1,
+      dollars: 0,
+    })
+    expect(cell('lafayette-parish', 'utilities')?.dollars).toBe(265_000_000)
+    expect(cell('lafayette-parish', 'coastal_infra')?.dollars).toBe(2_000_000)
+    expect(overview.sources).toBe(2)
+    expect(overview.capped).toBe(false)
+    expect(overview.trackers).toEqual([
+      { trackerId, receipts: 3, dollars: 267_000_000 },
+    ])
+  })
+
+  test('a late rebuild cannot overwrite newer totals, and an idle cron does no work', async () => {
+    const { t } = await setup()
+    const generation = await t.mutation(
+      internal.receipts.store.claimOverviewRebuild,
+      {},
+    )
+    await t.action(internal.receipts.public.rebuildOverview, {})
+    const snapshot = {
+      cells: [],
+      places: [],
+      trackers: [],
+      sources: 0,
+      capped: false,
+    }
+    expect(
+      await t.mutation(internal.receipts.store.saveOverviewRollup, {
+        generation,
+        snapshot,
+      }),
+    ).toBe(false)
+    expect((await t.query(api.receipts.public.overview, {})).sources).toBe(2)
+    await t.mutation(internal.receipts.store.ensureOverview, {})
+    const state = await t.run((ctx) =>
+      ctx.db.query('overviewRebuildState').unique(),
+    )
+    expect(state).toMatchObject({ scheduledFor: 0, dirty: false })
+  })
+
+  test('the cron initializes totals and tracker changes queue one follow-up during a rebuild', async () => {
+    vi.useFakeTimers()
+    try {
+      const { t, trackerId } = await setup()
+      await t.mutation(internal.receipts.store.ensureOverview, {})
+      await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+      const state = () =>
+        t.run((ctx) => ctx.db.query('overviewRebuildState').unique())
+      expect(await state()).toMatchObject({ generation: 1, dirty: false })
+      const snapshot = await t.query(api.receipts.public.overview, {})
+      const generation = await t.mutation(
+        internal.receipts.store.claimOverviewRebuild,
+        {},
+      )
+      for (const slug of ['a', 'b']) {
+        const row = await t.run((ctx) =>
+          ctx.db
+            .query('receipts')
+            .withIndex('by_slug', (q) => q.eq('slug', slug))
+            .unique(),
+        )
+        await t.mutation(internal.receipts.store.setReceiptTrackers, {
+          receiptId: row!._id,
+          trackerIds: [],
+        })
+      }
+      await t.mutation(internal.receipts.store.saveOverviewRollup, {
+        generation,
+        snapshot,
+      })
+      expect(await state()).toMatchObject({ dirty: true })
+      await t.finishAllScheduledFunctions(() => vi.runAllTimers())
+      expect(await state()).toMatchObject({ generation: 3, dirty: false })
+      const result = await t.query(api.receipts.public.overview, {})
+      expect(result.trackers).toEqual([
+        { trackerId, receipts: 1, dollars: 2_000_000 },
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('stored rollup handles >500 verified receipts uncapped with exact dedup and parish availability', async () => {
+    const t = convexTest(schema, modules)
+    await t.run(async (ctx) => {
+      const stateSource = await ctx.db.insert('sources', {
+        slug: 'lpsc',
+        name: 'LPSC',
+        jurisdictionSlug: 'louisiana',
+        category: 'utility',
+        rootUrl: 'https://lpsc.louisiana.gov',
+        allowedHosts: ['lpsc.louisiana.gov'],
+        adapterType: 'html',
+        cadenceHours: 24,
+        status: 'active',
+      })
+      const parishSource = await ctx.db.insert('sources', {
+        slug: 'vermilion-parish',
+        name: 'Vermilion Parish Police Jury',
+        jurisdictionSlug: 'vermilion-parish',
+        category: 'parish',
+        rootUrl: 'https://www.vppj.org',
+        allowedHosts: ['www.vppj.org'],
+        adapterType: 'html',
+        cadenceHours: 48,
+        status: 'active',
+      })
+      const docId = await ctx.db.insert('sourceDocuments', {
+        sourceId: stateSource,
+        url: 'https://lpsc.louisiana.gov/a.pdf',
+        title: 'A',
+        contentHash: 'h',
+        extractedText: 'text',
+        extractedTextTruncated: false,
+        fetchedAt: 0,
+        status: 'extracted',
+      })
+      // Insert 503 hotter statewide receipts (sharing $1,000,000 across receipts)
+      // plus 2 low-heat Vermilion Parish receipts that fall below the top 500.
+      for (let i = 0; i < 503; i += 1) {
+        await ctx.db.insert('receipts', {
+          slug: `state-${i}`,
+          sourceId: stateSource,
+          documentId: docId,
+          jurisdictionSlug: 'louisiana',
+          category: i === 0 ? 'utilities' : 'contracts_spending',
+          headline: `State ${i}`,
+          tldrBullets: ['One.'],
+          moneyImpact: {
+            summary: 'Money.',
+            ...(i < 3 ? { amountUsd: 1_000_000 } : {}),
+          },
+          status: 'approved',
+          nextDeadline: {},
+          citizenHeatScore: i === 0 ? 90 : 50,
+          heatSignals: ['infrastructure_project'],
+          heatReason: 'r',
+          heatModelScore: i === 0 ? 90 : 50,
+          citations: [
+            {
+              quote: 'q',
+              pageOrSection: 'Page 1',
+              url: 'https://lpsc.louisiana.gov/a.pdf',
+            },
+          ],
+          trackerIds: [],
+          videoBrief: { hook: 'Hook', beats: [] },
+          filmedStatus: 'unfilmed',
+          reviewState: 'verified',
+          extractionModel: 'google/gemini-4-hydrogen',
+          promptVersions: { extraction: 'x', review: 'y' },
+          publishedAt: 100 + i,
+          searchText: `state ${i}`,
+        })
+      }
+      for (let i = 0; i < 2; i += 1) {
+        await ctx.db.insert('receipts', {
+          slug: `vermilion-${i}`,
+          sourceId: parishSource,
+          documentId: docId,
+          jurisdictionSlug: 'vermilion-parish',
+          category: 'coastal_infra',
+          headline: `Vermilion ${i}`,
+          tldrBullets: ['One.'],
+          moneyImpact: { summary: 'Drainage.', amountUsd: 500_000 },
+          status: 'approved',
+          nextDeadline: {},
+          citizenHeatScore: 10,
+          heatSignals: ['routine'],
+          heatReason: 'r',
+          heatModelScore: 10,
+          citations: [
+            {
+              quote: 'q',
+              pageOrSection: 'Page 1',
+              url: 'https://lpsc.louisiana.gov/a.pdf',
+            },
+          ],
+          trackerIds: [],
+          videoBrief: { hook: 'Hook', beats: [] },
+          filmedStatus: 'unfilmed',
+          reviewState: 'verified',
+          extractionModel: 'google/gemini-4-hydrogen',
+          promptVersions: { extraction: 'x', review: 'y' },
+          publishedAt: 1 + i,
+          searchText: `vermilion ${i}`,
+        })
+      }
+    })
+
+    // Before rebuild: fallback scan caps at 500 but still exposes vermilion-parish.
+    const before = await t.query(api.receipts.public.overview, {})
+    expect(before.capped).toBe(true)
+    expect(
+      before.places.some((p) => p.jurisdictionSlug === 'vermilion-parish'),
+    ).toBe(true)
+
+    // After paginated rebuild (3 bounded pages of 200): uncapped and exact.
+    const rebuilt = await t.action(internal.receipts.public.rebuildOverview, {})
+    expect(rebuilt).toEqual({ receipts: 505, pages: 3, capped: false })
+
+    const after = await t.query(api.receipts.public.overview, {})
+    expect(after.capped).toBe(false)
+    expect(after.cells.reduce((s, c) => s + c.receipts, 0)).toBe(505)
+    expect(after.sources).toBe(2)
+    expect(
+      after.cells.find(
+        (c) => c.jurisdictionSlug === 'louisiana' && c.category === 'utilities',
+      ),
+    ).toMatchObject({ receipts: 1, dollars: 1_000_000 })
+    expect(
+      after.cells.find(
+        (c) =>
+          c.jurisdictionSlug === 'louisiana' &&
+          c.category === 'contracts_spending',
+      ),
+    ).toMatchObject({ receipts: 502, dollars: 0 })
+    expect(
+      after.cells.find(
+        (c) =>
+          c.jurisdictionSlug === 'vermilion-parish' &&
+          c.category === 'coastal_infra',
+      ),
+    ).toMatchObject({ receipts: 2, dollars: 500_000 })
+  })
+
+  test('rebuildOverview safety valve preserves parish availability when maxPages stops early', async () => {
+    const { t } = await setup()
+    // 6 verified receipts; reading 1 page of 2 stops early (capped=true), but
+    // findMissingOverviewParishes still exposes lafayette-parish.
+    const rebuilt = await t.action(internal.receipts.public.rebuildOverview, {
+      pageSize: 2,
+      maxPages: 1,
+    })
+    expect(rebuilt).toEqual({ receipts: 2, pages: 1, capped: true })
+    const overview = await t.query(api.receipts.public.overview, {})
+    expect(overview.capped).toBe(true)
+    expect(
+      overview.places.some((p) => p.jurisdictionSlug === 'lafayette-parish'),
+    ).toBe(true)
   })
 })
 

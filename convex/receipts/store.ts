@@ -1,3 +1,7 @@
+import {
+  paginationOptsValidator,
+  paginationResultValidator,
+} from 'convex/server'
 import { v } from 'convex/values'
 
 import { internal } from '../_generated/api'
@@ -9,6 +13,8 @@ import { sourceNameForDocument } from '../sources/registry'
 import {
   heatSignal,
   jurisdictionSlug,
+  PARISH_SLUGS,
+  receiptCategory,
   reviewState,
   sourceCategory,
 } from '../validators'
@@ -136,6 +142,7 @@ export const completeDocument = internalMutation({
       return null
     }
     const saved = []
+    let publishedVerified = false
     for (const { baseSlug, receipt } of args.receipts) {
       const slug = await uniqueSlug(ctx, baseSlug)
       const receiptId = await ctx.db.insert('receipts', {
@@ -151,10 +158,14 @@ export const completeDocument = internalMutation({
       })
       saved.push({ receiptId, slug })
       if (receipt.reviewState === 'verified') {
+        publishedVerified = true
         await ctx.scheduler.runAfter(0, internal.trackerLinks.linkReceipt, {
           receiptId,
         })
       }
+    }
+    if (publishedVerified) {
+      await scheduleOverviewRebuild(ctx)
     }
     await ctx.db.patch('sourceDocuments', document._id, {
       status: args.status,
@@ -374,6 +385,7 @@ export const applyRetriedReview = internalMutation({
       await ctx.scheduler.runAfter(0, internal.trackerLinks.linkReceipt, {
         receiptId: receipt._id,
       })
+      await scheduleOverviewRebuild(ctx)
     }
     return true
   },
@@ -480,6 +492,7 @@ export const applyRepairedDraft = internalMutation({
       await ctx.scheduler.runAfter(0, internal.trackerLinks.linkReceipt, {
         receiptId: receipt._id,
       })
+      await scheduleOverviewRebuild(ctx)
     }
     return slug
   },
@@ -532,7 +545,190 @@ export const setReceiptTrackers = internalMutation({
           publishedAt: receipt.publishedAt,
         })
       }
+      await scheduleOverviewRebuild(ctx)
     }
     return null
+  },
+})
+
+const OVERVIEW_REBUILD_DEBOUNCE_MS = 5_000
+
+// Coalesces overview rollup rebuilds after verified receipts publish or update
+// tracker links, keeping scheduling state separate from overviewRollups so
+// readers of the home overview are not invalidated while a rebuild is queued.
+async function scheduleOverviewRebuild(ctx: MutationCtx): Promise<void> {
+  const now = Date.now()
+  const state = await ctx.db
+    .query('overviewRebuildState')
+    .withIndex('by_key', (q) => q.eq('key', 'home'))
+    .unique()
+  if (state && state.scheduledFor > now) return
+  const scheduledFor = now + OVERVIEW_REBUILD_DEBOUNCE_MS
+  if (state) {
+    await ctx.db.patch('overviewRebuildState', state._id, {
+      scheduledFor,
+      dirty: true,
+      updatedAt: now,
+    })
+  } else {
+    await ctx.db.insert('overviewRebuildState', {
+      key: 'home',
+      generation: 0,
+      scheduledFor,
+      dirty: true,
+      updatedAt: now,
+    })
+  }
+  await ctx.scheduler.runAfter(
+    OVERVIEW_REBUILD_DEBOUNCE_MS,
+    internal.receipts.public.rebuildOverview,
+    {},
+  )
+}
+
+export const overviewReceiptItem = v.object({
+  jurisdictionSlug,
+  category: receiptCategory,
+  sourceId: v.id('sources'),
+  amountUsd: v.optional(v.number()),
+  trackerIds: v.array(v.id('trackers')),
+  publishedAt: v.optional(v.number()),
+})
+
+// Reads one bounded page of verified receipts in hottest-first order so
+// rebuildOverview can compute exact figure deduplication across all receipts.
+export const readOverviewPage = internalQuery({
+  args: { paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(overviewReceiptItem),
+  handler: async (ctx, args) => {
+    const page = await ctx.db
+      .query('receipts')
+      .withIndex('by_reviewState_and_citizenHeatScore', (q) =>
+        q.eq('reviewState', 'verified'),
+      )
+      .order('desc')
+      .paginate(args.paginationOpts)
+    return {
+      ...page,
+      page: page.page.map((receipt) => ({
+        jurisdictionSlug: receipt.jurisdictionSlug,
+        category: receipt.category,
+        sourceId: receipt.sourceId,
+        ...(receipt.moneyImpact.amountUsd === undefined
+          ? {}
+          : { amountUsd: receipt.moneyImpact.amountUsd }),
+        trackerIds: receipt.trackerIds,
+        ...(receipt.publishedAt === undefined
+          ? {}
+          : { publishedAt: receipt.publishedAt }),
+      })),
+    }
+  },
+})
+
+// Single-row existence checks for parishes not yet seen if a rebuild ever hits
+// its page safety valve, preserving exact parish availability.
+export const findMissingOverviewParishes = internalQuery({
+  args: { seenParishes: v.array(jurisdictionSlug) },
+  returns: v.array(
+    v.object({
+      jurisdictionSlug,
+      sourceId: v.id('sources'),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const seen = new Set(args.seenParishes)
+    const missing: Array<{
+      jurisdictionSlug: (typeof PARISH_SLUGS)[number]
+      sourceId: Id<'sources'>
+    }> = []
+    for (const slug of PARISH_SLUGS) {
+      if (seen.has(slug)) continue
+      const found = await ctx.db
+        .query('receipts')
+        .withIndex('by_reviewState_and_jurisdictionSlug_and_publishedAt', (q) =>
+          q.eq('reviewState', 'verified').eq('jurisdictionSlug', slug),
+        )
+        .order('desc')
+        .first()
+      if (found && found.publishedAt !== undefined) {
+        missing.push({ jurisdictionSlug: slug, sourceId: found.sourceId })
+      }
+    }
+    return missing
+  },
+})
+
+// The cron initializes the rollup and retries interrupted builds. Skip full
+// scans on idle deployments and leave recent scheduled work alone.
+export const ensureOverview = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    const state = await ctx.db
+      .query('overviewRebuildState')
+      .withIndex('by_key', (q) => q.eq('key', 'home'))
+      .unique()
+    if (!state || (state.dirty && Date.now() - state.updatedAt > 10 * 60_000)) {
+      await scheduleOverviewRebuild(ctx)
+    }
+    return null
+  },
+})
+
+// Only the most recently started rebuild can publish. Clearing scheduledFor
+// lets a publication during pagination queue another pass.
+export const claimOverviewRebuild = internalMutation({
+  args: {},
+  returns: v.number(),
+  handler: async (ctx) => {
+    const state = await ctx.db
+      .query('overviewRebuildState')
+      .withIndex('by_key', (q) => q.eq('key', 'home'))
+      .unique()
+    const generation = (state?.generation ?? 0) + 1
+    const fields = {
+      generation,
+      dirty: true,
+      scheduledFor: 0,
+      updatedAt: Date.now(),
+    }
+    if (state) {
+      await ctx.db.patch('overviewRebuildState', state._id, fields)
+    } else {
+      await ctx.db.insert('overviewRebuildState', { key: 'home', ...fields })
+    }
+    return generation
+  },
+})
+
+export const saveOverviewRollup = internalMutation({
+  args: {
+    generation: v.number(),
+    snapshot: schema.tables.overviewRollups.validator.omit('key', 'updatedAt'),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, { generation, snapshot }) => {
+    const state = await ctx.db
+      .query('overviewRebuildState')
+      .withIndex('by_key', (q) => q.eq('key', 'home'))
+      .unique()
+    if (!state || state.generation !== generation || !state.dirty) return false
+    const now = Date.now()
+    const existing = await ctx.db
+      .query('overviewRollups')
+      .withIndex('by_key', (q) => q.eq('key', 'home'))
+      .unique()
+    const fields = { key: 'home' as const, ...snapshot, updatedAt: now }
+    if (existing) {
+      await ctx.db.replace('overviewRollups', existing._id, fields)
+    } else {
+      await ctx.db.insert('overviewRollups', fields)
+    }
+    await ctx.db.patch('overviewRebuildState', state._id, {
+      dirty: state.scheduledFor !== 0,
+      updatedAt: now,
+    })
+    return true
   },
 })

@@ -254,6 +254,41 @@ export default defineSchema({
     .index('by_trackerId_and_publishedAt', ['trackerId', 'publishedAt'])
     .index('by_receiptId', ['receiptId']),
 
+  // Precomputed home overview totals (rebuilt in bounded paginated batches)
+  // so public home loads read one compact row instead of scanning receipts.
+  overviewRollups: defineTable({
+    key: v.literal('home'),
+    cells: v.array(
+      v.object({
+        jurisdictionSlug,
+        category: receiptCategory,
+        receipts: v.number(),
+        dollars: v.number(),
+      }),
+    ),
+    places: v.array(v.object({ jurisdictionSlug, sources: v.number() })),
+    sources: v.number(),
+    trackers: v.array(
+      v.object({
+        trackerId: v.id('trackers'),
+        receipts: v.number(),
+        dollars: v.number(),
+      }),
+    ),
+    capped: v.boolean(),
+    updatedAt: v.number(),
+  }).index('by_key', ['key']),
+
+  // Coalescing state for debounced overview rollup rebuilds, kept separate
+  // from overviewRollups so scheduling a rebuild does not invalidate readers.
+  overviewRebuildState: defineTable({
+    key: v.literal('home'),
+    scheduledFor: v.number(),
+    generation: v.number(),
+    dirty: v.boolean(),
+    updatedAt: v.number(),
+  }).index('by_key', ['key']),
+
   // People, alerts, and Ask
 
   // Convex Auth keeps its session and account tables in its own component.
