@@ -65,4 +65,12 @@ crons.interval(
   {},
 )
 
+// Initialize the home totals and recover interrupted updates.
+crons.interval(
+  'check home overview rollup',
+  { minutes: 30 },
+  internal.receipts.store.ensureOverview,
+  {},
+)
+
 export default crons

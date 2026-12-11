@@ -177,7 +177,8 @@ and the Sewerage & Water Board of New Orleans.
   limit. The local probe reports empty listings and partial date failures,
   even when another listing works.
 - After deployment, seed the registry and check the Bossier City minutes
-  before announcing city coverage.
+  before announcing city coverage. Run `receipts/public:rebuildOverview`
+  once or let the 30-minute maintenance job initialize the home totals.
 
 ### Current Footprint: 29 Sources (6 Statewide + 23 Local Across 13 Parishes)
 
@@ -283,14 +284,16 @@ Built in `convex/sources/adapters.ts`:
   `central`, etc.) and `ask.ts` searches statewide records alongside local
   parish records.
 
-### Two Backend Milestones Before Crossing 500 Receipts / 30+ Parishes
+### Backend work before the next expansion
 
-1. **Stored `overview` rollup table:** `convex/receipts/public.ts` currently
-   scans up to `OVERVIEW_SCAN_LIMIT = 500` verified receipts on home page loads.
-   With 227 receipts live and 29 sources running, we will pass 500 receipts
-   within weeks. Move `overview` totals into a cron-rebuilt rollup document
-   (and optionally surface the exact list of watched bodies per parish on the
-   parish view so residents and video viewers see full-coverage transparency).
+1. **Home totals (pending deployment).** The home page reads one stored
+   snapshot. Publishing and tracker updates queue a refresh after five seconds.
+   A 30-minute job initializes the snapshot and retries interrupted work.
+   Rebuilds read up to 250 pages of 200 verified receipts, hottest first.
+   A repeated dollar figure counts once per place and once per tracker.
+   The 500-row fallback applies only before the first snapshot. If either
+   limit is reached, the overview marks totals as capped and checks for
+   parishes missing from the scan.
 2. **Evidence-backed `affectedParishes` attribution:** Teach extraction +
    deterministic verification to tag single-parish `lla` audits,
    `state-bond-commission` millages/bonds, and `led-bci` ITEP items with the
