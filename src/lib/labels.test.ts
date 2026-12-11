@@ -4,6 +4,7 @@ import {
   decisionStep,
   describeDeadline,
   describeTracked,
+  followPlaceLabel,
   heatTag,
   localToday,
   parseCategory,
@@ -98,5 +99,15 @@ describe('parseCategory', () => {
     expect(parseCategory('utilities')).toBe('utilities')
     expect(parseCategory('nonsense')).toBeUndefined()
     expect(parseCategory(undefined)).toBeUndefined()
+  })
+})
+
+describe('followPlaceLabel', () => {
+  test('labels all, statewide, and parish keys cleanly', () => {
+    expect(followPlaceLabel('all')).toBe(
+      'All Louisiana (statewide & every parish)',
+    )
+    expect(followPlaceLabel('louisiana')).toBe('Statewide')
+    expect(followPlaceLabel('orleans-parish')).toBe('Orleans Parish')
   })
 })

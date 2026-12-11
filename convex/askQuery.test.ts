@@ -86,7 +86,35 @@ describe('parseQuestion', () => {
     expect(place('Baton Rouge contracts')).toBe('east-baton-rouge-parish')
     expect(place('East Baton Rouge drainage')).toBe('east-baton-rouge-parish')
     expect(place('EBR schools')).toBe('east-baton-rouge-parish')
+    expect(place('New Orleans Entergy rate hike')).toBe('orleans-parish')
+    expect(place('NOLA city council budget')).toBe('orleans-parish')
+    expect(place('Ascension Parish drainage vote')).toBe('ascension-parish')
+    expect(place('City of Gonzales road project')).toBe('ascension-parish')
+    expect(place('Livingston Parish council')).toBe('livingston-parish')
+    expect(place('Denham Springs millage')).toBe('livingston-parish')
+    expect(place('Vermilion SpaceX hearing')).toBe('vermilion-parish')
+    expect(place('Shreveport budget')).toBe('caddo-parish')
+    expect(place('Lake Charles tax breaks')).toBe('calcasieu-parish')
+    expect(place('St. Tammany council')).toBe('st-tammany-parish')
+    expect(place('Grant Parish fire district')).toBe('grant-parish')
+    // Common English words and ambiguous names must NEVER false-match bare.
+    expect(place('State grant money for drainage')).toBeUndefined()
+    expect(place('Public union workers pay raise')).toBeUndefined()
+    expect(place('Central office administrative budget')).toBeUndefined()
+    expect(place('What do sulphur emissions mean for Ascension Parish?')).toBe(
+      'ascension-parish',
+    )
+    expect(place('What changed on Monroe Street in New Orleans?')).toBe(
+      'orleans-parish',
+    )
     expect(place('Statewide power rates')).toBeUndefined()
+    // Earliest place mentioned in the question wins.
+    expect(place('Compare Shreveport and New Orleans budgets')).toBe(
+      'caddo-parish',
+    )
+    expect(place('Compare New Orleans and Shreveport budgets')).toBe(
+      'orleans-parish',
+    )
   })
 
   test('a question of only stop words has no terms', () => {

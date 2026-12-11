@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { api } from '../../../convex/_generated/api'
 import { CadencePicker } from '../../components/cadence-picker'
 import { PageTitle } from '../../components/section'
-import { PLACE_LABELS, PLACES } from '../../lib/labels'
+import { followPlaceLabel } from '../../lib/labels'
 
 type AlertsView = FunctionReturnType<typeof api.email.management.view>
 type Follow = NonNullable<AlertsView>['follows'][number]
@@ -46,8 +46,7 @@ export function ManageAlertsPage({ token }: { token: string }) {
 
   const nameOf = (follow: Follow) => {
     if (follow.targetType === 'jurisdiction') {
-      const place = PLACES.find((slug) => slug === follow.targetKey)
-      return place ? PLACE_LABELS[place] : follow.targetKey
+      return followPlaceLabel(follow.targetKey)
     }
     return (
       trackers?.find((tracker) => tracker.slug === follow.targetKey)?.title ??

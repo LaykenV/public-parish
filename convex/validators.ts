@@ -80,6 +80,13 @@ export const JURISDICTION_SLUGS = ['louisiana', ...PARISH_SLUGS] as const
 export const jurisdictionSlug = literals(...JURISDICTION_SLUGS)
 export type JurisdictionSlug = Infer<typeof jurisdictionSlug>
 
+// Special follow targetKey meaning "every jurisdiction: statewide + all 64
+// parishes", so "All Louisiana" stays one follow row as more parishes launch.
+export const ALL_JURISDICTIONS_KEY = 'all' as const
+
+export const documentFetchMethod = literals('direct_pdf', 'firecrawl')
+export type DocumentFetchMethod = Infer<typeof documentFetchMethod>
+
 export const SOURCE_CATEGORIES = [
   'parish',
   'utility',

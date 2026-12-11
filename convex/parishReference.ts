@@ -38,6 +38,76 @@ const JURISDICTION_NOTES: Partial<Record<JurisdictionSlug, ReferenceNote>> = {
       'Rapides Parish Police Jury agendas and minutes are posted at rppj.com, and Alexandria City Council agendas are posted at cityofalexandriala.com.',
     url: 'https://rppj.com',
   },
+  'orleans-parish': {
+    key: 'ref-orleans',
+    title: 'New Orleans City Council & Utility Committee',
+    summary:
+      'New Orleans City Council agendas, minutes, and Utility Committee dockets (including Entergy New Orleans electric and gas rates) are posted at council.nola.gov.',
+    url: 'https://council.nola.gov/meetings/',
+  },
+  'ascension-parish': {
+    key: 'ref-ascension',
+    title: 'Ascension Parish Council agendas & minutes',
+    summary:
+      'Ascension Parish Council, Finance, and Planning agendas and meeting schedules are posted on the parish CivicClerk portal.',
+    url: 'https://ascensionparishla.portal.civicclerk.com',
+  },
+  'livingston-parish': {
+    key: 'ref-livingston',
+    title: 'Livingston Parish Council agendas & minutes',
+    summary:
+      'Livingston Parish Council agendas, minutes, and meeting schedules are posted on the official Parish Council Agenda Center.',
+    url: 'https://www.livingstonparishcouncil.com/AgendaCenter',
+  },
+  'vermilion-parish': {
+    key: 'ref-vermilion',
+    title: 'Vermilion Parish Police Jury agendas & notices',
+    summary:
+      'Vermilion Parish Police Jury meeting agendas, committee notices, and public hearings are posted at vppj.org.',
+    url: 'https://www.vppj.org',
+  },
+  'calcasieu-parish': {
+    key: 'ref-calcasieu',
+    title: 'City of Lake Charles Council agendas & minutes',
+    summary:
+      'Lake Charles City Council and Planning & Zoning agendas and minutes are posted on the city CivicClerk portal.',
+    url: 'https://lakecharlesla.portal.civicclerk.com',
+  },
+  'tangipahoa-parish': {
+    key: 'ref-tangipahoa',
+    title: 'Tangipahoa Parish Council agendas & minutes',
+    summary:
+      'Tangipahoa Parish Council and district agendas, meeting packets, and schedules are posted on the parish CivicClerk portal.',
+    url: 'https://tangipahoaparishla.portal.civicclerk.com',
+  },
+  'bossier-parish': {
+    key: 'ref-bossier',
+    title: 'Bossier City Council agendas & minutes',
+    summary:
+      'Bossier City Council agendas, meeting schedules, and minutes are posted on the city Agenda Center.',
+    url: 'https://www.bossiercity.org/AgendaCenter',
+  },
+  'st-bernard-parish': {
+    key: 'ref-st-bernard',
+    title: 'St. Bernard Parish Council agendas & minutes',
+    summary:
+      'St. Bernard Parish Council agendas, public notices, and minutes are posted on the parish Agenda Center.',
+    url: 'https://www.sbpg.net/AgendaCenter',
+  },
+  'plaquemines-parish': {
+    key: 'ref-plaquemines',
+    title: 'Plaquemines Parish Council agendas & minutes',
+    summary:
+      'Plaquemines Parish Council agendas and public meeting notices are posted on the parish Agenda Center.',
+    url: 'https://www.plaqueminesparish.gov/AgendaCenter',
+  },
+  'ouachita-parish': {
+    key: 'ref-ouachita',
+    title: 'West Monroe Board of Aldermen agendas & minutes',
+    summary:
+      'City of West Monroe Board of Aldermen agendas and minutes are posted on the city Agenda Center.',
+    url: 'https://www.cityofwestmonroe.com/AgendaCenter',
+  },
 }
 
 const AGENCY_NOTES: Array<{
@@ -102,6 +172,18 @@ const AGENCY_NOTES: Array<{
       summary:
         'JLCB meeting files and archived budget-change packets are posted at jlcb.legis.la.gov.',
       url: 'https://jlcb.legis.la.gov',
+    },
+  },
+  {
+    key: 'ref-sbc',
+    cue: /State Bond Commission|\bbond commission\b|\bbond election\b|\bmillage\b|\bbond issue\b/i,
+    categories: ['taxes_fees'],
+    note: {
+      key: 'ref-sbc',
+      title: 'Louisiana State Bond Commission',
+      summary:
+        'The State Bond Commission reviews parish, city, school-board, and state bond issues and local tax elections. Agendas and packets are posted at treasury.la.gov/download-agenda.',
+      url: 'https://www.treasury.la.gov/download-agenda',
     },
   },
 ]

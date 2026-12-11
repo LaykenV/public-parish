@@ -9,6 +9,7 @@ import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { action, env, internalMutation, query } from '../_generated/server'
 import type { FollowCadence } from '../validators'
 import {
+  ALL_JURISDICTIONS_KEY,
   followCadence,
   followTargetType,
   JURISDICTION_SLUGS,
@@ -84,7 +85,10 @@ export async function requireFollowTarget(
   target: FollowTarget,
 ): Promise<void> {
   if (target.targetType === 'jurisdiction') {
-    if (!(JURISDICTION_SLUGS as readonly string[]).includes(target.targetKey)) {
+    if (
+      target.targetKey !== ALL_JURISDICTIONS_KEY &&
+      !(JURISDICTION_SLUGS as readonly string[]).includes(target.targetKey)
+    ) {
       throw new ConvexError({
         code: 'UNKNOWN_TARGET',
         message: 'That is not a Louisiana parish.',

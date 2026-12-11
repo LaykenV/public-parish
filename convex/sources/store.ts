@@ -1,8 +1,10 @@
 import { v } from 'convex/values'
 
-import type { Doc } from '../_generated/dataModel'
+import { internal } from '../_generated/api'
+import type { Doc, Id } from '../_generated/dataModel'
+import type { MutationCtx } from '../_generated/server'
 import { internalMutation, internalQuery } from '../_generated/server'
-import { reviewState } from '../validators'
+import { documentFetchMethod, reviewState } from '../validators'
 import { SOURCES } from './registry'
 
 const HOUR_MS = 60 * 60 * 1000
@@ -11,6 +13,11 @@ const STALE_RUN_MS = 30 * 60 * 1000
 // Stop before a run when less than this is left, so even a large 80k-char
 // document does not pass preflight and fail mid-reservation for lack of budget.
 const MIN_HEADROOM_MICROS = 1_000_000
+// Exponential backoff for failed document URLs (6h -> 12h -> 24h -> 48h -> 96h -> 7d)
+// so a stuck/404/scanned URL cannot starve a source or burn Firecrawl credits daily.
+const BASE_RETRY_BACKOFF_MS = 6 * HOUR_MS
+const MAX_RETRY_BACKOFF_MS = 7 * 24 * HOUR_MS
+const PERMANENT_SKIP_MS = Number.MAX_SAFE_INTEGER
 
 // Copies the registry into the sources table. Safe to run again: it updates
 // rows by slug and never touches status set by runs or the owner.
@@ -59,11 +66,13 @@ function isDue(
   return lastRun.startedAt + cadenceHours * HOUR_MS <= now
 }
 
+// Returns due source slugs ordered stalest-first (never-run sources first,
+// then oldest lastSuccessAt) so per-tick caps never starve any source.
 export const dueSources = internalQuery({
   args: { now: v.number() },
   returns: v.array(v.string()),
   handler: async (ctx, args) => {
-    const due: string[] = []
+    const due: Array<{ slug: string; staleness: number }> = []
     for (const config of SOURCES) {
       const source = await ctx.db
         .query('sources')
@@ -77,14 +86,26 @@ export const dueSources = internalQuery({
         )
         .order('desc')
         .first()
-      if (isDue(lastRun, source.cadenceHours, args.now)) due.push(source.slug)
+      if (isDue(lastRun, source.cadenceHours, args.now)) {
+        due.push({ slug: source.slug, staleness: source.lastSuccessAt ?? 0 })
+      }
     }
-    return due
+    due.sort((a, b) => a.staleness - b.staleness)
+    return due.map((entry) => entry.slug)
   },
 })
 
-// Opens a run, or returns null when the source is missing or a live run
-// already holds it.
+export const isSourcePaused = internalQuery({
+  args: { sourceId: v.id('sources') },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const source = await ctx.db.get('sources', args.sourceId)
+    return !source || source.status === 'paused'
+  },
+})
+
+// Opens a run, or returns null when the source is missing, paused, or a live
+// run already holds it.
 export const startRun = internalMutation({
   args: { slug: v.string() },
   returns: v.union(
@@ -96,7 +117,7 @@ export const startRun = internalMutation({
       .query('sources')
       .withIndex('by_slug', (q) => q.eq('slug', args.slug))
       .unique()
-    if (!source) return null
+    if (!source || source.status === 'paused') return null
     const now = Date.now()
     const lastRun = await ctx.db
       .query('ingestionRuns')
@@ -110,13 +131,15 @@ export const startRun = internalMutation({
       await ctx.db.patch('ingestionRuns', lastRun._id, {
         status: 'failed',
         finishedAt: now,
-        error: 'The run stopped without finishing.',
+        error: lastRun.error ?? 'The run stopped without finishing.',
       })
     }
     const runId = await ctx.db.insert('ingestionRuns', {
       sourceId: source._id,
       startedAt: now,
       docsFound: 0,
+      pendingFetches: 0,
+      failedFetches: 0,
       receiptsCreated: 0,
       status: 'running',
     })
@@ -147,64 +170,327 @@ export const spendingStop = internalQuery({
   },
 })
 
+// Returns URLs that should be skipped: already stored in sourceDocuments,
+// permanently marked duplicate, currently in-flight, or in failure backoff.
 export const knownUrls = internalQuery({
-  args: { sourceId: v.id('sources'), urls: v.array(v.string()) },
+  args: {
+    sourceId: v.id('sources'),
+    urls: v.array(v.string()),
+    now: v.optional(v.number()),
+  },
   returns: v.array(v.string()),
   handler: async (ctx, args) => {
+    const now = args.now ?? 0
     const known: string[] = []
     for (const url of args.urls.slice(0, 200)) {
-      const row = await ctx.db
+      const doc = await ctx.db
         .query('sourceDocuments')
         .withIndex('by_sourceId_and_url', (q) =>
           q.eq('sourceId', args.sourceId).eq('url', url),
         )
         .first()
-      if (row) known.push(url)
+      if (doc) {
+        known.push(url)
+        continue
+      }
+      const attempt = await ctx.db
+        .query('sourceFetchAttempts')
+        .withIndex('by_sourceId_and_url', (q) =>
+          q.eq('sourceId', args.sourceId).eq('url', url),
+        )
+        .first()
+      if (
+        attempt &&
+        (attempt.outcome === 'duplicate' || attempt.retryAfter > now)
+      ) {
+        known.push(url)
+      }
     }
     return known
   },
 })
 
-// Stores a fetched document, or returns null when this source already has
-// the URL or the same text under another URL.
-export const storeDocument = internalMutation({
+// Claims each candidate URL as in-flight before scheduling Node fetch workers,
+// keeping the ingestion run open until every scheduled fetch finishes.
+export const claimFetchUrls = internalMutation({
   args: {
+    runId: v.id('ingestionRuns'),
     sourceId: v.id('sources'),
-    url: v.string(),
-    title: v.string(),
-    text: v.string(),
-    truncated: v.boolean(),
-    contentHash: v.string(),
-    publishedDate: v.optional(v.string()),
+    urls: v.array(v.string()),
+    listingError: v.optional(v.string()),
+  },
+  returns: v.array(v.string()),
+  handler: async (ctx, args) => {
+    const now = Date.now()
+    const claimed: string[] = []
+    for (const url of args.urls) {
+      const doc = await ctx.db
+        .query('sourceDocuments')
+        .withIndex('by_sourceId_and_url', (q) =>
+          q.eq('sourceId', args.sourceId).eq('url', url),
+        )
+        .first()
+      if (doc) continue
+      const existing = await ctx.db
+        .query('sourceFetchAttempts')
+        .withIndex('by_sourceId_and_url', (q) =>
+          q.eq('sourceId', args.sourceId).eq('url', url),
+        )
+        .first()
+      if (
+        existing &&
+        (existing.outcome === 'duplicate' || existing.retryAfter > now)
+      ) {
+        continue
+      }
+      if (existing) {
+        await ctx.db.patch('sourceFetchAttempts', existing._id, {
+          outcome: 'in_flight',
+          retryAfter: now + STALE_RUN_MS,
+          updatedAt: now,
+        })
+      } else {
+        await ctx.db.insert('sourceFetchAttempts', {
+          sourceId: args.sourceId,
+          url,
+          outcome: 'in_flight',
+          attempts: 0,
+          retryAfter: now + STALE_RUN_MS,
+          updatedAt: now,
+        })
+      }
+      claimed.push(url)
+    }
+
+    const run = await ctx.db.get('ingestionRuns', args.runId)
+    if (run) {
+      const error = args.listingError?.slice(0, 1_000)
+      await ctx.db.patch('ingestionRuns', run._id, {
+        pendingFetches: claimed.length,
+        failedFetches: 0,
+        ...(error === undefined ? {} : { error }),
+      })
+    }
+    return claimed
+  },
+})
+
+async function finalizeRunIfDone(
+  ctx: MutationCtx,
+  runId: Id<'ingestionRuns'>,
+  deltas: {
+    docsAdded?: number
+    failedAdded?: number
+    problem?: string
+  },
+): Promise<void> {
+  const run = await ctx.db.get('ingestionRuns', runId)
+  if (!run) return
+  const nextDocs = run.docsFound + (deltas.docsAdded ?? 0)
+  const nextFailed = (run.failedFetches ?? 0) + (deltas.failedAdded ?? 0)
+  const nextPending = Math.max(0, (run.pendingFetches ?? 1) - 1)
+  const nextError = deltas.problem
+    ? run.error
+      ? `${run.error} | ${deltas.problem}`.slice(0, 1_000)
+      : deltas.problem.slice(0, 1_000)
+    : run.error
+
+  if (nextPending > 0) {
+    await ctx.db.patch('ingestionRuns', run._id, {
+      docsFound: nextDocs,
+      failedFetches: nextFailed,
+      pendingFetches: nextPending,
+      ...(nextError === undefined ? {} : { error: nextError }),
+    })
+    return
+  }
+
+  // Last scheduled fetch completed: finalize the run truthfully.
+  const now = Date.now()
+  const finalStatus: 'succeeded' | 'failed' =
+    nextDocs === 0 && nextFailed > 0 ? 'failed' : 'succeeded'
+  await ctx.db.patch('ingestionRuns', run._id, {
+    docsFound: nextDocs,
+    failedFetches: nextFailed,
+    pendingFetches: 0,
+    status: finalStatus,
+    finishedAt: now,
+    ...(nextError === undefined ? {} : { error: nextError }),
+  })
+  const source = await ctx.db.get('sources', run.sourceId)
+  if (!source) return
+  await ctx.db.patch('sources', source._id, {
+    ...(source.status === 'paused'
+      ? {}
+      : { status: finalStatus === 'succeeded' ? 'active' : 'failing' }),
+    ...(finalStatus === 'succeeded' ? { lastSuccessAt: now } : {}),
+    lastError: nextError,
+  })
+}
+
+const storeDocumentArgs = {
+  sourceId: v.id('sources'),
+  url: v.string(),
+  title: v.string(),
+  text: v.string(),
+  truncated: v.boolean(),
+  contentHash: v.string(),
+  publishedDate: v.optional(v.string()),
+  storageId: v.optional(v.id('_storage')),
+  fetchMethod: v.optional(documentFetchMethod),
+  firecrawlCredits: v.optional(v.number()),
+  parsedPages: v.optional(v.number()),
+  emptyPages: v.optional(v.number()),
+}
+
+// Atomically stores a fetched document, clears its in-flight attempt (or marks
+// duplicate permanently), updates run progress, and enqueues the receipt
+// pipeline in the same transaction so a crash can never leave an orphaned doc.
+export const storeDocumentAndProcess = internalMutation({
+  args: {
+    runId: v.id('ingestionRuns'),
+    ...storeDocumentArgs,
   },
   returns: v.union(v.id('sourceDocuments'), v.null()),
   handler: async (ctx, args) => {
+    const { runId, ...doc } = args
+    const now = Date.now()
+    const attempt = await ctx.db
+      .query('sourceFetchAttempts')
+      .withIndex('by_sourceId_and_url', (q) =>
+        q.eq('sourceId', doc.sourceId).eq('url', doc.url),
+      )
+      .first()
+
     const byUrl = await ctx.db
       .query('sourceDocuments')
       .withIndex('by_sourceId_and_url', (q) =>
-        q.eq('sourceId', args.sourceId).eq('url', args.url),
+        q.eq('sourceId', doc.sourceId).eq('url', doc.url),
       )
       .first()
     const byHash = await ctx.db
       .query('sourceDocuments')
       .withIndex('by_sourceId_and_contentHash', (q) =>
-        q.eq('sourceId', args.sourceId).eq('contentHash', args.contentHash),
+        q.eq('sourceId', doc.sourceId).eq('contentHash', doc.contentHash),
       )
       .first()
-    if (byUrl || byHash) return null
-    return await ctx.db.insert('sourceDocuments', {
-      sourceId: args.sourceId,
-      url: args.url,
-      title: args.title.slice(0, 300),
-      contentHash: args.contentHash,
-      extractedText: args.text,
-      extractedTextTruncated: args.truncated,
-      ...(args.publishedDate === undefined
+
+    if (byUrl || byHash) {
+      // Permanently mark duplicate URLs so another URL with identical text
+      // does not keep re-downloading or burning Firecrawl credits on every run.
+      if (attempt) {
+        await ctx.db.patch('sourceFetchAttempts', attempt._id, {
+          outcome: 'duplicate',
+          retryAfter: PERMANENT_SKIP_MS,
+          updatedAt: now,
+        })
+      } else {
+        await ctx.db.insert('sourceFetchAttempts', {
+          sourceId: doc.sourceId,
+          url: doc.url,
+          outcome: 'duplicate',
+          attempts: 1,
+          retryAfter: PERMANENT_SKIP_MS,
+          updatedAt: now,
+        })
+      }
+      await finalizeRunIfDone(ctx, runId, {})
+      return null
+    }
+
+    const documentId = await ctx.db.insert('sourceDocuments', {
+      sourceId: doc.sourceId,
+      url: doc.url,
+      title: doc.title.slice(0, 300),
+      contentHash: doc.contentHash,
+      extractedText: doc.text,
+      extractedTextTruncated: doc.truncated,
+      ...(doc.publishedDate === undefined
         ? {}
-        : { publishedDate: args.publishedDate }),
-      fetchedAt: Date.now(),
+        : { publishedDate: doc.publishedDate }),
+      ...(doc.storageId === undefined ? {} : { storageId: doc.storageId }),
+      ...(doc.fetchMethod === undefined ? {} : { fetchMethod: doc.fetchMethod }),
+      ...(doc.firecrawlCredits === undefined
+        ? {}
+        : { firecrawlCredits: doc.firecrawlCredits }),
+      ...(doc.parsedPages === undefined ? {} : { parsedPages: doc.parsedPages }),
+      ...(doc.emptyPages === undefined ? {} : { emptyPages: doc.emptyPages }),
+      fetchedAt: now,
       status: 'fetched',
     })
+
+    if (attempt) {
+      await ctx.db.delete('sourceFetchAttempts', attempt._id)
+    }
+
+    await ctx.scheduler.runAfter(0, internal.sources.run.processForRun, {
+      runId,
+      documentId,
+    })
+
+    await finalizeRunIfDone(ctx, runId, { docsAdded: 1 })
+    return documentId
+  },
+})
+
+// Records a failed or skipped document fetch, applies exponential backoff to
+// failed URLs, and finalizes the ingestion run when the last worker completes.
+export const completeFetchAttempt = internalMutation({
+  args: {
+    runId: v.id('ingestionRuns'),
+    sourceId: v.id('sources'),
+    url: v.string(),
+    outcome: v.union(v.literal('failed'), v.literal('skipped')),
+    problem: v.optional(v.string()),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const now = Date.now()
+    const attempt = await ctx.db
+      .query('sourceFetchAttempts')
+      .withIndex('by_sourceId_and_url', (q) =>
+        q.eq('sourceId', args.sourceId).eq('url', args.url),
+      )
+      .first()
+
+    if (args.outcome === 'failed') {
+      const attempts = (attempt?.attempts ?? 0) + 1
+      const backoff = Math.min(
+        MAX_RETRY_BACKOFF_MS,
+        BASE_RETRY_BACKOFF_MS * Math.pow(2, attempts - 1),
+      )
+      const lastError = args.problem?.slice(0, 300)
+      if (attempt) {
+        await ctx.db.patch('sourceFetchAttempts', attempt._id, {
+          outcome: 'failed',
+          attempts,
+          retryAfter: now + backoff,
+          lastError,
+          updatedAt: now,
+        })
+      } else {
+        await ctx.db.insert('sourceFetchAttempts', {
+          sourceId: args.sourceId,
+          url: args.url,
+          outcome: 'failed',
+          attempts,
+          retryAfter: now + backoff,
+          lastError,
+          updatedAt: now,
+        })
+      }
+      await finalizeRunIfDone(ctx, args.runId, {
+        failedAdded: 1,
+        problem: args.problem,
+      })
+      return null
+    }
+
+    if (attempt && attempt.outcome === 'in_flight') {
+      await ctx.db.delete('sourceFetchAttempts', attempt._id)
+    }
+    await finalizeRunIfDone(ctx, args.runId, {})
+    return null
   },
 })
 
@@ -212,7 +498,7 @@ export const finishRun = internalMutation({
   args: {
     runId: v.id('ingestionRuns'),
     status: v.union(v.literal('succeeded'), v.literal('failed')),
-    docsFound: v.number(),
+    docsFound: v.optional(v.number()),
     error: v.optional(v.string()),
   },
   returns: v.null(),
@@ -224,8 +510,9 @@ export const finishRun = internalMutation({
     await ctx.db.patch('ingestionRuns', run._id, {
       status: args.status,
       finishedAt: now,
-      docsFound: args.docsFound,
-      error,
+      pendingFetches: 0,
+      ...(args.docsFound === undefined ? {} : { docsFound: args.docsFound }),
+      ...(error === undefined ? {} : { error }),
     })
     const source = await ctx.db.get('sources', run.sourceId)
     if (!source) return null
@@ -234,7 +521,7 @@ export const finishRun = internalMutation({
         ? {}
         : { status: args.status === 'succeeded' ? 'active' : 'failing' }),
       ...(args.status === 'succeeded' ? { lastSuccessAt: now } : {}),
-      lastError: error,
+      lastError: error ?? run.error,
     })
     return null
   },

@@ -5,7 +5,7 @@ import { internal } from '../_generated/api'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
 import { internalMutation, internalQuery } from '../_generated/server'
-import { JURISDICTION_SLUGS } from '../validators'
+import { ALL_JURISDICTIONS_KEY, JURISDICTION_SLUGS } from '../validators'
 import { agentmail, checkedRecipient, updatesInboxId } from './agentmail'
 import { MANAGEMENT_TOKEN_TTL_MS } from './subscriptions'
 
@@ -18,11 +18,23 @@ import { MANAGEMENT_TOKEN_TTL_MS } from './subscriptions'
 export const INSTANT_MIN_HEAT = 80
 // Wider than the 15-minute cron, so one missed run loses nothing.
 export const INSTANT_WINDOW_MS = 2 * 60 * 60 * 1000
-const WEEK_MS = 7 * 24 * 60 * 60 * 1000
+// Historical agendas/minutes older than this never trigger instant alert
+// bursts when a new source is onboarded; they still appear in feeds, Ask,
+// trackers, and the Monday weekly roundup.
+export const STALE_INSTANT_DAYS = 14
+const DAY_MS = 24 * 60 * 60 * 1000
+const WEEK_MS = 7 * DAY_MS
 const WEEKLY_MAX_RECEIPTS = 10
 const INSTANT_MAX_RECEIPTS = 10
 const PLAN_BATCH = 50
 const FOLLOWS_PER_TARGET = 500
+
+export const planPhase = v.union(
+  v.literal('targeted'),
+  v.literal('all_primary'),
+  v.literal('all_both'),
+)
+export type PlanPhase = Infer<typeof planPhase>
 
 const alertReceipt = v.object({
   slug: v.string(),
@@ -47,6 +59,14 @@ const job = v.object({
   receipts: v.array(alertReceipt),
 })
 export type Job = Infer<typeof job>
+
+const planPage = v.object({
+  jobs: v.array(job),
+  nextPhase: planPhase,
+  nextCursor: v.union(v.string(), v.null()),
+  done: v.boolean(),
+})
+export type PlanPage = Infer<typeof planPage>
 
 function toAlertReceipt(receipt: Doc<'receipts'>): AlertReceiptRow {
   return {
@@ -99,6 +119,23 @@ async function followers(
   return rows
 }
 
+async function subscriberFollowsAll(
+  ctx: QueryCtx,
+  subscriberId: Id<'emailSubscribers'>,
+  kind: 'instant' | 'weekly',
+): Promise<boolean> {
+  const row = await ctx.db
+    .query('follows')
+    .withIndex('by_subscriberId_and_targetType_and_targetKey', (q) =>
+      q
+        .eq('subscriberId', subscriberId)
+        .eq('targetType', 'jurisdiction')
+        .eq('targetKey', ALL_JURISDICTIONS_KEY),
+    )
+    .unique()
+  return row !== null && (row.cadence === kind || row.cadence === 'both')
+}
+
 async function wasSent(ctx: QueryCtx, idempotencyKey: string) {
   const sent = await ctx.db
     .query('emailDeliveries')
@@ -130,27 +167,111 @@ function byHeat(a: Doc<'receipts'>, b: Doc<'receipts'>) {
   )
 }
 
-// One job per subscriber, listing the hot receipts they follow by place or
-// tracker that they have not been sent yet.
+function isStaleDocumentDate(
+  publishedDate: string | undefined,
+  cutoffDay: string,
+): boolean {
+  return (
+    publishedDate !== undefined &&
+    /^\d{4}-\d{2}-\d{2}$/.test(publishedDate) &&
+    publishedDate < cutoffDay
+  )
+}
+
+async function buildInstantJob(
+  ctx: QueryCtx,
+  subscriberId: Id<'emailSubscribers'>,
+  receipts: ReadonlyArray<Doc<'receipts'>>,
+): Promise<{ job: Job; hasMoreReceipts: boolean } | null> {
+  const unsent: Array<{ receipt: Doc<'receipts'>; delivery: Delivery }> = []
+  let hasMoreReceipts = false
+  for (const receipt of receipts) {
+    const idempotencyKey = `instant:${subscriberId}:${receipt._id}`
+    if (await wasSent(ctx, idempotencyKey)) continue
+    if (unsent.length >= INSTANT_MAX_RECEIPTS) {
+      hasMoreReceipts = true
+      break
+    }
+    unsent.push({
+      receipt,
+      delivery: { idempotencyKey, receiptIds: [receipt._id] },
+    })
+  }
+  if (unsent.length === 0) return null
+  const subscriber = await ctx.db.get('emailSubscribers', subscriberId)
+  if (subscriber?.state !== 'verified') return null
+  return {
+    job: {
+      deliveries: unsent.map((item) => item.delivery),
+      subscriberId,
+      encryptedAddress: subscriber.encryptedAddress,
+      receipts: unsent.map((item) => toAlertReceipt(item.receipt)),
+    },
+    hasMoreReceipts,
+  }
+}
+
+async function collectFreshHotReceipts(ctx: QueryCtx, now: number) {
+  const since = now - INSTANT_WINDOW_MS
+  const staleCutoffDay = new Date(now - STALE_INSTANT_DAYS * DAY_MS)
+    .toISOString()
+    .slice(0, 10)
+  const docDates = new Map<Id<'sourceDocuments'>, string | undefined>()
+  const allHot: Doc<'receipts'>[] = []
+  for (const jurisdiction of JURISDICTION_SLUGS) {
+    for (const receipt of await recentVerified(ctx, jurisdiction, since)) {
+      if (receipt.citizenHeatScore < INSTANT_MIN_HEAT) continue
+      if (!docDates.has(receipt.documentId)) {
+        const doc = await ctx.db.get('sourceDocuments', receipt.documentId)
+        docDates.set(receipt.documentId, doc?.publishedDate)
+      }
+      if (isStaleDocumentDate(docDates.get(receipt.documentId), staleCutoffDay)) {
+        continue
+      }
+      allHot.push(receipt)
+    }
+  }
+  allHot.sort(byHeat)
+  return allHot
+}
+
+// Cursor-paginated instant alert planner:
+// 1. 'targeted': place and tracker followers (merging with 'all' if they hold both).
+// 2. 'all_primary': native paginated scan of 'all' followers with cadence='instant'.
+// 3. 'all_both': native paginated scan of 'all' followers with cadence='both'.
+// Every 'all_*' page reads at most PLAN_BATCH follow rows and always advances
+// its cursor even when every row on that page was already sent.
 export const instantPlan = internalQuery({
-  args: { now: v.number() },
-  returns: v.array(job),
-  handler: async (ctx, args) => {
-    const since = args.now - INSTANT_WINDOW_MS
-    // Group first, so one subscriber's receipts are never split across jobs.
-    const bySubscriber = new Map<
-      Id<'emailSubscribers'>,
-      Map<Id<'receipts'>, Doc<'receipts'>>
-    >()
-    for (const jurisdiction of JURISDICTION_SLUGS) {
-      for (const receipt of await recentVerified(ctx, jurisdiction, since)) {
-        if (receipt.citizenHeatScore < INSTANT_MIN_HEAT) continue
+  args: {
+    now: v.number(),
+    phase: v.optional(planPhase),
+    cursor: v.optional(v.union(v.string(), v.null())),
+  },
+  returns: planPage,
+  handler: async (ctx, args): Promise<PlanPage> => {
+    const phase: PlanPhase = args.phase ?? 'targeted'
+    const allHot = await collectFreshHotReceipts(ctx, args.now)
+    if (allHot.length === 0) {
+      return { jobs: [], nextPhase: 'all_both', nextCursor: null, done: true }
+    }
+
+    if (phase === 'targeted') {
+      const trackerSlugs = new Map<Id<'trackers'>, string | null>()
+      const bySubscriber = new Map<
+        Id<'emailSubscribers'>,
+        Map<Id<'receipts'>, Doc<'receipts'>>
+      >()
+      for (const receipt of allHot) {
         const targets: Array<['jurisdiction' | 'tracker', string]> = [
           ['jurisdiction', receipt.jurisdictionSlug],
         ]
         for (const trackerId of receipt.trackerIds) {
-          const tracker = await ctx.db.get('trackers', trackerId)
-          if (tracker) targets.push(['tracker', tracker.slug])
+          let slug = trackerSlugs.get(trackerId)
+          if (slug === undefined) {
+            slug = (await ctx.db.get('trackers', trackerId))?.slug ?? null
+            trackerSlugs.set(trackerId, slug)
+          }
+          if (slug !== null) targets.push(['tracker', slug])
         }
         for (const [type, key] of targets) {
           for (const follow of await followers(ctx, type, key, 'instant')) {
@@ -160,43 +281,87 @@ export const instantPlan = internalQuery({
           }
         }
       }
-    }
-    const jobs: Job[] = []
-    for (const [subscriberId, receipts] of bySubscriber) {
-      // The key stays per receipt, so rows sent before batching still count.
-      const unsent: Array<{ receipt: Doc<'receipts'>; delivery: Delivery }> = []
-      for (const receipt of [...receipts.values()].sort(byHeat)) {
-        const idempotencyKey = `instant:${subscriberId}:${receipt._id}`
-        if (await wasSent(ctx, idempotencyKey)) continue
-        unsent.push({
-          receipt,
-          delivery: { idempotencyKey, receiptIds: [receipt._id] },
-        })
-        // The rest waits for a later email.
-        if (unsent.length >= INSTANT_MAX_RECEIPTS) break
+      const jobs: Job[] = []
+      let hasMoreTargeted = false
+      let anyHasMoreReceipts = false
+      for (const [subscriberId, receipts] of bySubscriber) {
+        const merged = (await subscriberFollowsAll(ctx, subscriberId, 'instant'))
+          ? allHot
+          : [...receipts.values()].sort(byHeat)
+        const built = await buildInstantJob(ctx, subscriberId, merged)
+        if (!built) continue
+        if (jobs.length >= PLAN_BATCH) {
+          hasMoreTargeted = true
+          break
+        }
+        if (built.hasMoreReceipts) anyHasMoreReceipts = true
+        jobs.push(built.job)
       }
-      if (unsent.length === 0) continue
-      const subscriber = await ctx.db.get('emailSubscribers', subscriberId)
-      if (subscriber?.state !== 'verified') continue
-      jobs.push({
-        deliveries: unsent.map((item) => item.delivery),
-        subscriberId,
-        encryptedAddress: subscriber.encryptedAddress,
-        receipts: unsent.map((item) => toAlertReceipt(item.receipt)),
-      })
-      if (jobs.length >= PLAN_BATCH) break
+      if (hasMoreTargeted || anyHasMoreReceipts) {
+        return { jobs, nextPhase: 'targeted', nextCursor: null, done: false }
+      }
+      return { jobs, nextPhase: 'all_primary', nextCursor: null, done: false }
     }
-    return jobs
+
+    const cadence = phase === 'all_primary' ? 'instant' : 'both'
+    const page = await ctx.db
+      .query('follows')
+      .withIndex('by_targetType_and_targetKey_and_cadence', (q) =>
+        q
+          .eq('targetType', 'jurisdiction')
+          .eq('targetKey', ALL_JURISDICTIONS_KEY)
+          .eq('cadence', cadence),
+      )
+      .paginate({ numItems: PLAN_BATCH, cursor: args.cursor ?? null })
+
+    const jobs: Job[] = []
+    let anyHasMoreReceipts = false
+    for (const follow of page.page) {
+      const built = await buildInstantJob(ctx, follow.subscriberId, allHot)
+      if (!built) continue
+      if (built.hasMoreReceipts) anyHasMoreReceipts = true
+      jobs.push(built.job)
+    }
+
+    if (anyHasMoreReceipts) {
+      return {
+        jobs,
+        nextPhase: phase,
+        nextCursor: args.cursor ?? null,
+        done: false,
+      }
+    }
+
+    if (!page.isDone) {
+      return {
+        jobs,
+        nextPhase: phase,
+        nextCursor: page.continueCursor,
+        done: false,
+      }
+    }
+    if (phase === 'all_primary') {
+      return { jobs, nextPhase: 'all_both', nextCursor: null, done: false }
+    }
+    return { jobs, nextPhase: 'all_both', nextCursor: null, done: true }
   },
 })
 
-// One job per subscriber with weekly or both follows and something new to
-// read.
+// Cursor-paginated weekly roundup planner. Computes the statewide top 10 once
+// per page and paginates 'all' followers with native Convex cursors so
+// subscriber 501+ and 1,501+ never get dropped or hit transaction read caps.
 export const weeklyPlan = internalQuery({
-  args: { now: v.number(), weekKey: v.string() },
-  returns: v.array(job),
-  handler: async (ctx, args) => {
+  args: {
+    now: v.number(),
+    weekKey: v.string(),
+    phase: v.optional(planPhase),
+    cursor: v.optional(v.union(v.string(), v.null())),
+  },
+  returns: planPage,
+  handler: async (ctx, args): Promise<PlanPage> => {
+    const phase: PlanPhase = args.phase ?? 'targeted'
     const since = args.now - WEEK_MS
+    const allWeek = new Map<Id<'receipts'>, Doc<'receipts'>>()
     const bySubscriber = new Map<Id<'emailSubscribers'>, Doc<'receipts'>[]>()
     const add = (follows: Doc<'follows'>[], receipts: Doc<'receipts'>[]) => {
       if (receipts.length === 0) return
@@ -206,52 +371,130 @@ export const weeklyPlan = internalQuery({
         bySubscriber.set(follow.subscriberId, list)
       }
     }
+
     for (const jurisdiction of JURISDICTION_SLUGS) {
-      const follows = await followers(
-        ctx,
-        'jurisdiction',
-        jurisdiction,
-        'weekly',
-      )
-      if (follows.length === 0) continue
-      add(follows, await recentVerified(ctx, jurisdiction, since))
-    }
-    for (const tracker of await ctx.db.query('trackers').take(50)) {
-      const follows = await followers(ctx, 'tracker', tracker.slug, 'weekly')
-      if (follows.length === 0) continue
-      const links = await ctx.db
-        .query('trackerReceipts')
-        .withIndex('by_trackerId_and_publishedAt', (q) =>
-          q.eq('trackerId', tracker._id).gte('publishedAt', since),
+      const receipts = await recentVerified(ctx, jurisdiction, since)
+      for (const receipt of receipts) allWeek.set(receipt._id, receipt)
+      if (phase === 'targeted' && receipts.length > 0) {
+        const follows = await followers(
+          ctx,
+          'jurisdiction',
+          jurisdiction,
+          'weekly',
         )
-        .order('desc')
-        .take(50)
-      const receipts = []
-      for (const link of links) {
-        const receipt = await ctx.db.get('receipts', link.receiptId)
-        if (receipt?.reviewState === 'verified') receipts.push(receipt)
+        if (follows.length > 0) add(follows, receipts)
       }
-      add(follows, receipts)
     }
+
+    if (phase === 'targeted') {
+      for (const tracker of await ctx.db.query('trackers').take(50)) {
+        const follows = await followers(ctx, 'tracker', tracker.slug, 'weekly')
+        if (follows.length === 0) continue
+        const links = await ctx.db
+          .query('trackerReceipts')
+          .withIndex('by_trackerId_and_publishedAt', (q) =>
+            q.eq('trackerId', tracker._id).gte('publishedAt', since),
+          )
+          .order('desc')
+          .take(50)
+        const receipts = []
+        for (const link of links) {
+          const receipt = await ctx.db.get('receipts', link.receiptId)
+          if (receipt?.reviewState === 'verified') {
+            receipts.push(receipt)
+            allWeek.set(receipt._id, receipt)
+          }
+        }
+        add(follows, receipts)
+      }
+    }
+
+    const topAll = [...allWeek.values()]
+      .sort(byHeat)
+      .slice(0, WEEKLY_MAX_RECEIPTS)
+
+    if (topAll.length === 0) {
+      return { jobs: [], nextPhase: 'all_both', nextCursor: null, done: true }
+    }
+
+    if (phase === 'targeted') {
+      const jobs: Job[] = []
+      let hasMoreTargeted = false
+      for (const [subscriberId, receipts] of bySubscriber) {
+        const idempotencyKey = `weekly:${subscriberId}:${args.weekKey}`
+        const subscriber = await openJob(ctx, subscriberId, [idempotencyKey])
+        if (!subscriber) continue
+        if (jobs.length >= PLAN_BATCH) {
+          hasMoreTargeted = true
+          break
+        }
+        const combined = (await subscriberFollowsAll(ctx, subscriberId, 'weekly'))
+          ? [...receipts, ...topAll]
+          : receipts
+        const unique = [...new Map(combined.map((r) => [r._id, r])).values()]
+        unique.sort(byHeat)
+        const listed = unique.slice(0, WEEKLY_MAX_RECEIPTS)
+        jobs.push({
+          deliveries: [
+            {
+              idempotencyKey,
+              receiptIds: listed.map((receipt) => receipt._id),
+            },
+          ],
+          subscriberId,
+          encryptedAddress: subscriber.encryptedAddress,
+          receipts: listed.map(toAlertReceipt),
+        })
+      }
+      if (hasMoreTargeted) {
+        return { jobs, nextPhase: 'targeted', nextCursor: null, done: false }
+      }
+      return { jobs, nextPhase: 'all_primary', nextCursor: null, done: false }
+    }
+
+    const cadence = phase === 'all_primary' ? 'weekly' : 'both'
+    const page = await ctx.db
+      .query('follows')
+      .withIndex('by_targetType_and_targetKey_and_cadence', (q) =>
+        q
+          .eq('targetType', 'jurisdiction')
+          .eq('targetKey', ALL_JURISDICTIONS_KEY)
+          .eq('cadence', cadence),
+      )
+      .paginate({ numItems: PLAN_BATCH, cursor: args.cursor ?? null })
+
     const jobs: Job[] = []
-    for (const [subscriberId, receipts] of bySubscriber) {
-      const idempotencyKey = `weekly:${subscriberId}:${args.weekKey}`
-      const subscriber = await openJob(ctx, subscriberId, [idempotencyKey])
+    for (const follow of page.page) {
+      const idempotencyKey = `weekly:${follow.subscriberId}:${args.weekKey}`
+      const subscriber = await openJob(ctx, follow.subscriberId, [
+        idempotencyKey,
+      ])
       if (!subscriber) continue
-      const unique = [...new Map(receipts.map((r) => [r._id, r])).values()]
-      unique.sort(byHeat)
-      const listed = unique.slice(0, WEEKLY_MAX_RECEIPTS)
       jobs.push({
         deliveries: [
-          { idempotencyKey, receiptIds: listed.map((receipt) => receipt._id) },
+          {
+            idempotencyKey,
+            receiptIds: topAll.map((receipt) => receipt._id),
+          },
         ],
-        subscriberId,
+        subscriberId: follow.subscriberId,
         encryptedAddress: subscriber.encryptedAddress,
-        receipts: listed.map(toAlertReceipt),
+        receipts: topAll.map(toAlertReceipt),
       })
-      if (jobs.length >= PLAN_BATCH) break
     }
-    return jobs
+
+    if (!page.isDone) {
+      return {
+        jobs,
+        nextPhase: phase,
+        nextCursor: page.continueCursor,
+        done: false,
+      }
+    }
+    if (phase === 'all_primary') {
+      return { jobs, nextPhase: 'all_both', nextCursor: null, done: false }
+    }
+    return { jobs, nextPhase: 'all_both', nextCursor: null, done: true }
   },
 })
 

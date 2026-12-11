@@ -350,6 +350,169 @@ describe('instant alerts', () => {
     )
     expect(mail.text + mail.html).not.toContain(SITE)
   })
+
+  test('an all-Louisiana follower gets hot receipts once and merges overlapping follows', async () => {
+    const sent = stubAgentMail()
+    const env = await setup()
+    await addReceipt(env, 'hot-rapides', 90)
+    const subscriberId = await addSubscriber(
+      env,
+      'everywhere@example.com',
+      'instant',
+    )
+    await env.t.run(async (ctx) => {
+      await ctx.db.insert('follows', {
+        subscriberId,
+        targetType: 'jurisdiction',
+        targetKey: 'all',
+        cadence: 'instant',
+        createdAt: 0,
+        updatedAt: 0,
+      })
+    })
+    const allOnlyEncrypted = await encryptAddress('allonly@example.com')
+    await env.t.run(async (ctx) => {
+      const id = await ctx.db.insert('emailSubscribers', {
+        addressHash: 'allonly@example.com',
+        encryptedAddress: allOnlyEncrypted,
+        encryptionVersion: 1,
+        state: 'verified',
+        createdAt: 0,
+        updatedAt: 0,
+      })
+      await ctx.db.insert('follows', {
+        subscriberId: id,
+        targetType: 'jurisdiction',
+        targetKey: 'all',
+        cadence: 'instant',
+        createdAt: 0,
+        updatedAt: 0,
+      })
+    })
+
+    expect(
+      await env.t.action(internal.email.alertRuns.sendInstantAlerts, {}),
+    ).toEqual({ sent: 2, skipped: 0 })
+    await flush(env.t)
+    expect(sent).toHaveLength(2)
+    expect(sent.map((mail) => mail.to).sort()).toEqual([
+      'allonly@example.com',
+      'everywhere@example.com',
+    ])
+  })
+
+  test('stale historical agendas older than 14 days do not trigger instant alerts', async () => {
+    const sent = stubAgentMail()
+    const env = await setup()
+    const oldDocId = await env.t.run(
+      async (ctx) =>
+        await ctx.db.insert('sourceDocuments', {
+          sourceId: env.sourceId,
+          url: 'https://rppj.com/old-agenda.pdf',
+          title: 'Old Agenda',
+          contentHash: 'old-hash',
+          extractedText: 'old text',
+          extractedTextTruncated: false,
+          publishedDate: '2020-01-15',
+          fetchedAt: Date.now(),
+          status: 'extracted',
+        }),
+    )
+    await env.t.run(
+      async (ctx) =>
+        await ctx.db.insert('receipts', {
+          slug: 'stale-backfill-tax',
+          sourceId: env.sourceId,
+          documentId: oldDocId,
+          jurisdictionSlug: 'rapides-parish',
+          category: 'taxes_fees',
+          headline: 'Old historical tax vote',
+          tldrBullets: ['Historical record.'],
+          moneyImpact: { summary: '$2M' },
+          status: 'approved',
+          nextDeadline: {},
+          citizenHeatScore: 92,
+          heatSignals: ['tax_or_millage_increase'],
+          heatReason: 'Tax.',
+          heatModelScore: 92,
+          citations: [
+            {
+              quote: 'q',
+              pageOrSection: 'Page 1',
+              url: 'https://rppj.com/old-agenda.pdf',
+            },
+          ],
+          trackerIds: [],
+          videoBrief: { hook: 'h', beats: [] },
+          filmedStatus: 'unfilmed',
+          reviewState: 'verified',
+          extractionModel: 'google/gemini-4-neon',
+          promptVersions: { extraction: 'x', review: 'y' },
+          publishedAt: Date.now(),
+          searchText: 'stale-backfill-tax',
+        }),
+    )
+    await addSubscriber(env, 'follower@example.com', 'both')
+
+    expect(
+      await env.t.action(internal.email.alertRuns.sendInstantAlerts, {}),
+    ).toEqual({ sent: 0, skipped: 0 })
+    // Still included in the Monday weekly roundup.
+    expect(
+      await env.t.action(internal.email.alertRuns.sendWeeklyRoundups, {}),
+    ).toEqual({ sent: 1, skipped: 0 })
+    await flush(env.t)
+    expect(sent).toHaveLength(1)
+    expect(sent[0].text).toContain('Old historical tax vote')
+  })
+
+  test('paginates all-Louisiana followers past one 50-row page even when page 1 is already sent', async () => {
+    const sent = stubAgentMail()
+    const env = await setup()
+    const hotId = await addReceipt(env, 'big-statewide', 92)
+    const encrypted = await encryptAddress('reader@example.com')
+    // Seed 55 'all' subscribers and mark the first 50 already delivered so
+    // page 1 produces 0 jobs and must still advance cursor to reach #51-#55.
+    await env.t.run(async (ctx) => {
+      for (let i = 0; i < 55; i += 1) {
+        const subscriberId = await ctx.db.insert('emailSubscribers', {
+          addressHash: `all-${i}`,
+          encryptedAddress: encrypted,
+          encryptionVersion: 1,
+          state: 'verified',
+          createdAt: i,
+          updatedAt: i,
+        })
+        await ctx.db.insert('follows', {
+          subscriberId,
+          targetType: 'jurisdiction',
+          targetKey: 'all',
+          cadence: 'instant',
+          createdAt: i,
+          updatedAt: i,
+        })
+        if (i < 50) {
+          await ctx.db.insert('emailDeliveries', {
+            idempotencyKey: `instant:${subscriberId}:${hotId}`,
+            subscriberId,
+            kind: 'instant_alert',
+            receiptIds: [hotId],
+            status: 'queued',
+            createdAt: 0,
+            updatedAt: 0,
+          })
+        }
+      }
+    })
+
+    const result = await env.t.action(
+      internal.email.alertRuns.sendInstantAlerts,
+      {},
+    )
+    await flush(env.t)
+    expect(result).toEqual({ sent: 5, skipped: 0 })
+    expect(sent).toHaveLength(5)
+  })
 })
 
 describe('weekly roundup', () => {

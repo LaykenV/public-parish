@@ -2,6 +2,7 @@ import { useQuery } from 'convex/react'
 import { useId, useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
+import { ALL_JURISDICTIONS_KEY } from '../../../convex/validators'
 import type {
   FollowCadence,
   JurisdictionSlug,
@@ -30,6 +31,7 @@ export function FollowingPage({
 }) {
   const trackers = useQuery(api.trackers.featured)
   const overview = useQuery(api.receipts.public.overview)
+  const [allLouisiana, setAllLouisiana] = useState(false)
   const [places, setPlaces] = useState<Array<JurisdictionSlug>>(
     place ? [place] : [],
   )
@@ -54,10 +56,17 @@ export function FollowingPage({
     (slug) => trackers?.some((item) => item.slug === slug) ?? false,
   )
   const targets: Array<FollowTarget> = [
-    ...places.map((key) => ({
-      targetType: 'jurisdiction' as const,
-      targetKey: key,
-    })),
+    ...(allLouisiana
+      ? [
+          {
+            targetType: 'jurisdiction' as const,
+            targetKey: ALL_JURISDICTIONS_KEY,
+          },
+        ]
+      : places.map((key) => ({
+          targetType: 'jurisdiction' as const,
+          targetKey: key,
+        }))),
     ...knownTrackers.map((key) => ({
       targetType: 'tracker' as const,
       targetKey: key,
@@ -73,10 +82,21 @@ export function FollowingPage({
       <Section title="Places">
         <fieldset className="grid gap-2">
           <legend className="sr-only">Places</legend>
+          <label className="choice">
+            <input
+              checked={allLouisiana}
+              onChange={(event) => setAllLouisiana(event.target.checked)}
+              type="checkbox"
+            />
+            <span className="text-[17px] leading-snug font-[550]">
+              All Louisiana (statewide &amp; every parish)
+            </span>
+          </label>
           {[...covered, ...added].map((slug) => (
             <label className="choice" key={slug}>
               <input
-                checked={places.includes(slug)}
+                checked={!allLouisiana && places.includes(slug)}
+                disabled={allLouisiana}
                 onChange={(event) =>
                   setPlaces(toggle(places, slug, event.target.checked))
                 }

@@ -1,9 +1,19 @@
 import { neutralizeMarkers } from '../receipts/locators'
+import {
+  BLOCKED_PAGE,
+  fetchAllowed,
+  hostAllowed,
+  requireAllowed,
+  USER_AGENT,
+} from './http'
 import type { Listing, SourceConfig } from './registry'
+import { MAX_PDF_PAGES, MAX_TEXT_CHARS, plainText } from './textConstants'
 
-// Finding and fetching documents. Listings are read with plain HTTP. Every
-// document goes through Firecrawl, which turns PDFs and script-drawn pages
-// into text.
+// Finding documents via plain HTTP or structured vendor APIs, plus the
+// Firecrawl Cloud fallback scraper. Direct born-digital PDF extraction runs
+// inside the Node action (fetchNode.ts) using pdfText.ts.
+
+export { hostAllowed, MAX_PDF_PAGES, MAX_TEXT_CHARS, plainText }
 
 export type FoundDocument = {
   url: string
@@ -14,39 +24,10 @@ export type FoundDocument = {
 export type FetchedDocument = {
   text: string
   truncated: boolean
+  creditsUsed: number
 }
 
-// Caps that keep one document cheap. A Firecrawl PDF page costs one credit,
-// and the text goes to two models.
-export const MAX_PDF_PAGES = 20
-export const MAX_TEXT_CHARS = 80_000
-
-const USER_AGENT =
-  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
 const FIRECRAWL_URL = 'https://api.firecrawl.dev/v2/scrape'
-
-// Pages that came back 200 but are a bot check or an empty shell, not the
-// document.
-const BLOCKED_PAGE =
-  /Access blocked|Additional Verification Required|Verify you are human|Just a moment\.\.\.|Attention Required!/i
-
-export function hostAllowed(url: string, allowedHosts: string[]): boolean {
-  try {
-    const parsed = new URL(url)
-    return (
-      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
-      allowedHosts.includes(parsed.hostname.toLowerCase())
-    )
-  } catch {
-    return false
-  }
-}
-
-function requireAllowed(url: string, allowedHosts: string[]): void {
-  if (!hostAllowed(url, allowedHosts)) {
-    throw new Error(`${url} is outside this source's allowed hosts.`)
-  }
-}
 
 const ENTITIES: Record<string, string> = {
   amp: '&',
@@ -67,6 +48,110 @@ function decodeEntities(text: string): string {
   })
 }
 
+const MONTHS: Record<string, string> = {
+  jan: '01',
+  january: '01',
+  feb: '02',
+  february: '02',
+  mar: '03',
+  march: '03',
+  apr: '04',
+  april: '04',
+  may: '05',
+  jun: '06',
+  june: '06',
+  jul: '07',
+  july: '07',
+  aug: '08',
+  august: '08',
+  sep: '09',
+  sept: '09',
+  september: '09',
+  oct: '10',
+  october: '10',
+  nov: '11',
+  november: '11',
+  dec: '12',
+  december: '12',
+}
+
+function validIsoDate(
+  year: number,
+  month: number,
+  day: number,
+): string | undefined {
+  if (year < 2015 || year > 2035 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return undefined
+  }
+  const check = new Date(Date.UTC(year, month - 1, day))
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return undefined
+  }
+  const mm = String(month).padStart(2, '0')
+  const dd = String(day).padStart(2, '0')
+  return `${year}-${mm}-${dd}`
+}
+
+// Extracts an explicit YYYY-MM-DD date from CivicPlus URLs (_MMDDYYYY-ID),
+// ISO timestamps, US slash/dash dates, or "December 9, 2026" titles. Rejects
+// impossible calendar days (like Feb 31) and returns undefined when unclear.
+export function extractPublishedDate(
+  url: string,
+  text: string,
+): string | undefined {
+  const civicPlus = /_(\d{2})(\d{2})(20\d{2})-\d+\b/.exec(url)
+  if (civicPlus) {
+    return validIsoDate(
+      Number(civicPlus[3]),
+      Number(civicPlus[1]),
+      Number(civicPlus[2]),
+    )
+  }
+  const combined = `${text} ${decodeURIComponentSafe(url)}`
+  const iso = /(?<!\d)(20\d{2})-(\d{2})-(\d{2})(?!\d)/.exec(combined)
+  if (iso) {
+    return validIsoDate(Number(iso[1]), Number(iso[2]), Number(iso[3]))
+  }
+  const named =
+    /(?<![a-z])(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)[._\s]+(\d{1,2})(?:st|nd|rd|th)?[,\s_]+(20\d{2})(?!\d)/i.exec(
+      combined,
+    )
+  if (named) {
+    const month = MONTHS[named[1].toLowerCase()]
+    if (month) return validIsoDate(Number(named[3]), Number(month), Number(named[2]))
+  }
+  const usDashesOrSlashes =
+    /(?<!\d)(\d{1,2})[-/](\d{1,2})[-/](20\d{2})(?!\d)/.exec(combined)
+  if (usDashesOrSlashes) {
+    return validIsoDate(
+      Number(usDashesOrSlashes[3]),
+      Number(usDashesOrSlashes[1]),
+      Number(usDashesOrSlashes[2]),
+    )
+  }
+  const shortDashes = /(?<!\d)(\d{2})-(\d{2})-(\d{2})(?!\d)/.exec(combined)
+  if (shortDashes) {
+    return validIsoDate(
+      2000 + Number(shortDashes[3]),
+      Number(shortDashes[1]),
+      Number(shortDashes[2]),
+    )
+  }
+  return undefined
+}
+
+function decodeURIComponentSafe(value: string): string {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
 // The <a href> links a listing counts as documents, in page order, one per
 // URL. The test is on "URL text", so a filter can use either part.
 export function documentLinks(
@@ -74,6 +159,7 @@ export function documentLinks(
   baseUrl: string,
   match: RegExp,
   allowedHosts: string[],
+  order: 'asc' | 'desc' = 'asc',
 ): FoundDocument[] {
   const seen = new Set<string>()
   const found: FoundDocument[] = []
@@ -94,47 +180,27 @@ export function documentLinks(
     seen.add(url)
     // "Jury Agenda" or "View the Agenda" alone says little, so short link
     // text gets the file name added.
-    const file = decodeURIComponent(
+    const file = decodeURIComponentSafe(
       new URL(url).pathname.split('/').pop() ?? '',
     )
     const title =
-      text.length >= 25 || file.length === 0 ? text || url : `${text} (${file})`
-    found.push({ url, title })
-  }
-  return found
-}
-
-const MAX_REDIRECTS = 4
-
-async function fetchAllowed(
-  url: string,
-  init: RequestInit,
-  allowedHosts: string[],
-): Promise<Response> {
-  let current = url
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-    requireAllowed(current, allowedHosts)
-    const response = await fetch(current, {
-      ...init,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(30_000),
+      text.length === 0
+        ? file || url
+        : text.length >= 25 || file.length === 0
+          ? text
+          : `${text} (${file})`
+    const publishedDate = extractPublishedDate(url, title)
+    found.push({
+      url,
+      title,
+      ...(publishedDate === undefined ? {} : { publishedDate }),
     })
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers.get('location')
-      if (!location) {
-        throw new Error(`${current} redirected without a Location header.`)
-      }
-      current = new URL(location, current).toString()
-      continue
-    }
-    requireAllowed(response.url || current, allowedHosts)
-    return response
   }
-  throw new Error(`${url} exceeded ${MAX_REDIRECTS} redirects.`)
+  return order === 'desc' ? found.reverse() : found
 }
 
 async function getText(url: string, allowedHosts: string[]): Promise<string> {
-  const response = await fetchAllowed(
+  const { response } = await fetchAllowed(
     url,
     { headers: { 'User-Agent': USER_AGENT } },
     allowedHosts,
@@ -154,7 +220,7 @@ async function postJson(
   body: unknown,
   allowedHosts: string[],
 ): Promise<unknown> {
-  const response = await fetchAllowed(
+  const { response } = await fetchAllowed(
     url,
     {
       method: 'POST',
@@ -176,12 +242,22 @@ export async function listDocuments(
     case 'html': {
       const url = listing.url.replaceAll('{year}', String(now.getUTCFullYear()))
       const html = await getText(url, source.allowedHosts)
-      return documentLinks(html, url, listing.match, source.allowedHosts)
+      return documentLinks(
+        html,
+        url,
+        listing.match,
+        source.allowedHosts,
+        listing.order,
+      )
     }
     case 'lafayette_onbase':
       return await lafayetteOnBase(source, listing.match, now)
     case 'lla_json':
       return await llaReports(source)
+    case 'legistar_json':
+      return await legistarEvents(source, listing, now)
+    case 'civicclerk_json':
+      return await civicClerkEvents(source, listing, now)
   }
 }
 
@@ -246,7 +322,8 @@ const LLA_SERVICES = new Set([
 
 async function llaReports(source: SourceConfig): Promise<FoundDocument[]> {
   const rows = JSON.parse(await getText(LLA_FEED, source.allowedHosts)) as
-    Array<Record<string, unknown>> | undefined
+    | Array<Record<string, unknown>>
+    | undefined
   const found: FoundDocument[] = []
   for (const row of rows ?? []) {
     const url = String(row.reportlink ?? '')
@@ -266,26 +343,206 @@ async function llaReports(source: SourceConfig): Promise<FoundDocument[]> {
   return found
 }
 
-// Firecrawl's markdown keeps bold marks, tags, escapes, and the line break
-// after a hyphen that wrapped in the PDF ("Mayor-\nPresident"). A quote the
-// model copies cleanly cannot match those word for word, so they go. Letters
-// and digits are never changed.
-function plainText(markdown: string): string {
-  return markdown
-    .replace(/\*\*|__/g, '')
-    .replace(/<\/?[a-z][^>]*>/gi, '')
-    .replace(/\\([\\`*_{}[\]()#+\-.!$|])/g, '$1')
-    .replace(/(\p{L})-[ \t]*\r?\n[ \t]*(?=\p{L})/gu, '$1-')
+type LegistarEvent = {
+  EventId?: number
+  EventBodyName?: string
+  EventDate?: string
+  EventAgendaLastPublishedUTC?: string | null
+  EventMinutesLastPublishedUTC?: string | null
+  EventAgendaFile?: string | null
+  EventMinutesFile?: string | null
 }
 
-// Reads one document through Firecrawl. Firecrawl's PDF text has no page
-// breaks, so the stored text carries no [[Page N]] markers.
+// Parses a Legistar Events JSON feed. Filters by date window before capping
+// so older committee noise never crowds out recent agendas and minutes.
+export function parseLegistarEvents(
+  events: ReadonlyArray<LegistarEvent>,
+  allowedHosts: string[],
+  options: { bodyFilter?: RegExp; includeMinutes?: boolean } = {},
+): FoundDocument[] {
+  const found: FoundDocument[] = []
+  const seen = new Set<string>()
+  for (const event of events) {
+    const body = String(event.EventBodyName ?? '').trim()
+    if (!body) continue
+    if (options.bodyFilter && !options.bodyFilter.test(body)) continue
+    const meetingDay = isoDay(event.EventDate)
+    const agendaUrl = event.EventAgendaFile?.trim() ?? ''
+    if (agendaUrl && hostAllowed(agendaUrl, allowedHosts) && !seen.has(agendaUrl)) {
+      seen.add(agendaUrl)
+      const publishedDate =
+        isoDay(event.EventAgendaLastPublishedUTC) ?? meetingDay
+      found.push({
+        url: agendaUrl,
+        title: meetingDay
+          ? `${body} Agenda (${meetingDay})`
+          : `${body} Agenda`,
+        ...(publishedDate ? { publishedDate } : {}),
+      })
+    }
+    if (options.includeMinutes) {
+      const minutesUrl = event.EventMinutesFile?.trim() ?? ''
+      if (
+        minutesUrl &&
+        hostAllowed(minutesUrl, allowedHosts) &&
+        !seen.has(minutesUrl)
+      ) {
+        seen.add(minutesUrl)
+        const publishedDate =
+          isoDay(event.EventMinutesLastPublishedUTC) ?? meetingDay
+        found.push({
+          url: minutesUrl,
+          title: meetingDay
+            ? `${body} Minutes (${meetingDay})`
+            : `${body} Minutes`,
+          ...(publishedDate ? { publishedDate } : {}),
+        })
+      }
+    }
+  }
+  return found
+}
+
+async function legistarEvents(
+  source: SourceConfig,
+  listing: Extract<Listing, { kind: 'legistar_json' }>,
+  now: Date,
+): Promise<FoundDocument[]> {
+  const lookbackDays = listing.lookbackDays ?? 60
+  const cutoff = new Date(now.getTime() - lookbackDays * 86_400_000)
+    .toISOString()
+    .slice(0, 10)
+  const filter = encodeURIComponent(`EventDate ge datetime'${cutoff}'`)
+  const url = `https://webapi.legistar.com/v1/${encodeURIComponent(listing.client)}/events?$filter=${filter}&$orderby=EventDate%20desc&$top=40`
+  const rows = JSON.parse(await getText(url, source.allowedHosts)) as
+    | LegistarEvent[]
+    | undefined
+  return parseLegistarEvents(rows ?? [], source.allowedHosts, {
+    bodyFilter: listing.bodyFilter,
+    includeMinutes: listing.includeMinutes,
+  })
+}
+
+type CivicClerkFile = {
+  fileId?: number
+  type?: string
+  name?: string
+  publishOn?: string | null
+}
+
+type CivicClerkEvent = {
+  id?: number
+  eventName?: string
+  startDateTime?: string | null
+  publishedFiles?: CivicClerkFile[] | null
+}
+
+// Parses a CivicClerk OData Events feed. Uses fileId in the download URL so
+// amended agendas published with a new fileId are automatically ingested.
+export function parseCivicClerkEvents(
+  events: ReadonlyArray<CivicClerkEvent>,
+  tenant: string,
+  allowedHosts: string[],
+  options: { eventFilter?: RegExp; fileTypeFilter?: RegExp } = {},
+): FoundDocument[] {
+  const found: FoundDocument[] = []
+  const seen = new Set<string>()
+  const baseHost = `https://${encodeURIComponent(tenant)}.api.civicclerk.com`
+  for (const event of events) {
+    const eventName = String(event.eventName ?? '').trim()
+    if (!eventName) continue
+    if (options.eventFilter && !options.eventFilter.test(eventName)) continue
+    const meetingDay = isoDay(event.startDateTime)
+    for (const file of event.publishedFiles ?? []) {
+      const fileId = file.fileId
+      if (typeof fileId !== 'number' || !Number.isInteger(fileId) || fileId <= 0) {
+        continue
+      }
+      const fileType = String(file.type ?? '').trim()
+      if (options.fileTypeFilter && !options.fileTypeFilter.test(fileType)) {
+        continue
+      }
+      const url = `${baseHost}/v1/Meetings/GetMeetingFileStream(fileId=${fileId},plainText=false)`
+      if (!hostAllowed(url, allowedHosts) || seen.has(url)) continue
+      seen.add(url)
+      const label = String(file.name ?? '').trim() || `${eventName} ${fileType}`.trim()
+      const title =
+        meetingDay && !label.includes(meetingDay.slice(0, 4))
+          ? `${label} (${meetingDay})`
+          : label
+      const publishedDate = isoDay(file.publishOn) ?? meetingDay
+      found.push({
+        url,
+        title,
+        ...(publishedDate ? { publishedDate } : {}),
+      })
+    }
+  }
+  return found
+}
+
+async function civicClerkEvents(
+  source: SourceConfig,
+  listing: Extract<Listing, { kind: 'civicclerk_json' }>,
+  now: Date,
+): Promise<FoundDocument[]> {
+  // Exclude far-future empty calendar placeholders (e.g. next year's meeting
+  // schedule) so recent published agendas always stay inside $top=30.
+  const upperBound = new Date(now.getTime() + 14 * 86_400_000)
+    .toISOString()
+    .slice(0, 19) + 'Z'
+  const filter = encodeURIComponent(`startDateTime le ${upperBound}`)
+  const url = `https://${encodeURIComponent(listing.tenant)}.api.civicclerk.com/v1/Events?$filter=${filter}&$top=30&$orderby=startDateTime%20desc`
+  const payload = JSON.parse(await getText(url, source.allowedHosts)) as {
+    value?: CivicClerkEvent[]
+  }
+  return parseCivicClerkEvents(
+    payload.value ?? [],
+    listing.tenant,
+    source.allowedHosts,
+    {
+      eventFilter: listing.eventFilter,
+      fileTypeFilter: listing.fileTypeFilter,
+    },
+  )
+}
+
+function isoDay(raw: string | null | undefined): string | undefined {
+  if (!raw) return undefined
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(raw.trim())
+  return match?.[1]
+}
+
+export class FirecrawlError extends Error {
+  readonly statusCode: number | null
+  // True when Firecrawl refused the request before billing credits (e.g. bad
+  // API key or invalid payload), so a reservation can be released to 0.
+  readonly noBilling: boolean
+
+  constructor(message: string, statusCode: number | null, noBilling = false) {
+    super(message)
+    this.name = 'FirecrawlError'
+    this.statusCode = statusCode
+    this.noBilling = noBilling
+  }
+}
+
+// Fallback reader through Firecrawl Cloud v2. Used only when direct PDF
+// extraction detects a scanned/mixed packet, a non-PDF HTML page, an
+// oversized PDF, or a bot block. When `pdfMode === 'ocr'`, forces Firecrawl's
+// OCR mode because direct extraction already found a missing or garbled text
+// layer.
 export async function fetchDocument(
   source: SourceConfig,
   url: string,
   apiKey: string,
+  options: { pdfMode?: 'auto' | 'ocr' } = {},
 ): Promise<FetchedDocument> {
   requireAllowed(url, source.allowedHosts)
+  const pdfParser =
+    options.pdfMode === 'ocr'
+      ? { type: 'pdf', maxPages: MAX_PDF_PAGES, mode: 'ocr' }
+      : { type: 'pdf', maxPages: MAX_PDF_PAGES }
   const response = await fetch(FIRECRAWL_URL, {
     method: 'POST',
     headers: {
@@ -297,7 +554,7 @@ export async function fetchDocument(
       formats: ['markdown'],
       onlyMainContent: true,
       removeBase64Images: true,
-      parsers: [{ type: 'pdf', maxPages: MAX_PDF_PAGES }],
+      parsers: [pdfParser],
       timeout: 90_000,
     }),
     signal: AbortSignal.timeout(120_000),
@@ -311,8 +568,15 @@ export async function fetchDocument(
     }
   } | null
   if (!response.ok || !body?.success || !body.data) {
-    throw new Error(
+    const noBilling =
+      response.status === 400 ||
+      response.status === 401 ||
+      response.status === 402 ||
+      response.status === 403
+    throw new FirecrawlError(
       `Firecrawl could not read ${url}: HTTP ${response.status} ${String(body?.error ?? '').slice(0, 200)}`,
+      response.status,
+      noBilling,
     )
   }
   const metadata = body.data.metadata ?? {}
@@ -320,20 +584,35 @@ export async function fetchDocument(
   const finalUrl = String(metadata.url ?? url)
   requireAllowed(finalUrl, source.allowedHosts)
   if (statusCode >= 400) {
-    throw new Error(`${url} returned HTTP ${statusCode} through Firecrawl.`)
+    throw new FirecrawlError(
+      `${url} returned HTTP ${statusCode} through Firecrawl.`,
+      statusCode,
+      false,
+    )
   }
   const markdown = (body.data.markdown ?? '').trim()
   if (markdown.length < 200) {
-    throw new Error(`${url} came back with almost no text.`)
+    throw new FirecrawlError(`${url} came back with almost no text.`, 200, false)
   }
   if (BLOCKED_PAGE.test(markdown.slice(0, 2_000))) {
-    throw new Error(`${url} returned a bot check page through Firecrawl.`)
+    throw new FirecrawlError(
+      `${url} returned a bot check page through Firecrawl.`,
+      200,
+      false,
+    )
   }
   const clean = neutralizeMarkers(plainText(markdown))
   const pagesCut =
     Number(metadata.totalPages ?? 0) > Number(metadata.numPages ?? 0)
+  const reportedCredits = Number(metadata.creditsUsed ?? NaN)
+  const numPages = Number(metadata.numPages ?? 0)
+  const creditsUsed =
+    Number.isFinite(reportedCredits) && reportedCredits > 0
+      ? Math.ceil(reportedCredits)
+      : Math.max(1, Number.isFinite(numPages) && numPages > 0 ? Math.ceil(numPages) : 1)
   return {
     text: clean.slice(0, MAX_TEXT_CHARS),
     truncated: pagesCut || clean.length > MAX_TEXT_CHARS,
+    creditsUsed,
   }
 }

@@ -4,14 +4,16 @@ import { v } from 'convex/values'
 import { internal } from '../_generated/api'
 import type { Id } from '../_generated/dataModel'
 import { env, internalAction } from '../_generated/server'
-import { sha256HexOfText } from '../lib/hashing'
 import { processDocumentWith } from '../receipts/pipeline'
 import type { FoundDocument } from './adapters'
-import { fetchDocument, listDocuments } from './adapters'
+import { listDocuments } from './adapters'
 import { sourceConfig } from './registry'
 
 // Candidates looked at per listing. Older links on a page are left alone.
 const CANDIDATES_PER_LISTING = 15
+// Cap sources launched per hourly cron tick so expanding to dozens of sources
+// spreads load smoothly instead of spiking upstream portals and AI providers.
+export const MAX_SOURCES_PER_TICK = 8
 
 const runSummary = v.object({
   status: v.union(
@@ -20,12 +22,15 @@ const runSummary = v.object({
     v.literal('skipped'),
   ),
   documentIds: v.array(v.id('sourceDocuments')),
+  scheduledFetches: v.number(),
   problems: v.array(v.string()),
 })
 
-// One source, start to finish: list, skip known URLs, fetch a few new
-// documents, store them, and hand each to the receipt pipeline in its own
-// action so a slow document cannot push the run past the action time limit.
+// One source, start to finish (V8): check AI spending guard, list candidate
+// documents, skip known/backed-off URLs, atomically claim candidates, and fan
+// out one Node fetchAndStore action per new document so each PDF gets its own
+// 10-minute budget and 512 MiB heap. When fetches are scheduled, the run stays
+// open ('running') until the last fetchAndStore finishes and sets final status.
 // From the CLI:
 //   npx convex run sources/run:runSource '{"slug":"lpsc"}'
 export const runSource = internalAction({
@@ -41,7 +46,8 @@ export const runSource = internalAction({
       return {
         status: 'skipped' as const,
         documentIds: [],
-        problems: ['The source is not seeded, or a run is already going.'],
+        scheduledFetches: 0,
+        problems: ['The source is not seeded, paused, or a run is already going.'],
       }
     }
     const { runId, sourceId } = started
@@ -55,6 +61,7 @@ export const runSource = internalAction({
       return {
         status: 'failed' as const,
         documentIds: [],
+        scheduledFetches: 0,
         problems: [problem],
       }
     }
@@ -67,8 +74,6 @@ export const runSource = internalAction({
       now: now.getTime(),
     })
     if (stop !== null) return await fail(stop)
-    const apiKey = env.FIRECRAWL_API_KEY?.trim()
-    if (!apiKey) return await fail('FIRECRAWL_API_KEY is not set.')
 
     // One failing listing does not stop the others.
     const problems: string[] = []
@@ -91,54 +96,64 @@ export const runSource = internalAction({
       await ctx.runQuery(internal.sources.store.knownUrls, {
         sourceId,
         urls: perListing.flat().map((doc) => doc.url),
+        now: now.getTime(),
       }),
     )
     // Take turns across listings, so each body gets a document in a run.
     const queue = interleave(
       perListing.map((found) => found.filter((doc) => !known.has(doc.url))),
+    ).slice(0, config.maxDocsPerRun)
+
+    const claimedUrls = new Set(
+      await ctx.runMutation(internal.sources.store.claimFetchUrls, {
+        runId,
+        sourceId,
+        urls: queue.map((doc) => doc.url),
+        ...(problems.length === 0 ? {} : { listingError: problems.join(' | ') }),
+      }),
     )
-    const documentIds: Array<Id<'sourceDocuments'>> = []
-    let attempts = 0
-    for (const doc of queue) {
-      if (documentIds.length >= config.maxDocsPerRun) break
-      if (attempts >= config.maxDocsPerRun + 2) break
-      attempts += 1
-      try {
-        const fetched = await fetchDocument(config, doc.url, apiKey)
-        const documentId = await ctx.runMutation(
-          internal.sources.store.storeDocument,
-          {
-            sourceId,
-            url: doc.url,
-            title: doc.title || doc.url,
-            text: fetched.text,
-            truncated: fetched.truncated,
-            contentHash: await sha256HexOfText(fetched.text),
-            ...(doc.publishedDate === undefined
-              ? {}
-              : { publishedDate: doc.publishedDate }),
-          },
-        )
-        if (documentId === null) continue
-        documentIds.push(documentId)
-        await ctx.scheduler.runAfter(0, internal.sources.run.processForRun, {
-          runId,
-          documentId,
-        })
-      } catch (error) {
-        problems.push(`${doc.url}: ${errorText(error)}`)
+    const toFetch = queue.filter((doc) => claimedUrls.has(doc.url))
+
+    if (toFetch.length === 0) {
+      await ctx.runMutation(internal.sources.store.finishRun, {
+        runId,
+        status: 'succeeded',
+        docsFound: 0,
+        ...(problems.length === 0 ? {} : { error: problems.join(' | ') }),
+      })
+      return {
+        status: 'succeeded',
+        documentIds: [] as Array<Id<'sourceDocuments'>>,
+        scheduledFetches: 0,
+        problems,
       }
     }
 
-    const status =
-      documentIds.length > 0 || queue.length === 0 ? 'succeeded' : 'failed'
-    await ctx.runMutation(internal.sources.store.finishRun, {
-      runId,
-      status,
-      docsFound: documentIds.length,
-      ...(problems.length === 0 ? {} : { error: problems.join(' | ') }),
-    })
-    return { status, documentIds, problems }
+    // Schedule each claimed document fetch in its own Node action. The run
+    // stays 'running' until the final fetchAndStore worker resolves.
+    for (const [index, doc] of toFetch.entries()) {
+      await ctx.scheduler.runAfter(
+        index * 5_000,
+        internal.sources.fetchNode.fetchAndStore,
+        {
+          runId,
+          sourceSlug: config.slug,
+          sourceId,
+          url: doc.url,
+          title: doc.title || doc.url,
+          ...(doc.publishedDate === undefined
+            ? {}
+            : { publishedDate: doc.publishedDate }),
+        },
+      )
+    }
+
+    return {
+      status: 'succeeded',
+      documentIds: [] as Array<Id<'sourceDocuments'>>,
+      scheduledFetches: toFetch.length,
+      problems,
+    }
   },
 })
 
@@ -165,16 +180,15 @@ export const runDue = internalAction({
   returns: v.array(v.string()),
   handler: async (ctx): Promise<string[]> => {
     if (env.SOURCE_MONITORING_ENABLED !== 'true') return []
-    const due: string[] = await ctx.runQuery(
-      internal.sources.store.dueSources,
-      {
+    const due: string[] = (
+      await ctx.runQuery(internal.sources.store.dueSources, {
         now: Date.now(),
-      },
-    )
-    // Spread the runs out a little so they do not all hit Firecrawl at once.
+      })
+    ).slice(0, MAX_SOURCES_PER_TICK)
+    // Spread the runs out so they do not all hit upstream portals at once.
     for (const [index, slug] of due.entries()) {
       await ctx.scheduler.runAfter(
-        index * 30_000,
+        index * 45_000,
         internal.sources.run.runSource,
         {
           slug,
