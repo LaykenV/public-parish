@@ -9,6 +9,7 @@ import { completeStructured } from '../ai/provider'
 import type { ReasoningEffort } from '../ai/types'
 import type { ReceiptDraft } from '../validators'
 import { reviewState } from '../validators'
+import { triageDocument } from './triageGate'
 import {
   buildExtractionMessages,
   buildRepairMessage,
@@ -46,13 +47,14 @@ import type { ReviewDecision, ReviewInput } from './validation'
 
 type PipelineDocument = Infer<typeof documentForPipeline>
 
-// Measured on dev on 2026-12-06 over the three smoke fixtures with
-// extraction prompt .4. 'low' and 'medium' each verified the same two of
-// three receipts. 'low' cost about $0.08 per document ($0.06 extraction,
-// $0.02 review). 'medium' cost about $0.13 ($0.11 extraction, $0.02 review),
-// almost all of the difference in Gemini thinking tokens. 'low' is the
-// cheaper setting that verifies.
+// Measured on 2026-12-10 over the golden set across direct Gemini 4 Neon,
+// Gemini 4 Hydrogen, and Meta Muse Ember 1.1: 'low' effort verified 3/3
+// receipts with zero checkDraft errors while keeping thinking tokens low.
+// Review uses 'high' effort on Muse Ember 1.1: live tests showed 'high' runs
+// in ~3s at ~$0.001/review while eliminating structured-verdict flips seen at
+// 'low' and 'medium'.
 export const EXTRACTION_REASONING_EFFORT: ReasoningEffort = 'low'
+export const REVIEW_REASONING_EFFORT: ReasoningEffort = 'high'
 const EXTRACTION_MAX_COMPLETION_TOKENS = 24_000
 const REVIEW_MAX_COMPLETION_TOKENS = 16_000
 
@@ -143,10 +145,25 @@ export async function processDocumentWith(
     return await complete('failed', 'The document or its source is missing.')
   }
 
+  let writerRole: 'MODEL_PRIMARY' | 'MODEL_STANDARD' = 'MODEL_PRIMARY'
+  try {
+    const triage = await triageDocument(ctx, document)
+    if (triage.lane === 'archive_only') {
+      return await complete(
+        'no_receipts',
+        `Archived for Ask only: ${triage.reason}`,
+      )
+    }
+    writerRole =
+      triage.lane === 'high_heat' ? 'MODEL_PRIMARY' : 'MODEL_STANDARD'
+  } catch (error) {
+    return await complete('failed', `Triage stopped: ${errorText(error)}`)
+  }
+
   const effort = options.extractionEffort ?? EXTRACTION_REASONING_EFFORT
   let extraction: { result: ExtractionResult; modelId: string }
   try {
-    const outcome = await extract(ctx, document, effort)
+    const outcome = await extract(ctx, document, effort, [], writerRole)
     if (outcome.kind === 'failed') {
       return await complete('failed', outcome.detail)
     }
@@ -165,7 +182,13 @@ export async function processDocumentWith(
     )
   }
 
-  const drafts = await repairDrafts(ctx, document, firstDrafts, effort)
+  const drafts = await repairDrafts(
+    ctx,
+    document,
+    firstDrafts,
+    effort,
+    writerRole,
+  )
   const toSave: SavedDraft[] = []
   for (const draft of drafts) {
     const reviewed = await reviewAndDecide(ctx, document, draft)
@@ -199,6 +222,7 @@ async function repairDrafts(
   document: PipelineDocument,
   drafts: ReceiptDraft[],
   effort: ReasoningEffort,
+  writerRole: 'MODEL_PRIMARY' | 'MODEL_STANDARD' = 'MODEL_PRIMARY',
 ): Promise<ReceiptDraft[]> {
   const failed = drafts.flatMap((draft, index) => {
     const problems = checkDraft(draft, document.text)
@@ -211,6 +235,7 @@ async function repairDrafts(
       document,
       effort,
       failed.map(({ draft, problems }) => ({ draft, problems })),
+      writerRole,
     )
     if (outcome.kind === 'failed') return drafts
     const fixed = outcome.result.receipts
@@ -230,6 +255,7 @@ async function extract(
   document: PipelineDocument,
   reasoningEffort: ReasoningEffort,
   failed: FailedDraft[] = [],
+  writerRole: 'MODEL_PRIMARY' | 'MODEL_STANDARD' = 'MODEL_PRIMARY',
 ): Promise<
   | { kind: 'ok'; result: ExtractionResult; modelId: string }
   | { kind: 'failed'; detail: string }
@@ -239,7 +265,7 @@ async function extract(
     ctx,
     label: {
       scope: 'sources',
-      role: 'MODEL_PRIMARY',
+      role: writerRole,
       purpose: 'receipt_extraction',
       documentId: document.documentId,
     },
@@ -340,7 +366,7 @@ async function runReviewer(
         ),
         schemaName: 'receipt_review',
         jsonSchema: REVIEW_JSON_SCHEMA,
-        reasoningEffort: 'high',
+        reasoningEffort: REVIEW_REASONING_EFFORT,
         maxCompletionTokens: REVIEW_MAX_COMPLETION_TOKENS,
       },
       responseValidator: reviewResult,

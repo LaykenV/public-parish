@@ -5,10 +5,6 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { api, internal } from './_generated/api'
 import type { Doc } from './_generated/dataModel'
 import { MAX_RECORD_CHARS, MAX_RESULTS, limitWords, recordExcerpt } from './ask'
-import {
-  overrideGatewayTokenMinterForTests,
-  resetGatewayTokenMinterForTests,
-} from './ai/chatCompletions'
 import schema from './schema'
 import { modules } from './test.setup'
 
@@ -27,10 +23,11 @@ function stubModel(answer: Record<string, unknown>) {
   vi.stubGlobal(
     'fetch',
     vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
-      calls.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+      const parsed = JSON.parse(String(init?.body)) as Record<string, unknown>
+      calls.push(parsed)
       return Response.json({
         id: 'gen-1',
-        model: 'google/gemini-4-neon',
+        model: String(parsed.model ?? 'gemini-4-hydrogen'),
         choices: [
           {
             finish_reason: 'stop',
@@ -219,15 +216,16 @@ const logs = (t: Harness) =>
 
 beforeEach(() => {
   vi.stubEnv('MODEL_PRIMARY_ID', 'google/gemini-4-neon')
-  vi.stubEnv('MODEL_REVIEW_ID', 'openai/gpt-6.1-terra')
+  vi.stubEnv('MODEL_STANDARD_ID', 'google/gemini-4-hydrogen')
+  vi.stubEnv('MODEL_REVIEW_ID', 'meta/muse-ember-1.1')
+  vi.stubEnv('GEMINI_API_KEY', 'test-gemini-key')
+  vi.stubEnv('OPENROUTER_API_KEY', 'test-openrouter-key')
   vi.stubEnv('AI_SPENDING_GUARD_ENABLED', 'true')
   vi.stubEnv('CONVEX_SITE_URL', 'https://test-deployment.convex.site')
-  overrideGatewayTokenMinterForTests(async () => 'test-gateway-token')
 })
 afterEach(() => {
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
-  resetGatewayTokenMinterForTests()
 })
 
 describe('ask', () => {
@@ -302,7 +300,7 @@ describe('ask', () => {
     const [row] = await logs(t)
     expect(row).toMatchObject({
       outcome: 'answered',
-      model: 'google/gemini-4-neon',
+      model: 'gemini-4-hydrogen',
     })
   })
 
@@ -880,5 +878,87 @@ describe('limitWords', () => {
       'One two three. Four five six.',
     )
     expect(limitWords('Short answer.', 6)).toBe('Short answer.')
+  })
+})
+
+describe('archived records and curated reference links', () => {
+  test('answers from an archived no_receipts document and cites its official PDF', async () => {
+    const calls = stubModel({
+      answer:
+        'Vermilion Parish Fire Protection District No. 7 reported $142,310 in revenues and zero audit findings for 2025.',
+      covered: true,
+      usedSlugs: ['archive:1'],
+    })
+    const t = await setup()
+    await t.run(async (ctx) => {
+      const sourceId = await ctx.db.insert('sources', {
+        slug: 'lla-test',
+        name: 'Louisiana Legislative Auditor',
+        jurisdictionSlug: 'vermilion-parish',
+        category: 'audit',
+        rootUrl: 'https://www.lla.la.gov',
+        allowedHosts: ['www.lla.la.gov'],
+        adapterType: 'lla_json',
+        cadenceHours: 24,
+        status: 'active',
+      })
+      await ctx.db.insert('sourceDocuments', {
+        sourceId,
+        url: 'https://www.lla.la.gov/fire-district-7.pdf',
+        title: 'Vermilion Parish Fire Protection District No. 7 Annual Report',
+        contentHash: 'fire-hash',
+        extractedText:
+          'Vermilion Parish Fire Protection District No. 7 had total revenues of $142,310 and zero compliance findings for 2025.',
+        extractedTextTruncated: false,
+        publishedDate: '2026-06-15',
+        fetchedAt: 1,
+        status: 'no_receipts',
+        statusDetail: 'Archived for Ask only.',
+      })
+    })
+
+    const result = await t.action(api.ask.ask, {
+      question:
+        'Did Vermilion Parish Fire Protection District 7 have audit findings?',
+      browserToken: BROWSER,
+      jurisdictionSlug: 'vermilion-parish',
+    })
+    expect(result.outcome).toBe('answered')
+    expect(result.citations).toEqual([
+      {
+        slug: '',
+        headline:
+          'Vermilion Parish Fire Protection District No. 7 Annual Report',
+        receiptUrl: 'https://www.lla.la.gov/fire-district-7.pdf',
+        pdfUrl: 'https://www.lla.la.gov/fire-district-7.pdf',
+        quote:
+          'Vermilion Parish Fire Protection District No. 7 had total revenues of $142,310 and zero compliance findings for 2025.',
+      },
+    ])
+    expect(JSON.stringify(calls[0].messages)).toContain('ARCHIVED RECORDS')
+    expect(calls[0].model).toBe('gemini-4-hydrogen')
+  })
+
+  test('injects curated official portal links only when the question asks about meetings or speaking', async () => {
+    const calls = stubModel({
+      answer: 'Under Louisiana Open Meetings Law, you can speak before a vote.',
+      covered: true,
+      usedSlugs: [],
+    })
+    const t = await setup()
+    await t.action(api.ask.ask, {
+      question: 'How do I speak at an LPSC meeting?',
+      browserToken: BROWSER,
+    })
+    expect(JSON.stringify(calls[0].messages)).toContain('BEGIN REFERENCE LINKS')
+    expect(JSON.stringify(calls[0].messages)).toContain('lpsc.louisiana.gov')
+
+    await t.action(api.ask.ask, {
+      question: 'How much did Entergy bills go up?',
+      browserToken: BROWSER,
+    })
+    expect(JSON.stringify(calls[1].messages)).not.toContain(
+      'BEGIN REFERENCE LINKS',
+    )
   })
 })

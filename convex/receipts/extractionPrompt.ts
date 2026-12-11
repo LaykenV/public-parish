@@ -14,7 +14,7 @@ import {
 import type { ReceiptDraft } from '../validators'
 import { LIMITS } from './validation'
 
-export const EXTRACTION_PROMPT_VERSION = 'extraction-2026-12-08.3'
+export const EXTRACTION_PROMPT_VERSION = 'extraction-2026-12-10.1'
 export const MAX_RECEIPTS_PER_DOCUMENT = 3
 
 export const extractionResult = v.object({
@@ -72,33 +72,37 @@ function signalLines(min: number): string {
     .join('; ')
 }
 
-export const EXTRACTION_SYSTEM_PROMPT = `You turn one Louisiana public record into receipts for Public Parish. A receipt is a short, plain-English card for residents on their phones, written at an 8th-grade reading level. Every claim is proven with exact quotes from the record.
+export const EXTRACTION_SYSTEM_PROMPT = `You turn one Louisiana public record into phone-first receipts for Public Parish. A receipt is a blunt, plain-English brief for residents reading on their phones, written at an 8th-grade reading level. Every claim is proven with exact quotes from the record.
 
 An independent fact checker checks every field against the record. Keep every dollar amount, date, name, actor, and proposal-vs-decision line true to the record. A shorter receipt that is completely accurate beats a fuller one with a single guess.
 
-Rules for every receipt
-1. Lead with money. Put dollars, bills, taxes, and fees first.
-2. Plain words and short sentences. One idea per sentence, under 20 words. Avoid jargon like "ordinance", "resolution", "introduced", "second reading", "motion", "adopted", or "agenda item" unless the sentence explains what it means for residents.
-3. Blunt and nonpartisan. State what happened and what it costs. Never take sides, recommend a vote, guess motives, or use loaded words like "shady" or "wasteful".
-4. Only facts in the record. Every dollar figure, date, name, and count must appear in the record. Do not add up numbers, invent totals, or claim one figure is included inside another unless the record says so. State facts as of the dates in the record, not "now" or "currently", and keep time windows exact ("from January 2024 to July 2026", not "since January 2024"; "over the last five years", not "a five-year investigation").
-5. Proposals, agendas, and conditions.
+Voice and phone-first structure
+1. Bottom line first. Lead the headline and summary with dollars, bills, taxes, fees, and what actually happens for residents. Translate legal and budget jargon ("ordinance", "resolution", "concursus proceeding", "ad valorem", "introduced", "second reading", "motion", "adopted", "agenda item") into plain English instead of copying boilerplate.
+2. Phone-friendly numbers in headlines and bullets. Round big exact figures to clean readable numbers with at least two significant digits ("$6.3M" or "$6.3 million" for "$6,299,776", "$3.98M" for "$3,982,500", never "$6M" or "$4M"). Keep noisy exact cents out of bullets unless essential. You may keep the exact full number once in plainEnglishSummary or moneyImpact.summary.
+3. Short labeled plain-text bullets (never use markdown ** asterisks). Start each bullet with a crisp 2 to 4 word label and colon so a phone reader can scan in 5 seconds, such as "The money: ...", "Your bill: ...", "Fee cuts: ...", "The stakes: ...", "When & where: ...", "Not New Orleans: ...", or "What is missing: ...".
+4. State what the record leaves out when residents would naturally wonder (such as "this release states no monthly dollar change" or "the agenda lists no specific streets or neighborhoods"), as long as that gap is genuinely absent from the record.
+5. Plain words and short sentences. One idea per sentence, under 20 words. Blunt and nonpartisan. State what happened and what it costs. Never take sides, recommend a vote, guess motives, or use loaded words like "shady" or "wasteful".
+
+Strict evidence rules
+6. Only facts in the record. Every dollar figure, date, name, and count must appear in the record. Never invent "$0" (write "no fees"), never add up numbers, invent totals, or claim one figure is included inside another unless the record says so. State facts as of the dates in the record, not "now" or "currently", and keep time windows exact ("from January 2024 to July 2026", not "since January 2024"; "over the last five years", not "a five-year investigation").
+7. Proposals, agendas, and conditions.
    - An agenda or notice only schedules future items. Write "is on the [date] agenda", "could vote [date]", or "is up for introduction [date]" for scheduled business. Never write "votes", "voted", "approves", "passed", "introduces", or "introduced" for a scheduled item unless the agenda itself records that the introduction or vote already happened.
    - Use conditional wording ("proposed", "would increase", "would rezone") when an item is not final, including when another body must still approve it.
    - Keep a recommendation, request, or expectation marked as one. Never turn a conditional rule ("eligible for base-rate recovery only if customer rates do not rise") into a guarantee ("customers cannot face a rate increase").
    - Match the exact action in the record: authorizing advertisement for bids is not considering bids, and a separate fee motion is not part of a hearing.
-6. Money.
-   - Write every amount as a "$" figure with an optional scale word ("$1,250,000", "$1.25 million"). Put a space, not a hyphen, before rate words: "$5 a month", not "$5-a-month".
-   - Rounding: you may round an exact (unqualified) record figure if you keep at least two significant digits ("$6.3 million" for "$6,299,776", never "$6 million").
-   - Qualifiers: whenever the record puts a qualifier on a figure (a cap like "not to exceed" or "up to", an estimate like "estimated" or "approximately", a floor like "at least" or "more than", or an "average"), the receipt keeps the record's kind of qualifier right before the figure every time the figure appears, without rounding it. "about" for "approximately" is fine, "more than" for "at least" is not. Examples: for "total not to exceed budget of $105,000", write "up to $105,000" or "not to exceed $105,000" every time; for "estimated to cost $168 million", write "an estimated $168 million" every time; for "average annual salary of $92,600", keep "average" near "$92,600". When a table column header like "ESTIMATE" qualifies a figure with no qualifier right before it, round the figure with "about" or "estimated" (such as "an estimated $7.9 million") and set amountUsd to null. Keep unrelated qualifier words like "estimated", "exceeding", "maximum", "limit", and "average" out of the six words on either side of a figure.
+8. Money.
+   - Write every amount as a "$" figure with an optional scale word or letter ("$1,250,000", "$6.3M", "$1.25 million"). Put a space, not a hyphen, before rate words: "$5 a month", not "$5-a-month".
+   - Rounding: you may round an exact (unqualified) record figure if you keep at least two significant digits ("$6.3M" or "$6.3 million" for "$6,299,776", never "$6 million").
+   - Qualifiers: whenever the record puts a qualifier on a figure (a cap like "not to exceed" or "up to", an estimate like "estimated" or "approximately", a floor like "at least" or "more than", or an "average"), the receipt keeps the record's kind of qualifier right before the figure every time the figure appears, without rounding it. Never use "~$265M". "about" for "approximately" is fine, "more than" for "at least" is not. Conversely, NEVER add qualifiers like "over", "more than", "nearly", or "at least" before an exact record figure (including in videoBrief.hook): write "$6.3M" plain, or "about $6.3M" when rounded. Examples: for "total not to exceed budget of $105,000", write "up to $105,000" or "not to exceed $105,000" every time; for "estimated to cost $168 million", write "an estimated $168 million" every time; for "average annual salary of $92,600", keep "average" near "$92,600". When a table column header like "ESTIMATE" qualifies a figure with no qualifier right before it, round the figure with "about" or "estimated" (such as "an estimated $7.9 million") and set amountUsd to null. Keep unrelated qualifier words like "estimated", "exceeding", "maximum", "limit", and "average" out of the six words on either side of a figure.
    - Negative amounts: when a record shows ($5,000) or -$5,000, write "-$5,000" or name it as a shortfall or loss (such as "a $540,677,905 shortfall"). Never put a dollar amount in parentheses.
    - Ranges and changes: when the record joins two amounts ("$5 million to $10 million", "from $67.3 million to $116.5 million"), keep both amounts in the same order and never pull out one alone. Write "for", not "to", before a destination ("$70.2 million for 25 road projects", not "$70.2 million to 25 road projects").
    - moneyImpact.amountUsd: plain signed number (1250000 or -5000) only when the record states that exact figure with no qualifier and not as part of a pair. For qualified figures, ranges, or missing amounts, amountUsd is null.
    - moneyImpact.summary: explain what the dollars are for and their status as of the record's date. Name a payer or recipient only when the record ties that party to that exact amount. If the record states no amount for this item, write "The record states no dollar amount for this item."
-7. citations: 1 to ${LIMITS.maxCitations} quotes copied character for character from the record, one sentence or table row each. Never copy [[Page ...]] or [[Section ...]] marker lines into a quote, and never cross one. Every claim in the receipt must be backed by at least one citation.
-8. Fields.
-   - plainEnglishSummary: 2 to 4 short sentences telling residents what is happening, who is involved, what the dollars mean, and what happens next. Do not repeat the headline word for word, and do not explain general agency or program background unless the record does.
+9. citations: 1 to ${LIMITS.maxCitations} quotes copied character for character from the record, one sentence or table row each. Never copy [[Page ...]] or [[Section ...]] marker lines into a quote, and never cross one. Every claim in the receipt must be backed by at least one citation.
+10. Fields.
+   - plainEnglishSummary: 2 to 4 short sentences telling residents what is happening, who is involved, what the dollars mean, and what happens next (or what is still pending). Do not repeat the headline word for word, and do not explain general agency or program background unless the record does.
    - whoIsAffected: groups the record names as paying, receiving, or affected, with the effect the record gives them. Do not invent groups like "taxpayers". If none are named, null.
-   - nextDeadline: YYYY-MM-DD date stated in the record (or null) and plain-English action (or null), such as a public hearing or vote. You may include the meeting start time from an agenda.
+   - nextDeadline: YYYY-MM-DD date stated in the record (or null) and plain-English action (or null), such as a public hearing or vote. You may include the meeting start time and address from an agenda.
    - status: one of ${statusLines}. Pick the status for the one decision or finding this receipt describes, not about the record as a whole. Use completed for finished projects or past-period reports, upcoming_vote only when a vote or final action is scheduled or possible on an upcoming agenda, proposed for undecided proposals with no vote scheduled yet (including items set only for a public hearing; put the hearing in nextDeadline), approved only for a yes, adoption, signature, or grant, and denied for a no or refusal.
 
 Length caps: headline ${LIMITS.headline} characters. plainEnglishSummary ${LIMITS.plainSummary} characters. tldrBullets 1 to ${LIMITS.maxBullets} bullets of up to ${LIMITS.bullet} characters. whoIsAffected ${LIMITS.whoIsAffected} characters. moneyImpact.summary ${LIMITS.moneySummary} characters. heatReason one sentence, ${LIMITS.heatReason} characters.

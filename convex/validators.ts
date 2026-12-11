@@ -240,13 +240,26 @@ export const inboundEmailOutcome = literals(
 export const spendingScope = literals('sources', 'ask')
 export type SpendingScope = Infer<typeof spendingScope>
 
-export const modelRole = literals('MODEL_PRIMARY', 'MODEL_REVIEW')
+export const modelRole = literals(
+  'MODEL_PRIMARY',
+  'MODEL_STANDARD',
+  'MODEL_REVIEW',
+  'MODEL_DECISION',
+)
 export type ModelRole = Infer<typeof modelRole>
 
-export const aiRoute = literals('ai_gateway', 'direct_openai')
+// Keep legacy ai_gateway / direct_openai values in the validator so stored
+// historical aiUsageLogs rows continue to pass schema checks.
+export const aiRoute = literals(
+  'direct_gemini',
+  'openrouter',
+  'ai_gateway',
+  'direct_openai',
+)
 export type AiRoute = Infer<typeof aiRoute>
 
 export const aiPurpose = literals(
+  'document_triage',
   'receipt_extraction',
   'receipt_review',
   'ask_answer',

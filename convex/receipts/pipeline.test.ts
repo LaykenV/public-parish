@@ -4,8 +4,9 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { api, internal } from '../_generated/api'
 import type { Id } from '../_generated/dataModel'
 import {
-  overrideGatewayTokenMinterForTests,
-  resetGatewayTokenMinterForTests,
+  GEMINI_CHAT_URL,
+  GEMINI_DECISIONS_URL,
+  OPENROUTER_CHAT_URL,
 } from '../ai/chatCompletions'
 import schema from '../schema'
 import { modules } from '../test.setup'
@@ -24,8 +25,6 @@ import {
   TEST_DOCUMENT_TEXT,
 } from './testDocument.fixture'
 
-const GATEWAY_URL = 'https://ai-gateway.convex.dev/v1/chat/completions'
-const OPENAI_URL = 'https://api.openai.com/v1/chat/completions'
 const DOCUMENT_URL = 'https://example.gov/minutes/resolution-2026-114.pdf'
 const SOURCE_NAME = 'Example Parish Council'
 
@@ -62,26 +61,46 @@ function completion(
 }
 
 const extractionReply =
-  (drafts: ReceiptDraft[]): Reply =>
-  () =>
+  (drafts: ReceiptDraft[], model?: string): Reply =>
+  (call) =>
     completion(
-      'google/gemini-4-neon',
+      model ?? String(call.body.model ?? 'gemini-4-neon'),
       { receipts: drafts, emptyReason: null },
       { prompt: 2_000, completion: 1_000 },
     )
 
 const reviewReply =
-  (review: ReviewResult): Reply =>
+  (review: ReviewResult, model = 'meta/muse-ember-1.1'): Reply =>
   () =>
-    completion('openai/gpt-6.1-terra', review, {
+    completion(model, review, {
       prompt: 3_000,
       completion: 800,
-      written: 2_000,
-      cost: 0.0076,
+      cost: 0.0005,
     })
 
-// Routes each stubbed request by the model it asks for.
-function stubModels(replies: { google: Reply; openai: Reply; direct?: Reply }) {
+const decisionReply =
+  (
+    lane: 'archive_only' | 'standard' | 'high_heat',
+    pImpact: number,
+    pRoutine: number,
+  ): Reply =>
+  () =>
+    Response.json({
+      answers: {
+        has_consequential_impact: { noul: pImpact, confidence: pImpact },
+        is_routine_or_ceremonial_only: { noul: pRoutine, confidence: pRoutine },
+        lane: { choice: lane, confidence: 0.9 },
+      },
+      usage: { total_input_tokens: 1_000, total_output_tokens: 0 },
+    })
+
+// Routes each stubbed request by endpoint (direct Gemini chat, Gemini
+// decisions, or OpenRouter).
+function stubModels(replies: {
+  google: Reply
+  openai: Reply
+  decision?: Reply
+}) {
   const calls: Call[] = []
   vi.stubGlobal(
     'fetch',
@@ -91,14 +110,19 @@ function stubModels(replies: { google: Reply; openai: Reply; direct?: Reply }) {
         body: JSON.parse(String(init?.body)) as Record<string, unknown>,
       }
       calls.push(call)
-      if (call.url === OPENAI_URL) {
-        if (!replies.direct) throw new Error('Unexpected direct OpenAI call.')
-        return replies.direct(call)
+      if (call.url === GEMINI_DECISIONS_URL) {
+        if (!replies.decision) {
+          throw new Error('Unexpected Gemini decision call.')
+        }
+        return replies.decision(call)
       }
-      const model = String(call.body.model)
-      return model.startsWith('google/')
-        ? replies.google(call)
-        : replies.openai(call)
+      if (call.url === GEMINI_CHAT_URL) {
+        return replies.google(call)
+      }
+      if (call.url === OPENROUTER_CHAT_URL) {
+        return replies.openai(call)
+      }
+      throw new Error(`Unexpected URL: ${call.url}`)
     }),
   )
   return calls
@@ -152,14 +176,16 @@ async function setup() {
 
 beforeEach(() => {
   vi.stubEnv('MODEL_PRIMARY_ID', 'google/gemini-4-neon')
-  vi.stubEnv('MODEL_REVIEW_ID', 'openai/gpt-6.1-terra')
+  vi.stubEnv('MODEL_STANDARD_ID', 'google/gemini-4-hydrogen')
+  vi.stubEnv('MODEL_REVIEW_ID', 'meta/muse-ember-1.1')
+  vi.stubEnv('MODEL_DECISION_ID', 'off')
+  vi.stubEnv('GEMINI_API_KEY', 'test-gemini-key')
+  vi.stubEnv('OPENROUTER_API_KEY', 'test-openrouter-key')
   vi.stubEnv('AI_SPENDING_GUARD_ENABLED', 'true')
-  overrideGatewayTokenMinterForTests(async () => 'test-gateway-token')
 })
 afterEach(() => {
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
-  resetGatewayTokenMinterForTests()
 })
 
 describe('receipt pipeline', () => {
@@ -175,12 +201,12 @@ describe('receipt pipeline', () => {
       receipts: [{ reviewState: 'verified' }],
     })
 
-    // One extraction call to Gemini, one review call to Terra.
+    // One extraction call to direct Gemini, one review call to OpenRouter Muse Ember.
     expect(
       calls.map((call) => [call.url, call.body.model, call.body.store]),
     ).toEqual([
-      [GATEWAY_URL, 'google/gemini-4-neon', undefined],
-      [GATEWAY_URL, 'openai/gpt-6.1-terra', false],
+      [GEMINI_CHAT_URL, 'gemini-4-neon', undefined],
+      [OPENROUTER_CHAT_URL, 'meta/muse-ember-1.1', undefined],
     ])
     expect(calls[0].body.reasoning_effort).toBe('low')
     expect(calls[1].body.reasoning_effort).toBe('high')
@@ -203,8 +229,8 @@ describe('receipt pipeline', () => {
       citizenHeatScore: 79,
       heatModelScore: 95,
       heatSignals: ['contract_over_100k', 'infrastructure_project'],
-      extractionModel: 'google/gemini-4-neon',
-      reviewModel: 'openai/gpt-6.1-terra',
+      extractionModel: 'gemini-4-neon',
+      reviewModel: 'meta/muse-ember-1.1',
       jurisdictionSlug: 'rapides-parish',
       trackerIds: [],
       filmedStatus: 'unfilmed',
@@ -214,15 +240,14 @@ describe('receipt pipeline', () => {
     expect(receipt.citations.every((c) => c.url === DOCUMENT_URL)).toBe(true)
 
     // One usage row per call, priced by the model that served it.
-    // Gemini: 2,000 x $3 + 1,000 x $15 per million = $0.021.
-    // Terra: 1,000 x $1 + 2,000 cache writes x $1.25 + 800 x $5 per million
-    // = $0.0075, but the gateway reported $0.0076, and the higher figure is
-    // charged.
+    // Gemini Neon: 2,000 x $3 + 1,000 x $15 per million = $0.021.
+    // Muse Ember: 3,000 x $0.07 + 800 x $0.35 per million = $0.00049,
+    // provider reported $0.0005, and the higher figure is charged.
     const byRole = Object.fromEntries(usage.map((row) => [row.role, row]))
     expect(usage).toHaveLength(2)
     expect(byRole.MODEL_PRIMARY).toMatchObject({
       outcome: 'success',
-      route: 'ai_gateway',
+      route: 'direct_gemini',
       pricedModel: 'google/gemini-4-neon',
       estimatedUsd: 0.021,
       chargedMicros: 21_000,
@@ -230,14 +255,14 @@ describe('receipt pipeline', () => {
     })
     expect(byRole.MODEL_REVIEW).toMatchObject({
       outcome: 'success',
-      pricedModel: 'openai/gpt-6.1-terra',
-      estimatedUsd: 0.0075,
-      gatewayReportedUsd: 0.0076,
-      cacheWritePromptTokens: 2_000,
-      chargedMicros: 7_600,
+      route: 'openrouter',
+      pricedModel: 'meta/muse-ember-1.1',
+      estimatedUsd: 0.00049,
+      gatewayReportedUsd: 0.0005,
+      chargedMicros: 500,
       purpose: 'receipt_review',
     })
-    expect(allowance.chargedMicros).toBe(28_600)
+    expect(allowance.chargedMicros).toBe(21_500)
 
     const shown = await t.query(api.receipts.public.bySlug, {
       slug: receipt.slug,
@@ -267,8 +292,8 @@ describe('receipt pipeline', () => {
     // One extraction and one repair that still fails. The reviewer is
     // skipped, so it costs nothing.
     expect(calls.map((call) => call.body.model)).toEqual([
-      'google/gemini-4-neon',
-      'google/gemini-4-neon',
+      'gemini-4-neon',
+      'gemini-4-neon',
     ])
     const { receipts, usage } = await rows()
     expect(receipts[0].publishedAt).toBeUndefined()
@@ -317,9 +342,9 @@ describe('receipt pipeline', () => {
     const summary = await run()
     expect(summary.receipts[0].reviewState).toBe('verified')
     expect(calls.map((call) => call.body.model)).toEqual([
-      'google/gemini-4-neon',
-      'google/gemini-4-neon',
-      'openai/gpt-6.1-terra',
+      'gemini-4-neon',
+      'gemini-4-neon',
+      'meta/muse-ember-1.1',
     ])
     // The repair call sends the failed draft and its problem, fenced.
     const repair = (calls[1].body.messages as Array<{ content: string }>)[2]
@@ -330,8 +355,8 @@ describe('receipt pipeline', () => {
     const { receipts, usage } = await rows()
     expect(receipts[0]).toMatchObject({
       headline: cleanDraft().headline,
-      extractionModel: 'google/gemini-4-neon',
-      reviewModel: 'openai/gpt-6.1-terra',
+      extractionModel: 'gemini-4-neon',
+      reviewModel: 'meta/muse-ember-1.1',
       promptVersions: { extraction: EXTRACTION_PROMPT_VERSION },
     })
     expect(usage.map((row) => row.purpose)).toEqual([
@@ -431,46 +456,31 @@ describe('receipt pipeline', () => {
     expect(review.chargedMicros).toBe(review.reservedMicros)
   })
 
-  test('the reviewer falls back to direct OpenAI when the gateway is down', async () => {
-    vi.stubEnv('DIRECT_OPENAI_FALLBACK_ENABLED', 'true')
-    vi.stubEnv('OPENAI_API_KEY', 'test-openai-key')
+  test('the reviewer honors MUSE_OPENROUTER_MODEL variant overrides like :free', async () => {
+    vi.stubEnv('MUSE_OPENROUTER_MODEL', 'meta/muse-ember-1.1:free')
     const calls = stubModels({
       google: extractionReply([cleanDraft()]),
-      openai: () =>
-        Response.json(
-          { error: { message: 'down', code: 'upstream_error' } },
-          { status: 503 },
-        ),
-      direct: () =>
-        completion('gpt-6.1-terra-2026-11-01', supportedReview(), {
-          prompt: 3_000,
-          completion: 800,
-        }),
+      openai: reviewReply(
+        supportedReview(),
+        'meta/muse-ember-1.1-20261208:free',
+      ),
     })
     const { run, rows } = await setup()
     const summary = await run()
     expect(summary.receipts[0].reviewState).toBe('verified')
-    expect(
-      calls.map((call) => [call.url, call.body.model, call.body.store]),
-    ).toEqual([
-      [GATEWAY_URL, 'google/gemini-4-neon', undefined],
-      [GATEWAY_URL, 'openai/gpt-6.1-terra', false],
-      [OPENAI_URL, 'gpt-6.1-terra', false],
+    expect(calls.map((call) => [call.url, call.body.model])).toEqual([
+      [GEMINI_CHAT_URL, 'gemini-4-neon'],
+      [OPENROUTER_CHAT_URL, 'meta/muse-ember-1.1:free'],
     ])
     const { usage } = await rows()
     expect(
       usage
         .filter((row) => row.role === 'MODEL_REVIEW')
         .map((row) => [row.route, row.outcome, row.pricedModel ?? null]),
-    ).toEqual([
-      ['ai_gateway', 'gateway_unavailable', null],
-      ['direct_openai', 'success', 'openai/gpt-6.1-terra'],
-    ])
+    ).toEqual([['openrouter', 'success', 'meta/muse-ember-1.1']])
   })
 
-  test('Gemini never falls back to OpenAI', async () => {
-    vi.stubEnv('DIRECT_OPENAI_FALLBACK_ENABLED', 'true')
-    vi.stubEnv('OPENAI_API_KEY', 'test-openai-key')
+  test('a direct Gemini transient failure stops extraction cleanly without falling back', async () => {
     const calls = stubModels({
       google: () =>
         Response.json(
@@ -478,7 +488,6 @@ describe('receipt pipeline', () => {
           { status: 503 },
         ),
       openai: reviewReply(supportedReview()),
-      direct: reviewReply(supportedReview()),
     })
     const { run, rows } = await setup()
     const summary = await run()
@@ -575,7 +584,7 @@ describe('served model check', () => {
       google: extractionReply([cleanDraft()]),
       // No rate row and not allowed for MODEL_REVIEW.
       openai: () =>
-        completion('openai/gpt-6.1-terra-mini', supportedReview(), {
+        completion('meta/muse-ember-1.1-mini', supportedReview(), {
           prompt: 3_000,
           completion: 800,
           cost: 0.0042,
@@ -587,10 +596,10 @@ describe('served model check', () => {
     expect(summary.receipts[0].reviewNotes).toContain('unexpected_model')
     const { usage } = await rows()
     const review = usage.find((row) => row.role === 'MODEL_REVIEW')!
-    // The gateway reported a cost, so that is what is charged.
+    // The provider reported a cost, so that is what is charged.
     expect(review).toMatchObject({
       outcome: 'unexpected_model',
-      servedModel: 'openai/gpt-6.1-terra-mini',
+      servedModel: 'meta/muse-ember-1.1-mini',
       chargedMicros: 4_200,
     })
     expect(review.settledAt).toBeTypeOf('number')
@@ -740,7 +749,7 @@ describe('review retry', () => {
       await t.action(internal.receipts.pipeline.retryReview, { receiptId }),
     ).toMatchObject({ status: 'reviewed', reviewState: 'verified' })
     expect(calls.map((call) => call.body.model)).toEqual([
-      'openai/gpt-6.1-terra',
+      'meta/muse-ember-1.1',
     ])
     // S15: pending-review retry passes the document title to the reviewer.
     const reviewUserMessage = (
@@ -841,7 +850,7 @@ describe('review retry', () => {
       }),
     ).toMatchObject({ status: 'reviewed', reviewState: 'verified' })
     expect(calls.map((call) => call.body.model)).toEqual([
-      'openai/gpt-6.1-terra',
+      'meta/muse-ember-1.1',
     ])
     const [receipt] = (await rows()).receipts
     expect(receipt.reviewState).toBe('verified')
@@ -947,8 +956,8 @@ describe('review retry', () => {
       slug: before.slug,
     })
     expect(calls.map((call) => call.body.model)).toEqual([
-      'google/gemini-4-neon',
-      'openai/gpt-6.1-terra',
+      'gemini-4-neon',
+      'meta/muse-ember-1.1',
     ])
     // The model gets the old draft and the reviewer's reason.
     const repairMessage = (
@@ -1018,7 +1027,7 @@ describe('review retry', () => {
     ).toMatchObject({ status: 'failed' })
     expect(calls.length).toBeGreaterThan(0)
     expect(
-      calls.every((call) => String(call.body.model).startsWith('google/')),
+      calls.every((call) => String(call.body.model).startsWith('gemini-')),
     ).toBe(true)
     const [receipt] = (await rows()).receipts
     expect(receipt.reviewState).toBe('flagged')
@@ -1046,9 +1055,7 @@ describe('review retry', () => {
       await t.action(internal.receipts.pipeline.repairFlagged, { receiptId }),
     ).toMatchObject({ status: 'failed' })
     // The reviewer never runs on a draft that is refused.
-    expect(calls.map((call) => call.body.model)).toEqual([
-      'google/gemini-4-neon',
-    ])
+    expect(calls.map((call) => call.body.model)).toEqual(['gemini-4-neon'])
     const [receipt] = (await rows()).receipts
     expect(receipt.reviewState).toBe('flagged')
     expect(receipt.headline).toBe(before.headline)
@@ -1542,5 +1549,87 @@ describe('round 4: a retry reviews what the first attempt would have (U6)', () =
       heatModelSignals: ['contract_over_100k'],
       citizenHeatScore: 49,
     })
+  })
+})
+
+describe('decision triage gate and tiered routing', () => {
+  test('archives routine documents without running extraction or review', async () => {
+    vi.stubEnv('MODEL_DECISION_ID', 'google/gemini-decision-1')
+    const calls = stubModels({
+      decision: decisionReply('archive_only', 0.02, 0.97),
+      google: () => {
+        throw new Error('Extraction must not run for archive_only.')
+      },
+      openai: () => {
+        throw new Error('Review must not run for archive_only.')
+      },
+    })
+    const { run, rows } = await setup()
+    const summary = await run()
+    expect(summary).toMatchObject({ status: 'no_receipts', receipts: [] })
+    expect(summary.detail).toContain('Archived for Ask only')
+    expect(calls.map((c) => [c.url, c.body.model])).toEqual([
+      [GEMINI_DECISIONS_URL, 'gemini-decision-1'],
+    ])
+    const { receipts, usage, document } = await rows()
+    expect(receipts).toHaveLength(0)
+    expect(document.status).toBe('no_receipts')
+    expect(usage).toHaveLength(1)
+    expect(usage[0]).toMatchObject({
+      role: 'MODEL_DECISION',
+      purpose: 'document_triage',
+      route: 'direct_gemini',
+      pricedModel: 'google/gemini-decision-1',
+      chargedMicros: 100,
+    })
+  })
+
+  test('routes standard documents to MODEL_STANDARD (Hydrogen) and high_heat to MODEL_PRIMARY (Neon)', async () => {
+    vi.stubEnv('MODEL_DECISION_ID', 'google/gemini-decision-1')
+    const standardCalls = stubModels({
+      decision: decisionReply('standard', 0.94, 0.03),
+      google: extractionReply([cleanDraft()]),
+      openai: reviewReply(supportedReview()),
+    })
+    const standardHarness = await setup()
+    const standardSummary = await standardHarness.run()
+    expect(standardSummary.receipts[0].reviewState).toBe('verified')
+    expect(standardCalls.map((c) => c.body.model)).toEqual([
+      'gemini-decision-1',
+      'gemini-4-hydrogen',
+      'meta/muse-ember-1.1',
+    ])
+
+    const hotCalls = stubModels({
+      decision: decisionReply('high_heat', 0.98, 0.01),
+      google: extractionReply([cleanDraft()]),
+      openai: reviewReply(supportedReview()),
+    })
+    const hotHarness = await setup()
+    const hotSummary = await hotHarness.run()
+    expect(hotSummary.receipts[0].reviewState).toBe('verified')
+    expect(hotCalls.map((c) => c.body.model)).toEqual([
+      'gemini-decision-1',
+      'gemini-4-neon',
+      'meta/muse-ember-1.1',
+    ])
+  })
+
+  test('fails open to MODEL_STANDARD when the decision API has a transient error', async () => {
+    vi.stubEnv('MODEL_DECISION_ID', 'google/gemini-decision-1')
+    const calls = stubModels({
+      decision: () =>
+        Response.json({ error: { message: 'busy' } }, { status: 503 }),
+      google: extractionReply([cleanDraft()]),
+      openai: reviewReply(supportedReview()),
+    })
+    const { run } = await setup()
+    const summary = await run()
+    expect(summary.receipts[0].reviewState).toBe('verified')
+    expect(calls.map((c) => c.body.model)).toEqual([
+      'gemini-decision-1',
+      'gemini-4-hydrogen',
+      'meta/muse-ember-1.1',
+    ])
   })
 })

@@ -20,9 +20,9 @@ trackers with rule-based linking (`convex/trackerLinks.ts`), instant,
 weekly, or both email alerts (`convex/email/alerts.ts`), Ask
 (`convex/ask.ts`), replies to alert emails answered by Ask
 (`convex/email/inbound.ts`), and the studio radar API
-(`GET /api/studio/radar`). The model roles are `MODEL_PRIMARY_ID` and
-`MODEL_REVIEW_ID`. The source cron runs only when
-`SOURCE_MONITORING_ENABLED` is `true`.
+(`GET /api/studio/radar`). The model roles are `MODEL_PRIMARY_ID`,
+`MODEL_STANDARD_ID`, `MODEL_REVIEW_ID`, and `MODEL_DECISION_ID`. The source
+cron runs only when `SOURCE_MONITORING_ENABLED` is `true`.
 
 The pages are home, `/receipt`, `/tracker`, `/ask`, `/following`, the email
 pages, and the owner-only `/studio`. Residents can follow any of the 64
@@ -46,10 +46,11 @@ draft. Use it when the draft itself is wrong.
   citation: the quote, the page or section, and the URL. No evidence, no claim.
 - Don't take sides. Never recommend a vote.
 - Ask states a specific filing, vote, company action, or dollar figure only
-  from published receipts, their trackers, or the record behind a receipt.
-  It may explain general Louisiana process (ITEP, LPSC rate cases, public
-  comment) from the checked notes in `convex/civicContext.ts`, and labels
-  that as background.
+  from published receipts, their trackers, the record behind a receipt, or
+  archived official `sourceDocuments` on file. It may explain general Louisiana
+  process (ITEP, LPSC rate cases, public comment) from the checked notes in
+  `convex/civicContext.ts` and verified official portals in
+  `convex/parishReference.ts`, and labels that as background.
 - No secrets or subscriber data in logs, docs, or the client.
 - Anything residents read is at an 8th-grade level. Lead with dollars and
   bills. No parliamentary jargon.
@@ -57,12 +58,18 @@ draft. Use it when the draft itself is wrong.
 ## Stack
 
 - TanStack Start (SPA and static prerender), React 19, Tailwind v4.
-- Convex for the backend and static hosting. Firecrawl for retrieval. Convex
-  AI Gateway for models. Convex Auth (Google) gates the owner pages. AgentMail
-  sends email-only subscriptions.
-- `MODEL_PRIMARY` (Gemini Neon) extracts and scores. `MODEL_REVIEW`
-  (`openai/gpt-6.1-terra`) checks every figure, date, name and quote against
-  the source text. The reviewer never runs on the extraction model.
+- Convex for the backend and static hosting. Firecrawl for retrieval. Direct
+  Gemini API (Google Cloud credits) and OpenRouter (Meta) for models. Convex
+  Auth (Google) gates the owner pages. AgentMail sends email-only
+  subscriptions.
+- `MODEL_DECISION` (`google/gemini-decision-1`) triages each fetched record
+  into `archive_only` (stored for Ask search, skipped by extraction),
+  `standard`, or `high_heat`. `MODEL_PRIMARY` (`google/gemini-4-neon`)
+  extracts high-heat records; `MODEL_STANDARD` (`google/gemini-4-hydrogen`)
+  extracts standard records and answers Ask. `MODEL_REVIEW`
+  (`meta/muse-ember-1.1` via OpenRouter at high reasoning) checks every figure,
+  date, name and quote against the source text. The reviewer never runs on the
+  extraction model or provider.
 - Every model call goes through the provider interface and logs its cost. Use
   strict JSON Schema, then deterministic validation.
 - Deployments: dev `woozy-wren-227`, prod `befitting-flamingo-587`

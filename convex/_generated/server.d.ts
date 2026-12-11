@@ -44,9 +44,14 @@ type Env = {
   readonly EMAIL_ADDRESS_HMAC_KEY: string | undefined;
   readonly EMAIL_ENCRYPTION_KEY: string | undefined;
   readonly FIRECRAWL_API_KEY: string | undefined;
+  readonly GEMINI_API_KEY: string | undefined;
+  readonly MODEL_DECISION_ID: string | undefined;
   readonly MODEL_PRIMARY_ID: string | undefined;
   readonly MODEL_REVIEW_ID: string | undefined;
+  readonly MODEL_STANDARD_ID: string | undefined;
+  readonly MUSE_OPENROUTER_MODEL: string | undefined;
   readonly OPENAI_API_KEY: string | undefined;
+  readonly OPENROUTER_API_KEY: string | undefined;
   readonly PUBLIC_SITE_URL: string | undefined;
   readonly SOURCE_MONITORING_ENABLED: string | undefined;
   readonly STUDIO_API_KEY: string | undefined;

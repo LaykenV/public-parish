@@ -178,14 +178,20 @@ function AskTurn({ turn }: { turn: Turn }) {
           <h3 className="eyebrow mt-6">Receipts used</h3>
           <ul className="mt-3 grid gap-5">
             {result.citations.map((citation) => (
-              <li key={citation.slug}>
-                <Link
-                  className="text-[17px] leading-snug font-[650]"
-                  params={{ slug: citation.slug }}
-                  to="/receipt/$slug"
-                >
-                  {citation.headline}
-                </Link>
+              <li key={citation.slug || citation.pdfUrl}>
+                {citation.slug ? (
+                  <Link
+                    className="text-[17px] leading-snug font-[650]"
+                    params={{ slug: citation.slug }}
+                    to="/receipt/$slug"
+                  >
+                    {citation.headline}
+                  </Link>
+                ) : (
+                  <p className="text-[17px] leading-snug font-[650]">
+                    {citation.headline}
+                  </p>
+                )}
                 <blockquote className="mt-2 border-l-2 border-violet-line pl-3 text-[16px] leading-[1.6] text-ink-soft [overflow-wrap:anywhere]">
                   “{plainQuote(citation.quote)}”
                 </blockquote>

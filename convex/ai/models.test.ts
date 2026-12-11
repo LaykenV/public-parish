@@ -5,9 +5,10 @@ import {
   costUsd,
   MODEL_COST_USD_PER_1M_TOKENS,
   pricedModelFor,
-  servedModelAllowed,
   providerOf,
   ratesFor,
+  routeForModel,
+  servedModelAllowed,
   SUPPORTED_MODEL_IDS,
 } from './models'
 import { ModelConfigurationError } from './types'
@@ -43,34 +44,56 @@ describe('model configuration', () => {
     )
   })
 
-  test('accepts Gemini Neon for extraction and Terra for review', () => {
+  test('accepts tiered Gemini Neon/Hydrogen extraction, Muse Ember review, and Gemini Decision', () => {
     expect(
       checkModelConfig({
         primary: 'google/gemini-4-neon',
-        review: 'openai/gpt-6.1-terra',
+        standard: 'google/gemini-4-hydrogen',
+        review: 'meta/muse-ember-1.1',
       }),
     ).toEqual({
       MODEL_PRIMARY: 'google/gemini-4-neon',
-      MODEL_REVIEW: 'openai/gpt-6.1-terra',
+      MODEL_STANDARD: 'google/gemini-4-hydrogen',
+      MODEL_REVIEW: 'meta/muse-ember-1.1',
+      MODEL_DECISION: 'google/gemini-decision-1',
+    })
+  })
+
+  test('falls back MODEL_STANDARD to MODEL_PRIMARY when unset and allows disabling decision gate', () => {
+    expect(
+      checkModelConfig({
+        primary: 'google/gemini-4-neon',
+        review: 'meta/muse-ember-1.1',
+        decision: 'off',
+      }),
+    ).toEqual({
+      MODEL_PRIMARY: 'google/gemini-4-neon',
+      MODEL_STANDARD: 'google/gemini-4-neon',
+      MODEL_REVIEW: 'meta/muse-ember-1.1',
+      MODEL_DECISION: null,
     })
   })
 
   test.each([
     [
-      { primary: undefined, review: 'openai/gpt-6.1-terra' },
+      { primary: undefined, review: 'meta/muse-ember-1.1' },
       /Set MODEL_PRIMARY_ID/,
     ],
     [{ primary: 'google/gemini-4-neon', review: '' }, /Set MODEL_PRIMARY_ID/],
     [
-      { primary: '~google/gemini-neon-latest', review: 'openai/gpt-6.1-terra' },
+      { primary: 'google/gemini-4-neon', review: 'openai/gpt-6.1-terra' },
       /no rate row/,
     ],
     [
-      { primary: 'openai/gpt-6.1-terra', review: 'openai/gpt-6.1-terra' },
+      { primary: '~google/gemini-neon-latest', review: 'meta/muse-ember-1.1' },
+      /no rate row/,
+    ],
+    [
+      { primary: 'meta/muse-ember-1.1', review: 'meta/muse-ember-1.1' },
       /cannot run/,
     ],
     [
-      { primary: 'google/gemini-4-neon', review: 'google/gemini-4-neon' },
+      { primary: 'google/gemini-4-neon', review: 'google/gemini-4-hydrogen' },
       /cannot run/,
     ],
   ])('fails closed on %o', (raw, message) => {
@@ -78,120 +101,127 @@ describe('model configuration', () => {
     expect(() => checkModelConfig(raw)).toThrow(message)
   })
 
-  test('reads the provider from the gateway ID, alias marker included', () => {
+  test('reads the provider and route from the canonical model ID', () => {
     expect(providerOf('google/gemini-4-neon')).toBe('google')
     expect(providerOf('~google/gemini-neon-latest')).toBe('google')
-    expect(providerOf('openai/gpt-6.1-terra')).toBe('openai')
+    expect(providerOf('meta/muse-ember-1.1')).toBe('meta')
+    expect(routeForModel('google/gemini-4-neon')).toBe('direct_gemini')
+    expect(routeForModel('google/gemini-4-hydrogen')).toBe('direct_gemini')
+    expect(routeForModel('google/gemini-decision-1')).toBe('direct_gemini')
+    expect(routeForModel('meta/muse-ember-1.1')).toBe('openrouter')
   })
 })
 
 describe('rates', () => {
-  test('Gemini Neon has one rate at every prompt size', () => {
-    expect(ratesFor('google/gemini-4-neon', 10)).toEqual({
+  test('Gemini Neon, Hydrogen, Decision, and Muse Ember have flat rates', () => {
+    expect(ratesFor('google/gemini-4-neon', 900_000)).toEqual({
       input: 3,
       cachedInput: 0.15,
       cacheWrite: 3,
       output: 15,
     })
-    expect(ratesFor('google/gemini-4-neon', 900_000)).toEqual(
-      ratesFor('google/gemini-4-neon', 10),
-    )
-  })
-
-  test('Terra switches to long-context rates past 272K prompt tokens', () => {
-    expect(ratesFor('openai/gpt-6.1-terra', 272_000).input).toBe(1)
-    expect(ratesFor('openai/gpt-6.1-terra', 272_001).input).toBe(2)
+    expect(ratesFor('google/gemini-4-hydrogen', 10)).toEqual({
+      input: 1.5,
+      cachedInput: 0.15,
+      cacheWrite: 1.5,
+      output: 7.5,
+    })
+    expect(ratesFor('google/gemini-decision-1', 10)).toEqual({
+      input: 0.1,
+      cachedInput: 0.1,
+      cacheWrite: 0.1,
+      output: 0,
+    })
+    expect(ratesFor('meta/muse-ember-1.1', 10)).toEqual({
+      input: 0.07,
+      cachedInput: 0.002,
+      cacheWrite: 0.07,
+      output: 0.35,
+    })
   })
 
   test('cost matches hand math, cached tokens included', () => {
-    // 301 x $3 + 1,059 x $15, per million tokens.
     expect(costUsd('google/gemini-4-neon', usage(301, 1_059))).toBe(0.016788)
-    // 10,000 prompt with 4,000 cached and 2,000 output on Terra.
-    expect(costUsd('openai/gpt-6.1-terra', usage(10_000, 2_000, 4_000))).toBe(
-      0.0162,
-    )
-  })
-
-  test('Terra cache writes and reads match what the gateway billed live', () => {
-    // Two identical calls on dev, 2026-12-06. The first wrote 1,862 prompt
-    // tokens to the cache, the second read them back. usage.cost was
-    // $0.0026355 and $0.0001411.
-    expect(costUsd('openai/gpt-6.1-terra', usage(1_865, 61, 0, 1_862))).toBe(
-      0.0026355,
-    )
-    expect(costUsd('openai/gpt-6.1-terra', usage(1_865, 9, 1_862, 0))).toBe(
-      0.0001411,
+    expect(
+      costUsd('google/gemini-4-hydrogen', usage(10_000, 2_000, 4_000)),
+    ).toBe(0.0246)
+    expect(costUsd('google/gemini-decision-1', usage(10_000, 0))).toBe(0.001)
+    expect(costUsd('meta/muse-ember-1.1', usage(10_000, 2_000, 4_000))).toBe(
+      0.001128,
     )
   })
 
   test('prices by the model that served the call', () => {
     expect(
-      pricedModelFor(
-        'ai_gateway',
-        'google/gemini-4-neon',
-        'google/gemini-4-neon',
-      ),
+      pricedModelFor('direct_gemini', 'google/gemini-4-neon', 'gemini-4-neon'),
     ).toBe('google/gemini-4-neon')
     expect(
-      pricedModelFor('ai_gateway', 'google/gemini-4-neon', 'google/gemini-9'),
+      pricedModelFor(
+        'direct_gemini',
+        'google/gemini-4-hydrogen',
+        'models/gemini-4-hydrogen',
+      ),
+    ).toBe('google/gemini-4-hydrogen')
+    expect(
+      pricedModelFor('direct_gemini', 'google/gemini-4-neon', 'gemini-9-ultra'),
     ).toBeNull()
     expect(
-      pricedModelFor('direct_openai', 'openai/gpt-6.1-terra', 'gpt-6.1-terra'),
-    ).toBe('openai/gpt-6.1-terra')
+      pricedModelFor(
+        'openrouter',
+        'meta/muse-ember-1.1',
+        'meta/muse-ember-1.1:free',
+      ),
+    ).toBe('meta/muse-ember-1.1')
     expect(
       pricedModelFor(
-        'direct_openai',
-        'openai/gpt-6.1-terra',
-        'gpt-6.1-terra-2026-11-01',
+        'openrouter',
+        'meta/muse-ember-1.1',
+        'meta/muse-ember-1.1-20261208:free',
       ),
-    ).toBe('openai/gpt-6.1-terra')
-    expect(pricedModelFor('ai_gateway', 'google/gemini-4-neon', null)).toBe(
+    ).toBe('meta/muse-ember-1.1')
+    expect(
+      pricedModelFor(
+        'openrouter',
+        'meta/muse-ember-1.1',
+        'meta/muse-ember-1.1-mini',
+      ),
+    ).toBeNull()
+    expect(pricedModelFor('direct_gemini', 'google/gemini-4-neon', null)).toBe(
       'google/gemini-4-neon',
     )
-    // A different model that only shares a prefix is not the same model.
-    expect(
-      pricedModelFor(
-        'direct_openai',
-        'openai/gpt-6.1-terra',
-        'gpt-6.1-terra-mini',
-      ),
-    ).toBeNull()
   })
 
   test('accepts only a served model the role may run', () => {
     expect(
-      servedModelAllowed('MODEL_REVIEW', 'ai_gateway', 'openai/gpt-6.1-terra'),
-    ).toBe(true)
-    expect(
-      servedModelAllowed('MODEL_REVIEW', 'ai_gateway', 'google/gemini-4-neon'),
-    ).toBe(false)
-    expect(
-      servedModelAllowed('MODEL_PRIMARY', 'ai_gateway', 'google/gemini-4-neon'),
+      servedModelAllowed('MODEL_PRIMARY', 'direct_gemini', 'gemini-4-neon'),
     ).toBe(true)
     expect(
       servedModelAllowed(
-        'MODEL_PRIMARY',
-        'ai_gateway',
-        '~google/gemini-neon-latest',
+        'MODEL_STANDARD',
+        'direct_gemini',
+        'models/gemini-4-hydrogen',
       ),
-    ).toBe(false)
-    expect(servedModelAllowed('MODEL_REVIEW', 'ai_gateway', null)).toBe(false)
-    // Direct OpenAI: the bare ID or a dated snapshot of it.
+    ).toBe(true)
     expect(
-      servedModelAllowed('MODEL_REVIEW', 'direct_openai', 'gpt-6.1-terra'),
+      servedModelAllowed('MODEL_REVIEW', 'direct_gemini', 'gemini-4-neon'),
+    ).toBe(false)
+    expect(
+      servedModelAllowed(
+        'MODEL_REVIEW',
+        'openrouter',
+        'meta/muse-ember-1.1:free',
+      ),
     ).toBe(true)
     expect(
       servedModelAllowed(
         'MODEL_REVIEW',
-        'direct_openai',
-        'gpt-6.1-terra-2026-11-01',
+        'openrouter',
+        'meta/muse-ember-1.1-20261208:free',
       ),
     ).toBe(true)
     expect(
-      servedModelAllowed('MODEL_REVIEW', 'direct_openai', 'gpt-6.1-terra-mini'),
+      servedModelAllowed('MODEL_REVIEW', 'openrouter', 'openai/gpt-6.1-terra'),
     ).toBe(false)
-    expect(
-      servedModelAllowed('MODEL_PRIMARY', 'direct_openai', 'gpt-6.1-terra'),
-    ).toBe(false)
+    expect(servedModelAllowed('MODEL_REVIEW', 'openrouter', null)).toBe(false)
   })
 })
