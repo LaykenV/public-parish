@@ -101,109 +101,232 @@ cash per 1,000 raw documents). A $40/month Gemini credit budget covers roughly
 
 ---
 
-## 4. Statewide Expansion Plan
+## 4. Statewide Expansion Strategy & Progress
 
-### Current Footprint (19 Sources)
+### Product Strategy: Deep Parishes Over Thin Coverage
+
+Instead of launching 40 parishes with one thin feed each, Public Parish expands
+in **weekly or biweekly regional episodes ("Public Parish Expansion")** that
+bring 3 to 5 parishes online with deep, multi-body coverage.
+
+A **full-coverage parish** covers the bodies that actually set local taxes,
+utility bills, and major contracts:
+
+1. **Parish government:** Parish Council or Police Jury (parish budgets,
+   roads, drainage, millages, zoning, contracts).
+2. **Major cities/towns:** Anchor municipal councils where the parish is not
+   consolidated (for example Lake Charles + Sulphur in Calcasieu, Bossier City
+   in Bossier, Gonzales in Ascension, West Monroe + Monroe in Ouachita).
+3. **Parish school board:** Often 40% to 60% of a homeowner's local property
+   tax bill (millage renewals, bond issues, construction bids, superintendent
+   and vendor contracts).
+4. **Major local utilities & special districts:** Independent boards that
+   control household bills or major capital spending (such as the Sewerage &
+   Water Board of New Orleans).
+5. **Sheriffs, Assessors, DAs, and small rural bodies:** Single elected
+   officials rarely hold agenda-driven board meetings. Their public money trail
+   comes primarily through **Louisiana Legislative Auditor (`lla`)** audits and
+   **State Bond Commission (`state-bond-commission`)** borrowing/millage
+   filings, which we already ingest statewide and will soon attribute back to
+   individual parish feeds.
+
+### What Shipped & Measured Production Results (December 2026)
+
+- **PR #318 (Architecture Hardening + Waves 1 & 2, deployed to prod):**
+  Expanded from 8 to 19 sources across 13 parishes + 6 statewide agencies. On
+  its first live production backfill across all 11 new sources (24 PDFs),
+  **23 of 24 PDFs parsed directly via `unpdf` at 0 Firecrawl credits** (only 1
+  scanned PDF triggered Firecrawl OCR, settling at **2 credits total**), total
+  AI spend was **~$0.01 to $0.02**, and production jumped from 148 to **185
+  verified receipts** across 11 active parishes + Statewide.
+- **Parish Depth Wave (19 -> 29 sources):** Added the reusable `diligent_json`
+  school-board adapter, HTML `<base href>` resolution, compact/dotted date
+  parsing, and 10 high-value local bodies across the 13 launched parishes
+  (SWBNO, 3 missing parish police juries, 2 anchor cities, and 4 Diligent
+  Community parish school boards), with 9 of 10 verified at 0 Firecrawl credits
+  and 1 short scanned feed (`ascension-gonzales`, ~2 credits/meeting).
+
+### Current Footprint: 29 Sources (6 Statewide + 23 Local Across 13 Parishes)
 
 Defined in `convex/sources/registry.ts`:
 
-- **13 local parish & city sources:** Lafayette (`lafayette-parish`), Rapides
-  (`rapides-parish`), East Baton Rouge (`east-baton-rouge-parish`), Orleans /
-  New Orleans City Council (`orleans-parish`, which also regulates Entergy New
-  Orleans), Ascension (`ascension-parish`), Livingston (`livingston-parish`),
-  Vermilion (`vermilion-parish`, feeding the SpaceX tracker), Calcasieu / City
-  of Lake Charles (`calcasieu-lake-charles`), Tangipahoa (`tangipahoa-parish`),
-  Bossier / Bossier City (`bossier-city`), St. Bernard (`st-bernard-parish`),
-  Plaquemines (`plaquemines-parish`), and Ouachita / West Monroe
-  (`ouachita-west-monroe`).
-- **6 statewide agencies:** LPSC (`lpsc`), Louisiana Legislative Auditor
-  (`lla`), LED Board of Commerce & Industry (`led-bci`), CPRA (`cpra`),
-  JLCB (`jlcb`), and Louisiana State Bond Commission (`state-bond-commission`,
-  approving parish/city/school-board bonds and local tax elections statewide).
+#### Statewide Agencies (6)
 
-### Direct PDF Extraction & Firecrawl Credit Guard (Completed)
+- `lpsc`: Louisiana Public Service Commission (utility rates, Entergy/Cleco/SWEPCO, data centers)
+- `lla`: Louisiana Legislative Auditor (audits of parishes, cities, school boards, sheriffs, and districts across all 64 parishes)
+- `led-bci`: Louisiana Board of Commerce and Industry (ITEP industrial tax breaks)
+- `cpra`: Coastal Protection and Restoration Authority
+- `jlcb`: Joint Legislative Committee on the Budget
+- `state-bond-commission`: Louisiana State Bond Commission (parish, city, school-board, and district bonds and tax elections statewide)
+
+#### Launched Parish Depth Matrix (13 Parishes, 23 Local Sources)
+
+| Parish | Bodies Watched Today | Adapter / Notes | Remaining Local Depth Gaps |
+| --- | --- | --- | --- |
+| **Orleans** | New Orleans City Council (incl. Utility/Entergy NOLA & Budget), Sewerage & Water Board of New Orleans (`orleans-swbno`) | `legistar_json` + `html` (Azure Blob PDFs) | NOLA Public Schools (Simbli `S=36031512`) |
+| **East Baton Rouge** | Metro Council & Planning Commission, EBR Parish School Board (`ebr-school-board`, compact vote minutes) | `html` (CivicPlus) + `diligent_json` | Baker, Central, Zachary city councils |
+| **Lafayette** | City-Parish Council & Budget, Lafayette Parish School Board (`lafayette-school-board`) | `lafayette_onbase` + `html` + `diligent_json` | Consolidated parish; core local bodies covered |
+| **Calcasieu** | Calcasieu Parish Police Jury (`calcasieu-police-jury`), Lake Charles City Council, Sulphur City Council (`calcasieu-sulphur`) | `html` (Granicus S3 + CivicPlus) + `civicclerk_json` | Calcasieu Parish School Board (`cpsb.org`) |
+| **Bossier** | Bossier Parish Police Jury (`bossier-police-jury`), Bossier City Council minutes, Bossier Parish School Board (`bossier-school-board`) | `html` (direct PDFs + CivicPlus) + `diligent_json` | Core parish, city, and school board covered |
+| **Tangipahoa** | Tangipahoa Parish Council, Tangipahoa Parish School Board (`tangipahoa-school-board`) | `civicclerk_json` + `diligent_json` | Hammond City Council (WordPress posts) |
+| **Ascension** | Ascension Parish Council, City of Gonzales Council (`ascension-gonzales`, 2-page scanned OCR) | `civicclerk_json` + `html` | Ascension Parish School Board (BoardDocs `apsb`) |
+| **Ouachita** | Ouachita Parish Police Jury (`ouachita-police-jury`), West Monroe Board of Aldermen | `html` (`<base href>` + Revize CDN + CivicPlus) | Monroe City Council (`monroela.us` returns 403), Ouachita School Board |
+| **Rapides** | Rapides Parish Police Jury, Alexandria City Council | `html` (WordPress PDFs) | Rapides Parish School Board (BoardDocs `rpsb`), Pineville (Municode 403) |
+| **Livingston** | Livingston Parish Council | `html` (CivicPlus) | Livingston Parish School Board (`lpsb.org`), Denham Springs |
+| **St. Bernard** | St. Bernard Parish Council | `html` (CivicPlus) | St. Bernard Parish School Board (Simbli) |
+| **Plaquemines** | Plaquemines Parish Council | `html` (CivicPlus) | Plaquemines Parish School Board (Simbli `S=36031623`) |
+| **Vermilion** | Vermilion Parish Police Jury (incl. SpaceX/local notices) | `html` (direct PDFs) | Vermilion Parish School Board (BoardDocs `vpsb`) |
+
+### Direct PDF Extraction & Firecrawl Credit Guard (Live)
 
 To stay comfortably inside the 5,000 Firecrawl credits/month plan as source
 count scales statewide:
 
 - **Per-document Node worker (`convex/sources/fetchNode.ts`):** `runSource`
-  (V8) lists and dedupes candidates, then schedules one `"use node"`
-  `fetchAndStore` action per new document so each PDF gets its own 10-minute
-  budget and 512 MiB heap without PDF bytes crossing the action boundary.
+  (V8) lists and dedupes candidates, claims URLs in `sourceFetchAttempts`, and
+  schedules one `"use node"` `fetchAndStore` action per new document so each
+  PDF gets its own 10-minute budget and 512 MiB heap without PDF bytes crossing
+  the action boundary. Runs stay open (`running`) until the final worker
+  finishes so source health and `lastSuccessAt` stay truthful.
 - **Direct born-digital PDF extraction (`convex/sources/pdfText.ts`):**
-  Streams up to 25 MiB (`convex/sources/http.ts`), archives the original PDF
-  bytes in Convex File Storage (`sourceDocuments.storageId`), and extracts the
-  first 20 pages sequentially via `unpdf` with verified `[[Page N]]` markers
-  at **0 Firecrawl credits**.
+  Streams up to 25 MiB (`convex/sources/http.ts`), verifies `%PDF-` bytes
+  before archiving raw PDFs in Convex File Storage (`sourceDocuments.storageId`),
+  and extracts the first 20 pages sequentially via `unpdf` with verified
+  `[[Page N]]` markers at **0 Firecrawl credits**.
 - **Mixed-packet OCR fallback + monthly cap (`convex/sources/firecrawlLedger.ts`):**
-  Falls back to Firecrawl Cloud only when a PDF is scanned/mixed (>30% low-text
-  pages or <200 chars), non-PDF HTML, oversized, or blocked. Reserves worst-case
-  credits atomically before calling Firecrawl, settles actual credits afterward,
-  and enforces `FIRECRAWL_MONTHLY_CREDIT_CAP` (default 3,500/month).
+  Falls back to Firecrawl Cloud (forcing `mode: 'ocr'` on scanned or garbled
+  PDF text layers) only when a PDF has >30% low-text pages (on 4+ page docs),
+  garbled ToUnicode font encoding, <200 chars, non-PDF HTML, oversize bytes, or
+  a bot block. Reserves worst-case credits atomically before calling Firecrawl,
+  settles actual credits afterward, and enforces `FIRECRAWL_MONTHLY_CREDIT_CAP`
+  (default 3,500/month), visible in `/studio` Health.
 - **Zero-credit local scouting (`firecrawl-local` + `npm run probe:source`):**
-  Use `firecrawl-local` for portal reconnaissance and `npm run probe:source -- <slug>`
-  to verify listing filters and direct `unpdf` extraction locally with 0 AI
-  tokens and 0 Firecrawl Cloud credits before enabling a source in production.
+  Use `firecrawl-local` or plain HTTP for portal reconnaissance and
+  `npm run probe:source -- <slug>` to verify listing filters, redirect hosts,
+  and direct `unpdf` extraction locally with 0 AI tokens and 0 Firecrawl Cloud
+  credits before shipping.
 
-### Reusable Municipal Platform Adapters
+### Reusable Municipal & School-Board Adapters
 
 Built in `convex/sources/adapters.ts`:
 
-- **CivicPlus AgendaCenter (`html`):** Used by East Baton Rouge and Livingston
-  (with automatic `_MMDDYYYY-` date extraction).
+- **Direct HTML / CivicPlus / Granicus (`html`):** Supports `<base href>`
+  resolution, CivicPlus `_MMDDYYYY-` dates, compact `YYYYMMDD` dates, dotted
+  `M.D.YYYY` dates, and Granicus `AgendaViewer.php` redirects to compact S3
+  agenda PDFs.
 - **Legistar JSON API (`legistar_json`):** Used by New Orleans City Council
-  (Orleans Parish), filtering by date window and body name with direct PDF links.
-- **CivicClerk OData JSON API (`civicclerk_json`):** Used by Ascension Parish
-  Council, keying document URLs by `fileId` so amended agendas ingest cleanly.
-- **Next reusable adapter:** BoardDocs / Diligent Community for parish school
-  boards (property tax renewals, millages, bond issues, major bids).
+  (filtering by body name and date window with direct PDF links).
+- **CivicClerk OData JSON API (`civicclerk_json`):** Used by Ascension,
+  Tangipahoa, and Lake Charles, keying URLs by `fileId` and capping upper date
+  bounds so future-year placeholder schedules never crowd out live agendas.
+- **Diligent Community JSON API (`diligent_json`):** Used by East Baton Rouge,
+  Lafayette, Bossier, and Tangipahoa school boards (and already scouted live
+  for St. Tammany `stpsb` and Lafourche `mylpsd`). Queries
+  `Services/MeetingsService.svc/meetings` + `/documents` and downloads direct
+  born-digital PDFs at `/document/{Id}` with 0 Firecrawl credits.
+- **Next reusable adapters to build when needed:**
+  1. **Simbli (`simbli.eboardsolutions.com`)** and **BoardDocs (`go.boarddocs.com/la/...`)**
+     for the Louisiana school boards not on Diligent Community (NOLA-PS,
+     Plaquemines, St. Bernard, Ascension, Rapides, Vermilion, etc.).
+  2. **ASP.NET / custom municipal portals** where justified by population
+     (starting with Jefferson Parish Council).
 
-### Architecture Hardening Completed Before Scaling Wide
+### Architecture Hardening Completed
 
 - **First-class `'all'` alert follows:** "All Louisiana" stores one follow row
-  (`targetKey: 'all'`) instead of expanding to N parishes (avoiding the
-  12-target signup cap), paginates `'all'` followers with native Convex cursors
-  across continuations, and computes the weekly top 10 once per page.
+  (`targetKey: 'all'`) and paginates `'all'` followers with native Convex
+  `.paginate()` cursors across continuations, computing the weekly top 10 once
+  per batch.
 - **Stale instant-alert guard:** `instantPlan` suppresses instant alert bursts
   for historical agendas/minutes whose `publishedDate` is older than 14 days
   while keeping `publishedAt` truthful.
-- **Atomic document store + pipeline enqueue:** `storeDocumentAndProcess`
+- **Atomic document store + failure backoff:** `storeDocumentAndProcess`
   inserts `sourceDocuments`, increments `docsFound`, and schedules
-  `processForRun` in one transaction.
+  `processForRun` in one transaction; `sourceFetchAttempts` prevents dead or
+  duplicate URLs from starving a source or burning Firecrawl credits repeatedly.
 - **Exact parish availability & Ask geography:** `overview` checks parish
-  existence past the 500-receipt cap so `ParishPicker` never hides a covered
-  parish; `askQuery.ts` supports unambiguous Louisiana parishes/cities while
-  guarding common-word false positives (`grant`, `union`, `allen`, `central`,
-  etc.) and `ask.ts` searches statewide records alongside local parish records.
+  existence past the 500-receipt cap; `askQuery.ts` prefers explicit parish
+  names over ambiguous common words (`grant`, `union`, `sulphur`, `monroe`,
+  `central`, etc.) and `ask.ts` searches statewide records alongside local
+  parish records.
 
-### Next Expansion Waves
+### Two Backend Milestones Before Crossing 500 Receipts / 30+ Parishes
 
-- **Statewide parish attribution (`affectedParishes`):** Evidence-backed
-  tagging so LLA audits, ITEP tax breaks, and State Bond Commission items also
-  surface in the local parish feeds and alerts they affect.
-- **Remaining Wave A parishes:** Jefferson (once a clean non-ASP.NET direct
-  endpoint is verified), St. Tammany, Caddo Parish Commission / Shreveport,
-  Calcasieu Police Jury / Lake Charles, Ouachita, Terrebonne (post-Granicus
-  transition), Tangipahoa, and Bossier.
-- **Parish school boards & additional statewide feeds:** Major parish school
-  boards (millage/bond votes), Louisiana Legislature fiscal notes/HB 2, and
-  DOTD contract awards.
+1. **Stored `overview` rollup table:** `convex/receipts/public.ts` currently
+   scans up to `OVERVIEW_SCAN_LIMIT = 500` verified receipts on home page loads.
+   With 185+ receipts live and 29 sources running, we will pass 500 receipts
+   within weeks. Move `overview` totals into a cron-rebuilt rollup document
+   (and optionally surface the exact list of watched bodies per parish on the
+   parish view so residents and video viewers see full-coverage transparency).
+2. **Evidence-backed `affectedParishes` attribution:** Teach extraction +
+   deterministic verification to tag single-parish `lla` audits,
+   `state-bond-commission` millages/bonds, and `led-bci` ITEP items with the
+   parish(es) named in the official record, and include them in local parish
+   feeds and alerts. This unlocks sheriffs, assessors, fire/drainage districts,
+   and rural parishes across all 64 parishes from existing statewide feeds.
 
-### Checklist for Onboarding Each New Source
+### Weekly / Biweekly "Public Parish Expansion" Episode Roadmap
 
-1. Scout the official listing URL, allowed hosts, and document link pattern
-   locally (using `curl` or `firecrawl-local`, 0 cloud credits); prefer
-   structured JSON APIs or direct born-digital PDFs over JS-heavy portals.
-2. Add the source entry to `convex/sources/registry.ts` with conservative
-   `maxDocsPerRun` (2–3) and `cadenceHours` (24–48).
-3. Add a compact verified portal/meeting entry to `convex/parishReference.ts`
-   so Ask can answer "how do I attend / comment?" for that parish.
-4. Verify live with **zero AI tokens and zero Firecrawl credits**:
+Each episode targets 3 to 5 neighboring parishes with full multi-body depth
+(parish government + major cities + school board where clean) so every video
+delivers real local receipts immediately:
+
+- **Episode 0 (Current Foundation, 13 Parishes Deepened):** Finish deploying
+  the 10 new local bodies (SWBNO, Calcasieu/Bossier/Ouachita police juries,
+  Sulphur & Gonzales city councils, and EBR/Lafayette/Bossier/Tangipahoa school
+  boards) + top up prod `sources` AI allowance in `/studio`.
+- **Episode 1: Greater New Orleans & River Parishes (4 parishes):**
+  **Jefferson Parish** (Council + Kenner + Gretna + Jefferson Parish Schools),
+  **St. Charles Parish** (Council + School Board), **St. John the Baptist
+  Parish**, and **St. James Parish** (industrial corridor / ITEP + parish
+  budgets).
+- **Episode 2: Northshore & Florida Parishes (5 parishes):**
+  **St. Tammany Parish** (Council + Slidell + Covington + Mandeville + School
+  Board `stpsb` already verified live on Diligent), **Washington Parish**,
+  **St. Helena Parish**, **East Feliciana**, and **West Feliciana**.
+- **Episode 3: Northwest Louisiana / I-49 Corridor (4 parishes):**
+  **Caddo Parish** (Caddo Commission + Shreveport City Council + Caddo Parish
+  School Board), **DeSoto Parish**, **Webster Parish**, and **Natchitoches
+  Parish**.
+- **Episode 4: Bayou & Coastal Parishes (4 parishes):**
+  **Terrebonne Parish** (post-Granicus portal + School Board), **Lafourche
+  Parish** (Council + Thibodaux + School Board `mylpsd` already verified live
+  on Diligent), **St. Mary Parish**, and **Assumption Parish**.
+- **Episode 5: Heart of Acadiana (5 parishes):**
+  **Iberia Parish** (Council + New Iberia + School Board), **St. Landry
+  Parish** (Council + Opelousas + School Board), **St. Martin Parish**,
+  **Acadia Parish** (Police Jury + Crowley + School Board), and **Evangeline
+  Parish**.
+- **Episode 6: Southwest, Central & I-20 Corridors (remaining parishes +
+  statewide attribution):** **Beauregard**, **Vernon**, **Allen**, **Jefferson
+  Davis**, **Cameron**, **Lincoln** (Ruston), **Richland** (Meta data center
+  local bodies), **Iberville**, **West Baton Rouge**, **Pointe Coupee**,
+  **Avoyelles**, plus smaller rural parishes illuminated via LLA & State Bond
+  Commission parish attribution.
+- **Statewide Spending Add-Ons (interleaved as needed):** Enacted Capital
+  Outlay (HB 2), DOTD final contract awards, and selected legislative fiscal
+  notes.
+
+### Checklist for Onboarding Each New Source / Expansion Episode
+
+1. Scout the parish's full body list locally (parish council/police jury,
+   anchor cities, school board, major utilities) using plain HTTP or
+   `firecrawl-local` (0 cloud credits). Prefer structured JSON APIs
+   (`diligent_json`, `civicclerk_json`, `legistar_json`) or compact (<25 MiB)
+   born-digital PDFs over giant packets or JS-heavy portals.
+2. Add each source to `convex/sources/registry.ts` with conservative
+   `maxDocsPerRun` (2 to 3) and `cadenceHours` (24 to 48), and update
+   `convex/parishReference.ts` with the verified official portal URLs.
+3. Verify every new source live with **zero AI tokens and zero Firecrawl
+   credits**:
    ```sh
-   npm run probe:source -- <new-slug>
+   npm run probe:source -- <slug-1> <slug-2> ...
    ```
-5. Add unit/fixture tests in `convex/sources/sources.test.ts` and run
+   Confirm `DIRECT PDF OK (0 Firecrawl credits)` (or deliberately budget a
+   small scanned PDF) and verify redirect hosts are in `allowedHosts`.
+4. Add unit/fixture tests in `convex/sources/sources.test.ts` and run
    `npm run verify`.
-6. Open a PR, merge to `main`, run the manual `Deploy production` workflow,
-   seed sources on prod (`npx convex run --prod sources/store:seed`), and
-   verify with `npm run smoke:production`.
+5. Open a PR, merge to `main`, run the manual `Deploy production` workflow,
+   seed sources on prod (`npx convex run --prod sources/store:seed`), trigger
+   initial runs for the episode's new slugs, and verify with
+   `npm run smoke:production`.

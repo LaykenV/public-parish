@@ -16,6 +16,7 @@ type SourceCategory = Infer<typeof sourceCategory>
 // - lla_json: the Legislative Auditor's "new reports" JSON feed.
 // - legistar_json: Granicus/Legistar public Events JSON API.
 // - civicclerk_json: CivicClerk public Events OData JSON API.
+// - diligent_json: Diligent Community (formerly BoardDocs) public Meetings JSON API.
 export type Listing =
   | {
       kind: 'html'
@@ -40,6 +41,14 @@ export type Listing =
       tenant: string
       eventFilter?: RegExp
       fileTypeFilter?: RegExp
+    }
+  | {
+      kind: 'diligent_json'
+      label: string
+      tenant: string
+      meetingFilter?: RegExp
+      documentFilter?: RegExp
+      lookbackDays?: number
     }
 
 export type FirecrawlPolicy = 'auto' | 'never' | 'always'
@@ -92,6 +101,25 @@ export const SOURCES: SourceConfig[] = [
         label: 'Budget page',
         url: 'https://www.lafayettela.gov/your-government/finance-management/budget/',
         match: /(?:budget|sales-tax)[^ ]*\.pdf/i,
+      },
+    ],
+  },
+  {
+    slug: 'lafayette-school-board',
+    name: 'Lafayette Parish School Board',
+    jurisdictionSlug: 'lafayette-parish',
+    category: 'school_board',
+    rootUrl: 'https://lpss-online.community.diligentoneplatform.com/Portal/',
+    allowedHosts: ['lpss-online.community.diligentoneplatform.com'],
+    cadenceHours: 48,
+    maxDocsPerRun: 2,
+    listings: [
+      {
+        kind: 'diligent_json',
+        label: 'School Board agendas and minutes',
+        tenant: 'lpss-online',
+        meetingFilter: /Board Meeting|Special|Budget|Finance/i,
+        documentFilter: /(?:Agenda|Minutes)\s*-\s*Pdf$/i,
       },
     ],
   },
@@ -149,6 +177,27 @@ export const SOURCES: SourceConfig[] = [
     ],
   },
   {
+    // EBR School Board agenda packets exceed 60 MiB; watch the compact
+    // (~100 KiB) official Minutes PDFs recording every final vote and contract.
+    slug: 'ebr-school-board',
+    name: 'East Baton Rouge Parish School Board',
+    jurisdictionSlug: 'east-baton-rouge-parish',
+    category: 'school_board',
+    rootUrl: 'https://ebr-schools.community.diligentoneplatform.com/Portal/',
+    allowedHosts: ['ebr-schools.community.diligentoneplatform.com'],
+    cadenceHours: 48,
+    maxDocsPerRun: 2,
+    listings: [
+      {
+        kind: 'diligent_json',
+        label: 'School Board and Committee of the Whole minutes',
+        tenant: 'ebr-schools',
+        meetingFilter: /Regular Meeting|Committee of the Whole|Special Meeting|Budget/i,
+        documentFilter: /Minutes\s*-\s*Pdf$/i,
+      },
+    ],
+  },
+  {
     // New Orleans City Council also regulates Entergy New Orleans electric and
     // gas rates (outside LPSC jurisdiction). Legistar publishes born-digital
     // agenda and minutes PDFs directly on cityofno.legistar1.com.
@@ -177,6 +226,30 @@ export const SOURCES: SourceConfig[] = [
     ],
   },
   {
+    // Sewerage & Water Board of New Orleans manages water/sewerage rates,
+    // drainage pumps, and major capital contracts for Orleans Parish.
+    slug: 'orleans-swbno',
+    name: 'Sewerage & Water Board of New Orleans',
+    jurisdictionSlug: 'orleans-parish',
+    category: 'utility',
+    rootUrl: 'https://www.swbno.org/BoardMeetings',
+    allowedHosts: [
+      'www.swbno.org',
+      'webwstprodstussc1.blob.core.windows.net',
+    ],
+    cadenceHours: 24,
+    maxDocsPerRun: 2,
+    listings: [
+      {
+        kind: 'html',
+        label: 'Board, Finance, Audit, and Infrastructure agendas',
+        url: 'https://www.swbno.org/BoardMeetings/Past',
+        match:
+          /\/swbno-documents\/.*(?:Board(?:%20|\s)+of(?:%20|\s)+Directors|Finance(?:%20|\s)+and(?:%20|\s)+Administration|Audit(?:%20|\s)+Committee|Infrastructure(?:%20|\s)+Advisory(?:%20|\s)+Board).*_Agenda_.*\.pdf/i,
+      },
+    ],
+  },
+  {
     // Ascension Parish uses CivicClerk with a public OData Events API and
     // direct born-digital PDF file streams keyed by fileId (so amended agendas
     // receive a new fileId and URL).
@@ -198,6 +271,24 @@ export const SOURCES: SourceConfig[] = [
         tenant: 'ascensionparishla',
         eventFilter: /Council|Finance|Planning|Strategic|Utilities|Drainage/i,
         fileTypeFilter: /^(?:Agenda|Minutes)$/i,
+      },
+    ],
+  },
+  {
+    slug: 'ascension-gonzales',
+    name: 'City of Gonzales Council',
+    jurisdictionSlug: 'ascension-parish',
+    category: 'parish',
+    rootUrl: 'https://gonzalesla.com/about/city-council/',
+    allowedHosts: ['gonzalesla.com'],
+    cadenceHours: 48,
+    maxDocsPerRun: 2,
+    listings: [
+      {
+        kind: 'html',
+        label: 'City Council public hearings and meeting agendas',
+        url: 'https://gonzalesla.com/about/city-council/',
+        match: /\/wp-content\/uploads\/20\d{2}\/\d{2}\/20\d{2}-\d{2}-\d{2}-.*\.pdf/i,
       },
     ],
   },
@@ -266,6 +357,48 @@ export const SOURCES: SourceConfig[] = [
     ],
   },
   {
+    // Granicus AgendaViewer redirects directly to compact (~200 KiB)
+    // born-digital Police Jury agenda PDFs on S3 (skipping 35-60 MiB packets).
+    slug: 'calcasieu-police-jury',
+    name: 'Calcasieu Parish Police Jury',
+    jurisdictionSlug: 'calcasieu-parish',
+    category: 'parish',
+    rootUrl: 'https://www.calcasieu.gov/government/pj-minutes-and-agendas',
+    allowedHosts: [
+      'calcasieuparishla.granicus.com',
+      'granicus_production_attachments.s3.amazonaws.com',
+    ],
+    cadenceHours: 24,
+    maxDocsPerRun: 2,
+    listings: [
+      {
+        kind: 'html',
+        label: 'Police Jury meeting agendas',
+        url: 'https://calcasieuparishla.granicus.com/ViewPublisher.php?view_id=3',
+        match: /AgendaViewer\.php\?view_id=3&clip_id=\d+/i,
+      },
+    ],
+  },
+  {
+    slug: 'calcasieu-sulphur',
+    name: 'City of Sulphur Council',
+    jurisdictionSlug: 'calcasieu-parish',
+    category: 'parish',
+    rootUrl: 'https://www.sulphurla.gov/agendacenter',
+    allowedHosts: ['www.sulphurla.gov'],
+    cadenceHours: 48,
+    maxDocsPerRun: 2,
+    listings: [
+      {
+        kind: 'html',
+        label: 'City Council agendas and minutes',
+        url: 'https://www.sulphurla.gov/agendacenter',
+        match:
+          /\/AgendaCenter\/ViewFile\/(?:Agenda|Minutes)\/_\d{8}-\d+ (?!.*Resolutions and Ordinances).*Council.*(?:Agenda|Minutes)/i,
+      },
+    ],
+  },
+  {
     slug: 'tangipahoa-parish',
     name: 'Tangipahoa Parish Council',
     jurisdictionSlug: 'tangipahoa-parish',
@@ -288,6 +421,25 @@ export const SOURCES: SourceConfig[] = [
     ],
   },
   {
+    slug: 'tangipahoa-school-board',
+    name: 'Tangipahoa Parish School Board',
+    jurisdictionSlug: 'tangipahoa-parish',
+    category: 'school_board',
+    rootUrl: 'https://tangischools.community.diligentoneplatform.com/Portal/',
+    allowedHosts: ['tangischools.community.diligentoneplatform.com'],
+    cadenceHours: 48,
+    maxDocsPerRun: 2,
+    listings: [
+      {
+        kind: 'diligent_json',
+        label: 'School Board agendas and minutes',
+        tenant: 'tangischools',
+        meetingFilter: /School Board|Finance|Committee|Budget/i,
+        documentFilter: /(?:Agenda|Minutes)\s*-\s*Pdf$/i,
+      },
+    ],
+  },
+  {
     // Administrative Council agenda packets are 80-250 MiB, so watch the
     // compact (~150 KiB) born-digital Minutes PDFs that record actual votes.
     slug: 'bossier-city',
@@ -304,6 +456,51 @@ export const SOURCES: SourceConfig[] = [
         label: 'Bossier City Council minutes',
         url: 'https://www.bossiercity.org/AgendaCenter/Administrative-Council-11',
         match: /\/AgendaCenter\/ViewFile\/Minutes\/_\d{8}-\d+(?:\s|$)/i,
+      },
+    ],
+  },
+  {
+    slug: 'bossier-police-jury',
+    name: 'Bossier Parish Police Jury',
+    jurisdictionSlug: 'bossier-parish',
+    category: 'parish',
+    rootUrl: 'https://www.bossierparishla.gov/police-jury/meetings-and-agendas',
+    allowedHosts: ['www.bossierparishla.gov'],
+    cadenceHours: 24,
+    maxDocsPerRun: 2,
+    listings: [
+      {
+        kind: 'html',
+        label: 'Police Jury and Finance Committee agendas',
+        url: 'https://www.bossierparishla.gov/police-jury/meetings-and-agendas/upcoming-meeting-agenda',
+        match:
+          /\/docs\/default-source\/police-jury\/meeting-documents\/meeting-agendas\/.*(?:regular-agenda|finance-committee|waterworks).*\.pdf/i,
+      },
+      {
+        kind: 'html',
+        label: 'Police Jury official minutes',
+        url: 'https://www.bossierparishla.gov/police-jury/meetings-and-agendas/meeting-minutes',
+        match:
+          /\/docs\/default-source\/police-jury\/meeting-documents\/meeting-minutes\/.*(?:regular-minutes|cwsd-1-minutes|finance).*\.pdf/i,
+      },
+    ],
+  },
+  {
+    slug: 'bossier-school-board',
+    name: 'Bossier Parish School Board',
+    jurisdictionSlug: 'bossier-parish',
+    category: 'school_board',
+    rootUrl: 'https://bossierschools.community.diligentoneplatform.com/Portal/',
+    allowedHosts: ['bossierschools.community.diligentoneplatform.com'],
+    cadenceHours: 48,
+    maxDocsPerRun: 2,
+    listings: [
+      {
+        kind: 'diligent_json',
+        label: 'School Board agendas and minutes',
+        tenant: 'bossierschools',
+        meetingFilter: /School Board|Finance|Building|Budget/i,
+        documentFilter: /(?:Agenda|Minutes)\s*-\s*Pdf$/i,
       },
     ],
   },
@@ -361,6 +558,26 @@ export const SOURCES: SourceConfig[] = [
         url: 'https://www.cityofwestmonroe.com/AgendaCenter',
         match:
           /\/AgendaCenter\/ViewFile\/(?:Agenda|Minutes)\/_\d{8}-\d+ .*Board of Aldermen/i,
+      },
+    ],
+  },
+  {
+    slug: 'ouachita-police-jury',
+    name: 'Ouachita Parish Police Jury',
+    jurisdictionSlug: 'ouachita-parish',
+    category: 'parish',
+    rootUrl:
+      'https://www.oppj.org/departments/administration/documents/meetingsagendaandminutes.php',
+    allowedHosts: ['www.oppj.org', 'cms4files.revize.com'],
+    cadenceHours: 24,
+    maxDocsPerRun: 2,
+    listings: [
+      {
+        kind: 'html',
+        label: 'Police Jury agendas, budget agendas, and minutes',
+        url: 'https://www.oppj.org/departments/administration/documents/meetingsagendaandminutes.php',
+        match:
+          /\/\d{1,2}\.\d{1,2}\.20\d{2}(?:%20|\s)+(?:budget(?:%20|\s)+)?(?:agenda|minutes)\.pdf/i,
       },
     ],
   },

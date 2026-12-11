@@ -9,6 +9,7 @@ import {
   extractPublishedDate,
   hostAllowed,
   parseCivicClerkEvents,
+  parseDiligentMeetingDocuments,
   parseLegistarEvents,
 } from './adapters'
 import { hasGarbledEncoding } from './pdfText'
@@ -251,6 +252,82 @@ describe('listing filters & platform adapters', () => {
         publishedDate: '2026-12-09',
       },
     ])
+  })
+
+  test('parseDiligentMeetingDocuments filters PDFs and keeps newest revision per name', () => {
+    const bossier = config('bossier-school-board')
+    const listing = bossier.listings[0]
+    if (listing.kind !== 'diligent_json') throw new Error('expected diligent_json')
+    const found = parseDiligentMeetingDocuments(
+      {
+        Id: 568,
+        Name: 'Bossier Parish School Board - Dec 10 2026',
+        MeetingDate: '2026-12-10',
+      },
+      [
+        { Id: 16610, Name: 'Bossier Parish School Board - Dec 10 2026 - Agenda - Html' },
+        { Id: 16611, Name: 'Bossier Parish School Board - Dec 10 2026 - Agenda - Pdf' },
+        { Id: 16612, Name: 'Bossier Parish School Board - Dec 10 2026 - Agenda - Pdf' },
+        { Id: 16638, Name: 'Bossier Parish School Board - Dec 10 2026 - Minutes - Pdf' },
+      ],
+      listing.tenant,
+      bossier.allowedHosts,
+      { documentFilter: listing.documentFilter },
+    )
+    expect(found).toEqual([
+      {
+        url: 'https://bossierschools.community.diligentoneplatform.com/document/16612',
+        title: 'Bossier Parish School Board - Dec 10 2026 - Agenda',
+        publishedDate: '2026-12-10',
+      },
+      {
+        url: 'https://bossierschools.community.diligentoneplatform.com/document/16638',
+        title: 'Bossier Parish School Board - Dec 10 2026 - Minutes',
+        publishedDate: '2026-12-10',
+      },
+    ])
+  })
+
+  test('documentLinks honors allowed <base href> and rejects off-host <base href>', () => {
+    const oppjHtml = `
+      <base href="https://www.oppj.org/" />
+      <a href="12.7.2026 agenda.pdf?t=20261204">Agenda</a>`
+    const found = documentLinks(
+      oppjHtml,
+      'https://www.oppj.org/departments/administration/documents/meetingsagendaandminutes.php',
+      /agenda\.pdf/i,
+      ['www.oppj.org'],
+    )
+    expect(found).toEqual([
+      {
+        url: 'https://www.oppj.org/12.7.2026%20agenda.pdf?t=20261204',
+        title: 'Agenda (12.7.2026 agenda.pdf)',
+        publishedDate: '2026-12-07',
+      },
+    ])
+
+    const evilBaseHtml = `
+      <base href="https://evil.example.com/" />
+      <a href="agenda.pdf">Agenda</a>`
+    const safe = documentLinks(
+      evilBaseHtml,
+      'https://www.oppj.org/meetings/index.html',
+      /agenda\.pdf/i,
+      ['www.oppj.org'],
+    )
+    expect(safe[0]?.url).toBe('https://www.oppj.org/meetings/agenda.pdf')
+  })
+
+  test('extractPublishedDate parses compact YYYYMMDD and dotted M.D.YYYY dates', () => {
+    expect(
+      extractPublishedDate(
+        'https://webwstprodstussc1.blob.core.windows.net/swbno-documents/SWBNO%20Board_Agenda_20261118_0900.pdf',
+        'Agenda',
+      ),
+    ).toBe('2026-11-18')
+    expect(
+      extractPublishedDate('https://www.oppj.org/12.7.2026%20agenda.pdf', 'Agenda'),
+    ).toBe('2026-12-07')
   })
 })
 

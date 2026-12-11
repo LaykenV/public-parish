@@ -89,6 +89,7 @@ export type DocumentFetchMethod = Infer<typeof documentFetchMethod>
 
 export const SOURCE_CATEGORIES = [
   'parish',
+  'school_board',
   'utility',
   'audit',
   'tax_breaks',

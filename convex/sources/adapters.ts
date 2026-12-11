@@ -125,12 +125,20 @@ export function extractPublishedDate(
     if (month) return validIsoDate(Number(named[3]), Number(month), Number(named[2]))
   }
   const usDashesOrSlashes =
-    /(?<!\d)(\d{1,2})[-/](\d{1,2})[-/](20\d{2})(?!\d)/.exec(combined)
+    /(?<!\d)(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})(?!\d)/.exec(combined)
   if (usDashesOrSlashes) {
     return validIsoDate(
       Number(usDashesOrSlashes[3]),
       Number(usDashesOrSlashes[1]),
       Number(usDashesOrSlashes[2]),
+    )
+  }
+  const compactIso = /(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)/.exec(combined)
+  if (compactIso) {
+    return validIsoDate(
+      Number(compactIso[1]),
+      Number(compactIso[2]),
+      Number(compactIso[3]),
     )
   }
   const shortDashes = /(?<!\d)(\d{2})-(\d{2})-(\d{2})(?!\d)/.exec(combined)
@@ -161,6 +169,16 @@ export function documentLinks(
   allowedHosts: string[],
   order: 'asc' | 'desc' = 'asc',
 ): FoundDocument[] {
+  let resolvedBase = baseUrl
+  const baseTag = /<base\b[^>]*?\bhref\s*=\s*["']([^"']+)["'][^>]*>/i.exec(html)
+  if (baseTag) {
+    try {
+      const candidate = new URL(decodeEntities(baseTag[1]), baseUrl).href
+      if (hostAllowed(candidate, allowedHosts)) resolvedBase = candidate
+    } catch {
+      // Ignore malformed <base> tags and fall back to the listing URL.
+    }
+  }
   const seen = new Set<string>()
   const found: FoundDocument[] = []
   for (const anchor of html.matchAll(
@@ -168,7 +186,7 @@ export function documentLinks(
   )) {
     let url: string
     try {
-      url = new URL(decodeEntities(anchor[1]), baseUrl).href.split('#')[0]
+      url = new URL(decodeEntities(anchor[1]), resolvedBase).href.split('#')[0]
     } catch {
       continue
     }
@@ -258,6 +276,8 @@ export async function listDocuments(
       return await legistarEvents(source, listing, now)
     case 'civicclerk_json':
       return await civicClerkEvents(source, listing, now)
+    case 'diligent_json':
+      return await diligentMeetings(source, listing, now)
   }
 }
 
@@ -505,6 +525,123 @@ async function civicClerkEvents(
       fileTypeFilter: listing.fileTypeFilter,
     },
   )
+}
+
+type DiligentMeeting = {
+  Id?: number
+  Name?: string
+  CleanName?: string
+  MeetingTypeName?: string
+  MeetingDate?: string | null
+  Published?: boolean
+}
+
+type DiligentDocument = {
+  Id?: number
+  MeetingId?: number
+  Name?: string
+}
+
+const DEFAULT_DILIGENT_DOCUMENT_FILTER = /-\s*Pdf$/i
+const MAX_DILIGENT_MEETINGS_PER_LISTING = 8
+
+// Parses Diligent Community (formerly BoardDocs) meeting documents into direct
+// born-digital PDF URLs. Keeps the highest document Id when a meeting publishes
+// multiple PDFs with the same name so amended versions win without duplicates.
+export function parseDiligentMeetingDocuments(
+  meeting: DiligentMeeting,
+  documents: ReadonlyArray<DiligentDocument>,
+  tenant: string,
+  allowedHosts: string[],
+  options: { documentFilter?: RegExp } = {},
+): FoundDocument[] {
+  const baseHost = `https://${encodeURIComponent(tenant)}.community.diligentoneplatform.com`
+  const filter = options.documentFilter ?? DEFAULT_DILIGENT_DOCUMENT_FILTER
+  const publishedDate = isoDay(meeting.MeetingDate)
+  const byName = new Map<string, { id: number; name: string }>()
+  for (const doc of documents) {
+    const id = doc.Id
+    if (typeof id !== 'number' || !Number.isInteger(id) || id <= 0) continue
+    const name = String(doc.Name ?? '').trim()
+    if (!name || !filter.test(name)) continue
+    const key = name.toLowerCase()
+    const existing = byName.get(key)
+    if (!existing || id > existing.id) {
+      byName.set(key, { id, name })
+    }
+  }
+  const found: FoundDocument[] = []
+  for (const entry of byName.values()) {
+    const url = `${baseHost}/document/${entry.id}`
+    if (!hostAllowed(url, allowedHosts)) continue
+    const cleanTitle = entry.name.replace(/\s*-\s*Pdf$/i, '').trim() || entry.name
+    found.push({
+      url,
+      title: cleanTitle,
+      ...(publishedDate ? { publishedDate } : {}),
+    })
+  }
+  return found
+}
+
+async function diligentMeetings(
+  source: SourceConfig,
+  listing: Extract<Listing, { kind: 'diligent_json' }>,
+  now: Date,
+): Promise<FoundDocument[]> {
+  const lookbackDays = listing.lookbackDays ?? 60
+  const from = new Date(now.getTime() - lookbackDays * 86_400_000)
+    .toISOString()
+    .slice(0, 10)
+  const to = new Date(now.getTime() + 14 * 86_400_000)
+    .toISOString()
+    .slice(0, 10)
+  const baseHost = `https://${encodeURIComponent(listing.tenant)}.community.diligentoneplatform.com`
+  const listUrl = `${baseHost}/Services/MeetingsService.svc/meetings?from=${from}&to=${to}`
+  const raw = JSON.parse(
+    await getText(listUrl, source.allowedHosts),
+  ) as DiligentMeeting[]
+  const matching = (Array.isArray(raw) ? raw : [])
+    .filter((meeting) => {
+      if (meeting.Published === false) return false
+      if (typeof meeting.Id !== 'number' || !Number.isInteger(meeting.Id)) {
+        return false
+      }
+      if (!listing.meetingFilter) return true
+      const text = `${meeting.MeetingTypeName ?? ''} ${meeting.Name ?? meeting.CleanName ?? ''}`
+      return listing.meetingFilter.test(text)
+    })
+    .sort((a, b) =>
+      String(b.MeetingDate ?? '').localeCompare(String(a.MeetingDate ?? '')),
+    )
+    .slice(0, MAX_DILIGENT_MEETINGS_PER_LISTING)
+
+  const found: FoundDocument[] = []
+  const seen = new Set<string>()
+  for (const meeting of matching) {
+    const docsUrl = `${baseHost}/Services/MeetingsService.svc/meetings/${meeting.Id}/documents`
+    let docs: DiligentDocument[]
+    try {
+      const parsed = JSON.parse(
+        await getText(docsUrl, source.allowedHosts),
+      ) as unknown
+      docs = Array.isArray(parsed) ? (parsed as DiligentDocument[]) : []
+    } catch {
+      continue
+    }
+    for (const item of parseDiligentMeetingDocuments(
+      meeting,
+      docs,
+      listing.tenant,
+      source.allowedHosts,
+      { documentFilter: listing.documentFilter },
+    )) {
+      if (seen.has(item.url)) continue
+      seen.add(item.url)
+      found.push(item)
+    }
+  }
+  return found
 }
 
 function isoDay(raw: string | null | undefined): string | undefined {
