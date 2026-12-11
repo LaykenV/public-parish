@@ -5,6 +5,7 @@ import type { Id } from '../_generated/dataModel'
 import type { MutationCtx } from '../_generated/server'
 import { internalMutation, internalQuery } from '../_generated/server'
 import schema from '../schema'
+import { sourceNameForDocument } from '../sources/registry'
 import {
   heatSignal,
   jurisdictionSlug,
@@ -38,7 +39,7 @@ export const loadDocument = internalQuery({
     return {
       documentId: document._id,
       sourceId: source._id,
-      sourceName: source.name,
+      sourceName: sourceNameForDocument(source, document),
       jurisdictionSlug: source.jurisdictionSlug,
       sourceCategory: source.category,
       title: document.title,
@@ -193,7 +194,7 @@ export const receiptForSummary = internalQuery({
       document: {
         documentId: document._id,
         sourceId: source._id,
-        sourceName: source.name,
+        sourceName: sourceNameForDocument(source, document),
         jurisdictionSlug: source.jurisdictionSlug,
         sourceCategory: source.category,
         title: document.title,

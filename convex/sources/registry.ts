@@ -74,14 +74,13 @@ export type SourceConfig = {
 
 export const SOURCES: SourceConfig[] = [
   {
-    // events.lafayettela.gov returns 403. The council's document portal has
-    // a JSON API that lists every item for a meeting date, and the budget
-    // page links PDFs on the govstack CDN.
+    // The council document portal and budget page run on different hosts.
+    // Keep checking both even if one is temporarily unavailable.
     slug: 'lafayette-parish',
     name: 'Lafayette City-Parish Council',
     jurisdictionSlug: 'lafayette-parish',
     category: 'parish',
-    rootUrl: 'https://www.lafayettela.gov',
+    rootUrl: 'https://www.lafayettela.gov/your-government/city-and-parish-councils/',
     allowedHosts: [
       'www.lafayettela.gov',
       'apps.lafayettela.gov',
@@ -440,13 +439,14 @@ export const SOURCES: SourceConfig[] = [
     ],
   },
   {
-    // Administrative Council agenda packets are 80-250 MiB, so watch the
-    // compact (~150 KiB) born-digital Minutes PDFs that record actual votes.
+    // City Council agenda packets are often 9-100+ pages, so watch the compact
+    // (~150-200 KiB) born-digital Minutes PDFs on City-Council-7 that record
+    // actual votes. Administrative-Council-11 is a separate administrative body.
     slug: 'bossier-city',
     name: 'Bossier City Council',
     jurisdictionSlug: 'bossier-parish',
     category: 'parish',
-    rootUrl: 'https://www.bossiercity.org',
+    rootUrl: 'https://www.bossiercity.org/AgendaCenter/City-Council-7',
     allowedHosts: ['www.bossiercity.org'],
     cadenceHours: 24,
     maxDocsPerRun: 2,
@@ -454,7 +454,7 @@ export const SOURCES: SourceConfig[] = [
       {
         kind: 'html',
         label: 'Bossier City Council minutes',
-        url: 'https://www.bossiercity.org/AgendaCenter/Administrative-Council-11',
+        url: 'https://www.bossiercity.org/AgendaCenter/City-Council-7',
         match: /\/AgendaCenter\/ViewFile\/Minutes\/_\d{8}-\d+(?:\s|$)/i,
       },
     ],
@@ -703,4 +703,33 @@ export const SOURCES: SourceConfig[] = [
 
 export function sourceConfig(slug: string): SourceConfig | null {
   return SOURCES.find((source) => source.slug === slug) ?? null
+}
+
+const BOSSIER_ADMIN_COUNCIL_RE =
+  /\b(?:PROCEEDINGS\s+OF\s+THE\s+)?ADMINISTRATIVE\s+COUNCIL\s+OF\s+(?:THE\s+CITY\s+OF\s+)?BOSSIER\s+CITY\b|\/AgendaCenter\/Administrative-Council-11\b/i
+
+// Earlier runs of `bossier-city` fetched minutes from Administrative-Council-11
+// before switching to City-Council-7. Identify those stored records so neither
+// receipts nor Ask ever present Administrative Council minutes as City Council.
+export function isBossierAdminDocument(
+  doc:
+    { url?: string; title?: string; extractedText?: string } | null | undefined,
+): boolean {
+  if (!doc) return false
+  const header = doc.extractedText ? doc.extractedText.slice(0, 600) : ''
+  return BOSSIER_ADMIN_COUNCIL_RE.test(
+    `${doc.url ?? ''}\n${doc.title ?? ''}\n${header}`,
+  )
+}
+
+export function sourceNameForDocument(
+  source: { slug?: string; name: string } | null | undefined,
+  doc:
+    { url?: string; title?: string; extractedText?: string } | null | undefined,
+): string {
+  if (!source) return ''
+  if (source.slug === 'bossier-city' && isBossierAdminDocument(doc)) {
+    return 'Bossier City Administrative Council'
+  }
+  return source.name
 }

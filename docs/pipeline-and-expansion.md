@@ -93,11 +93,13 @@ Measured on 2026-12-10 against the 6 golden documents (3 impactful + 3 routine):
 | Ask v2            | `google/gemini-4-hydrogen` (`low`) | 3/3 verbatim quotes, 100% style     | 4.2s        | $6.16                |
 | Fact-check review | `meta/muse-ember-1.1` (`high`)     | 0 false positives, 6/6 trap catches | 3.8s        | $2.79–$3.76          |
 
-With the triage gate filtering routine records and tiered extraction routing
-most remaining items to Hydrogen, blended LLM cost is roughly **$9.65 per 1,000
-raw documents** (~$8.98 covered by Google Cloud Gemini credits, leaving <$0.70
-cash per 1,000 raw documents). A $40/month Gemini credit budget covers roughly
-4,400 raw documents/month.
+The six short test records gave an estimate of $9.65 per 1,000 excerpts.
+Use the December 11 production sample for planning. It included 47 full
+documents, with up to 20 pages or 80,000 characters read per PDF. Including
+retries, the ledger recorded **$3.16 for 47 PDFs**, about **$67 per 1,000**
+at that mix. Gemini accounted for about $62 per 1,000 and OpenRouter for
+about $5. A $40 Gemini allowance would cover about 645 similar PDFs. Actual
+charges depend on credits and promotions. The ledger is a usage estimate.
 
 ---
 
@@ -130,21 +132,52 @@ utility bills, and major contracts:
    filings, which we already ingest statewide and will soon attribute back to
    individual parish feeds.
 
-### What Shipped & Measured Production Results (December 2026)
+### December 11, 2026 production results
 
-- **PR #318 (Architecture Hardening + Waves 1 & 2, deployed to prod):**
-  Expanded from 8 to 19 sources across 13 parishes + 6 statewide agencies. On
-  its first live production backfill across all 11 new sources (24 PDFs),
-  **23 of 24 PDFs parsed directly via `unpdf` at 0 Firecrawl credits** (only 1
-  scanned PDF triggered Firecrawl OCR, settling at **2 credits total**), total
-  AI spend was **~$0.01 to $0.02**, and production jumped from 148 to **185
-  verified receipts** across 11 active parishes + Statewide.
-- **Parish Depth Wave (19 -> 29 sources):** Added the reusable `diligent_json`
-  school-board adapter, HTML `<base href>` resolution, compact/dotted date
-  parsing, and 10 high-value local bodies across the 13 launched parishes
-  (SWBNO, 3 missing parish police juries, 2 anchor cities, and 4 Diligent
-  Community parish school boards), with 9 of 10 verified at 0 Firecrawl credits
-  and 1 short scanned feed (`ascension-gonzales`, ~2 credits/meeting).
+PR #318 added 11 sources, direct PDF extraction, the Firecrawl credit ledger,
+statewide alert pagination, a 14-day limit for instant alerts on old documents,
+and the local source probe. PR #319 added 10 more sources, including four
+school boards using Diligent Community, three police juries, two city councils
+and the Sewerage & Water Board of New Orleans.
+
+- All 29 sources were active. An active source can have a broken listing or a
+  stored document that failed extraction. Check Studio Health for both.
+- Before retries, 27 sources had published 220 verified receipts. Four documents
+  stopped after triage when the AI allowance ran out. The other 43 documents
+  finished processing. The first 186 model calls cost $2.80 on the ledger.
+- After the allowance renewal, we retried the four stored documents from the
+  Lafayette and Tangipahoa school boards, Ouachita Parish Police Jury and
+  Sulphur City Council. The 19 calls cost $0.36 and used no Firecrawl credits.
+  Seven receipts passed review and three drafts stayed flagged. We checked all
+  24 citations on the new public receipts. No failed documents remained.
+- **28 sources had published 227 verified receipts across 13 parishes and
+  statewide.** Bossier City had no published receipts. The parish police jury
+  and school board account for Bossier coverage in this snapshot.
+- Direct extraction handled 44 of the 47 PDFs. The other three used 6 Firecrawl
+  credits, 0.12% of the 5,000-credit monthly plan. The app defaults to a
+  3,500-credit monthly cap. At the same mix, 350 to 450 PDFs a month would
+  cost about $24 to $30 in model usage and 45 to 58 Firecrawl credits. More
+  scanned pages would raise OCR costs. This is a scenario, not a statewide
+  volume forecast.
+
+### Source and reporting changes pending deployment
+
+- The Bossier City feed now points to [City Council minutes](https://www.bossiercity.org/AgendaCenter/City-Council-7).
+  The probe found 26 links and parsed the December 1 minutes directly. The old
+  listing covered the Administrative Council. Ask and receipts use the heading
+  on those archived records to identify that body.
+- Lafayette's [council page](https://www.lafayettela.gov/your-government/city-and-parish-councils/)
+  still links to OnBase. The document portal timed out on December 11. We found
+  no current official substitute. The adapter limits each request to 15 seconds,
+  retries a quick server or connection failure once, and keeps working meeting
+  dates when another date fails. The five budget links remain separate.
+  Scheduled runs will check the portal again.
+- Studio Health shows partial runs and failed extractions separately from
+  flagged drafts. It warns when the failure list reaches its row or byte
+  limit. The local probe reports empty listings and partial date failures,
+  even when another listing works.
+- After deployment, seed the registry and check the Bossier City minutes
+  before announcing city coverage.
 
 ### Current Footprint: 29 Sources (6 Statewide + 23 Local Across 13 Parishes)
 
@@ -165,9 +198,9 @@ Defined in `convex/sources/registry.ts`:
 | --- | --- | --- | --- |
 | **Orleans** | New Orleans City Council (incl. Utility/Entergy NOLA & Budget), Sewerage & Water Board of New Orleans (`orleans-swbno`) | `legistar_json` + `html` (Azure Blob PDFs) | NOLA Public Schools (Simbli `S=36031512`) |
 | **East Baton Rouge** | Metro Council & Planning Commission, EBR Parish School Board (`ebr-school-board`, compact vote minutes) | `html` (CivicPlus) + `diligent_json` | Baker, Central, Zachary city councils |
-| **Lafayette** | City-Parish Council & Budget, Lafayette Parish School Board (`lafayette-school-board`) | `lafayette_onbase` + `html` + `diligent_json` | Consolidated parish; core local bodies covered |
+| **Lafayette** | City-Parish Council (OnBase + budget), Lafayette Parish School Board (`lafayette-school-board`) | `lafayette_onbase` (on-prem, intermittent timeouts) + `html` (GovStack) + `diligent_json` | Check OnBase availability before claiming current meeting coverage |
 | **Calcasieu** | Calcasieu Parish Police Jury (`calcasieu-police-jury`), Lake Charles City Council, Sulphur City Council (`calcasieu-sulphur`) | `html` (Granicus S3 + CivicPlus) + `civicclerk_json` | Calcasieu Parish School Board (`cpsb.org`) |
-| **Bossier** | Bossier Parish Police Jury (`bossier-police-jury`), Bossier City Council minutes, Bossier Parish School Board (`bossier-school-board`) | `html` (direct PDFs + CivicPlus) + `diligent_json` | Core parish, city, and school board covered |
+| **Bossier** | Bossier Parish Police Jury (`bossier-police-jury`), Bossier City Council minutes (`City-Council-7`, fixed locally), Bossier Parish School Board (`bossier-school-board`) | `html` (direct PDFs + CivicPlus) + `diligent_json` | Confirm City Council minutes after deployment |
 | **Tangipahoa** | Tangipahoa Parish Council, Tangipahoa Parish School Board (`tangipahoa-school-board`) | `civicclerk_json` + `diligent_json` | Hammond City Council (WordPress posts) |
 | **Ascension** | Ascension Parish Council, City of Gonzales Council (`ascension-gonzales`, 2-page scanned OCR) | `civicclerk_json` + `html` | Ascension Parish School Board (BoardDocs `apsb`) |
 | **Ouachita** | Ouachita Parish Police Jury (`ouachita-police-jury`), West Monroe Board of Aldermen | `html` (`<base href>` + Revize CDN + CivicPlus) | Monroe City Council (`monroela.us` returns 403), Ouachita School Board |
@@ -254,7 +287,7 @@ Built in `convex/sources/adapters.ts`:
 
 1. **Stored `overview` rollup table:** `convex/receipts/public.ts` currently
    scans up to `OVERVIEW_SCAN_LIMIT = 500` verified receipts on home page loads.
-   With 185+ receipts live and 29 sources running, we will pass 500 receipts
+   With 227 receipts live and 29 sources running, we will pass 500 receipts
    within weeks. Move `overview` totals into a cron-rebuilt rollup document
    (and optionally surface the exact list of watched bodies per parish on the
    parish view so residents and video viewers see full-coverage transparency).
@@ -271,10 +304,10 @@ Each episode targets 3 to 5 neighboring parishes with full multi-body depth
 (parish government + major cities + school board where clean) so every video
 delivers real local receipts immediately:
 
-- **Episode 0 (Current Foundation, 13 Parishes Deepened):** Finish deploying
-  the 10 new local bodies (SWBNO, Calcasieu/Bossier/Ouachita police juries,
-  Sulphur & Gonzales city councils, and EBR/Lafayette/Bossier/Tangipahoa school
-  boards) + top up prod `sources` AI allowance in `/studio`.
+- **Episode 0 (December 11).** Announce 13 parishes plus statewide coverage.
+  Use the 227-receipt snapshot and name the bodies covered. Hold the Bossier
+  City Council claim until its corrected feed runs in production. Check
+  Lafayette’s document portal before promising current council records.
 - **Episode 1: Greater New Orleans & River Parishes (4 parishes):**
   **Jefferson Parish** (Council + Kenner + Gretna + Jefferson Parish Schools),
   **St. Charles Parish** (Council + School Board), **St. John the Baptist

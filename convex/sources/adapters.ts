@@ -21,6 +21,62 @@ export type FoundDocument = {
   publishedDate?: string
 }
 
+export type ListingProbeResult = {
+  kind: Listing['kind']
+  label: string
+  found: FoundDocument[]
+  error?: string
+}
+
+export type SourceListingsProbe = {
+  slug: string
+  listings: ListingProbeResult[]
+  sampleDocs: FoundDocument[]
+  failures: number
+}
+
+// The live job and local probe use the same listing checks. A listing can
+// return usable documents and still report a missing meeting.
+export async function probeSourceListings(
+  config: SourceConfig,
+  now: Date,
+  listFn: typeof listDocuments = listDocuments,
+): Promise<SourceListingsProbe> {
+  const listings: ListingProbeResult[] = []
+  const sampleDocs: FoundDocument[] = []
+  const seenUrls = new Set<string>()
+  let failures = 0
+
+  for (const listing of config.listings) {
+    const problems: string[] = []
+    let found: FoundDocument[] = []
+    try {
+      found = await listFn(config, listing, now, (message) =>
+        problems.push(message),
+      )
+      if (found.length === 0)
+        problems.push('empty listing (0 documents matched)')
+    } catch (error) {
+      problems.push(error instanceof Error ? error.message : String(error))
+    }
+    if (problems.length > 0) failures += 1
+    listings.push({
+      kind: listing.kind,
+      label: listing.label,
+      found,
+      ...(problems.length ? { error: problems.join(' | ').slice(0, 300) } : {}),
+    })
+    if (found.length === 0) continue
+    const first = found[0]
+    if (!seenUrls.has(first.url)) {
+      seenUrls.add(first.url)
+      sampleDocs.push(first)
+    }
+  }
+
+  return { slug: config.slug, listings, sampleDocs, failures }
+}
+
 export type FetchedDocument = {
   text: string
   truncated: boolean
@@ -237,6 +293,7 @@ async function postJson(
   url: string,
   body: unknown,
   allowedHosts: string[],
+  timeoutMs = 30_000,
 ): Promise<unknown> {
   const { response } = await fetchAllowed(
     url,
@@ -246,6 +303,7 @@ async function postJson(
       body: JSON.stringify(body),
     },
     allowedHosts,
+    timeoutMs,
   )
   if (!response.ok) throw new Error(`${url} returned HTTP ${response.status}.`)
   return await response.json()
@@ -255,6 +313,7 @@ export async function listDocuments(
   source: SourceConfig,
   listing: Listing,
   now: Date,
+  reportProblem?: (message: string) => void,
 ): Promise<FoundDocument[]> {
   switch (listing.kind) {
     case 'html': {
@@ -269,7 +328,7 @@ export async function listDocuments(
       )
     }
     case 'lafayette_onbase':
-      return await lafayetteOnBase(source, listing.match, now)
+      return await lafayetteOnBase(source, listing.match, now, reportProblem)
     case 'lla_json':
       return await llaReports(source)
     case 'legistar_json':
@@ -286,19 +345,87 @@ const ONBASE_API = 'https://apps.lafayettela.gov/obcouncil/api'
 // is its meeting date. Both come from the portal's own config calls.
 const ONBASE_MEETING_QUERY = 101
 const ONBASE_MEETING_DATE_KEYWORD = '102'
+// Retry a quick server error once. A timeout already used the request budget.
+const ONBASE_TIMEOUT_MS = 15_000
 
 type OnBaseList = { Data?: Array<Record<string, unknown>> }
+
+function errorCauseText(error: unknown): string {
+  if (!(error instanceof Error)) return ''
+  const cause = (error as { cause?: unknown }).cause
+  if (!cause || typeof cause !== 'object') return ''
+  const code =
+    'code' in cause && typeof cause.code === 'string' ? cause.code : ''
+  const message =
+    'message' in cause && typeof cause.message === 'string' ? cause.message : ''
+  return `${code} ${message}`.trim()
+}
+
+function isTimeoutError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  const detail = `${error.name} ${error.message} ${errorCauseText(error)}`
+  return /TimeoutError|AbortError|UND_ERR_CONNECT_TIMEOUT|ETIMEDOUT|timed?\s*out|aborted due to timeout/i.test(
+    detail,
+  )
+}
+
+function isRetryableOnBaseError(error: unknown, elapsedMs: number): boolean {
+  if (isTimeoutError(error)) return false
+  if (elapsedMs >= ONBASE_TIMEOUT_MS / 2) return false
+  if (!(error instanceof Error)) return false
+  return /returned HTTP 5\d\d|fetch failed|ECONNRESET|socket/i.test(
+    `${error.message} ${errorCauseText(error)}`,
+  )
+}
+
+async function postOnBaseJson(
+  endpoint: string,
+  body: unknown,
+  allowedHosts: string[],
+): Promise<OnBaseList> {
+  const url = `${ONBASE_API}${endpoint}`
+  let lastError: unknown
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const startedAt = Date.now()
+    try {
+      return (await postJson(
+        url,
+        body,
+        allowedHosts,
+        ONBASE_TIMEOUT_MS,
+      )) as OnBaseList
+    } catch (error) {
+      lastError = error
+      const elapsedMs = Date.now() - startedAt
+      if (attempt === 0 && isRetryableOnBaseError(error, elapsedMs)) {
+        continue
+      }
+      break
+    }
+  }
+  if (isTimeoutError(lastError)) {
+    throw new Error(
+      `Lafayette OnBase (apps.lafayettela.gov/obcouncil) timed out (15s request limit).`,
+    )
+  }
+  const detail =
+    lastError instanceof Error ? lastError.message : String(lastError)
+  throw new Error(
+    `Lafayette OnBase (apps.lafayettela.gov/obcouncil) unavailable: ${detail}`,
+  )
+}
 
 async function lafayetteOnBase(
   source: SourceConfig,
   match: RegExp,
   now: Date,
+  reportProblem?: (message: string) => void,
 ): Promise<FoundDocument[]> {
-  const keywords = (await postJson(
-    `${ONBASE_API}/Keywords`,
+  const keywords = await postOnBaseJson(
+    '/Keywords',
     { QueryID: ONBASE_MEETING_QUERY },
     source.allowedHosts,
-  )) as OnBaseList
+  )
   const dates = (keywords.Data?.[0]?.Dataset as string[] | undefined) ?? []
   // The list runs newest first and includes meetings not held yet.
   const recent = dates
@@ -306,16 +433,25 @@ async function lafayetteOnBase(
     .filter(({ time }) => Number.isFinite(time) && time <= now.getTime())
     .slice(0, 2)
   const found: FoundDocument[] = []
+  const dateErrors: string[] = []
   for (const { date, time } of recent) {
-    const list = (await postJson(
-      `${ONBASE_API}/CustomQuery/KeywordSearch`,
-      {
-        QueryID: ONBASE_MEETING_QUERY,
-        Keywords: [{ ID: ONBASE_MEETING_DATE_KEYWORD, Value: date }],
-        QueryLimit: 100,
-      },
-      source.allowedHosts,
-    )) as OnBaseList
+    let list: OnBaseList
+    try {
+      list = await postOnBaseJson(
+        '/CustomQuery/KeywordSearch',
+        {
+          QueryID: ONBASE_MEETING_QUERY,
+          Keywords: [{ ID: ONBASE_MEETING_DATE_KEYWORD, Value: date }],
+          QueryLimit: 100,
+        },
+        source.allowedHosts,
+      )
+    } catch (error) {
+      dateErrors.push(
+        `${date}: ${error instanceof Error ? error.message : String(error)}`,
+      )
+      continue
+    }
     for (const row of list.Data ?? []) {
       const title = decodeEntities(String(row.Name ?? ''))
       const id = String(row.ID ?? '')
@@ -326,6 +462,11 @@ async function lafayetteOnBase(
         publishedDate: new Date(time).toISOString().slice(0, 10),
       })
     }
+  }
+  if (dateErrors.length > 0) {
+    const message = dateErrors.join(' | ')
+    if (!found.length) throw new Error(message)
+    reportProblem?.(message)
   }
   return found
 }

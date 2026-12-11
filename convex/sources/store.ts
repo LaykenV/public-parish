@@ -527,11 +527,13 @@ export const finishRun = internalMutation({
   },
 })
 
-// Adds one document's pipeline result to its run.
+// Adds one document's pipeline result to its run, including extraction
+// failures so Studio surfaces them separately from flagged receipt drafts.
 export const recordDocumentResult = internalMutation({
   args: {
     runId: v.id('ingestionRuns'),
     reviewStates: v.array(reviewState),
+    documentFailed: v.optional(v.boolean()),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -542,6 +544,8 @@ export const recordDocumentResult = internalMutation({
     await ctx.db.patch('ingestionRuns', run._id, {
       receiptsCreated: run.receiptsCreated + args.reviewStates.length,
       receiptCounts: counts,
+      failedExtractions:
+        (run.failedExtractions ?? 0) + (args.documentFailed ? 1 : 0),
     })
     return null
   },

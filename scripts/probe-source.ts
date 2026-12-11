@@ -7,7 +7,7 @@
 //   npm run probe:source -- orleans-parish state-bond-commission
 //   npm run probe:source -- --all
 
-import { listDocuments } from '../convex/sources/adapters'
+import { probeSourceListings } from '../convex/sources/adapters'
 import {
   fetchAllowed,
   isPdfBytes,
@@ -41,63 +41,67 @@ for (const slug of slugs) {
     continue
   }
   console.log(`\n=== ${config.slug} (${config.name}) ===`)
-  let sampleDoc: { url: string; title: string; publishedDate?: string } | null =
-    null
-  for (const listing of config.listings) {
+  const probed = await probeSourceListings(config, now)
+  failures += probed.failures
+  for (const entry of probed.listings) {
+    if (entry.error) {
+      console.error(`  [${entry.kind}] ${entry.label}: ERROR: ${entry.error}`)
+      if (!entry.found.length) continue
+    }
+    console.log(`  [${entry.kind}] ${entry.label}: ${entry.found.length} links`)
+    for (const doc of entry.found.slice(0, 3)) {
+      console.log(
+        `    - ${doc.publishedDate ?? 'no-date'} | ${doc.title.slice(0, 70)} | ${doc.url.slice(0, 80)}`,
+      )
+    }
+  }
+  if (probed.sampleDocs.length === 0) {
+    console.error('  No candidate document found.')
+    if (!probed.failures) failures += 1
+    continue
+  }
+  for (const sampleDoc of probed.sampleDocs) {
     try {
-      const found = await listDocuments(config, listing, now)
-      console.log(`  [${listing.kind}] ${listing.label}: ${found.length} links`)
-      for (const doc of found.slice(0, 3)) {
-        console.log(
-          `    - ${doc.publishedDate ?? 'no-date'} | ${doc.title.slice(0, 70)} | ${doc.url.slice(0, 80)}`,
+      const { response } = await fetchAllowed(
+        sampleDoc.url,
+        { headers: { 'User-Agent': USER_AGENT } },
+        config.allowedHosts,
+        30_000,
+      )
+      if (!response.ok) {
+        console.error(
+          `  Direct fetch HTTP ${response.status} for ${sampleDoc.url} (would use Firecrawl fallback)`,
         )
+        failures += 1
+        continue
       }
-      if (!sampleDoc && found.length > 0) sampleDoc = found[0]
+      const bytes = await readBoundedBytes(
+        response,
+        sampleDoc.url,
+        MAX_PDF_BYTES,
+      )
+      if (!isPdfBytes(bytes)) {
+        console.log(
+          `  Direct fetch OK (${bytes.byteLength} bytes, non-PDF -> would use Firecrawl fallback)`,
+        )
+        continue
+      }
+      const extracted = await extractPdfText(bytes, MAX_PDF_PAGES)
+      const status = extracted.needsOcrFallback
+        ? 'NEEDS FIRECRAWL OCR FALLBACK'
+        : 'DIRECT PDF OK (0 Firecrawl credits)'
+      console.log(
+        `  ${status}: ${(bytes.byteLength / 1024).toFixed(1)} KiB, ${extracted.parsedPages}/${extracted.totalPages} pages, ${extracted.emptyPages} low-text pages, ${extracted.text.length} chars`,
+      )
+      console.log(
+        `  Preview: ${extracted.text.replace(/\s+/g, ' ').slice(0, 180)}`,
+      )
     } catch (error) {
       console.error(
-        `  [${listing.kind}] ERROR: ${error instanceof Error ? error.message : String(error)}`,
+        `  Direct fetch failed (${error instanceof Error ? error.message : String(error)})`,
       )
       failures += 1
     }
-  }
-  if (!sampleDoc) {
-    console.error('  No candidate document found.')
-    failures += 1
-    continue
-  }
-  try {
-    const { response } = await fetchAllowed(
-      sampleDoc.url,
-      { headers: { 'User-Agent': USER_AGENT } },
-      config.allowedHosts,
-      30_000,
-    )
-    if (!response.ok) {
-      console.error(`  Direct fetch HTTP ${response.status} (would use Firecrawl fallback)`)
-      continue
-    }
-    const bytes = await readBoundedBytes(response, sampleDoc.url, MAX_PDF_BYTES)
-    if (!isPdfBytes(bytes)) {
-      console.log(
-        `  Direct fetch OK (${bytes.byteLength} bytes, non-PDF -> would use Firecrawl fallback)`,
-      )
-      continue
-    }
-    const extracted = await extractPdfText(bytes, MAX_PDF_PAGES)
-    const status = extracted.needsOcrFallback
-      ? 'NEEDS FIRECRAWL OCR FALLBACK'
-      : 'DIRECT PDF OK (0 Firecrawl credits)'
-    console.log(
-      `  ${status}: ${(bytes.byteLength / 1024).toFixed(1)} KiB, ${extracted.parsedPages}/${extracted.totalPages} pages, ${extracted.emptyPages} low-text pages, ${extracted.text.length} chars`,
-    )
-    console.log(
-      `  Preview: ${extracted.text.replace(/\s+/g, ' ').slice(0, 180)}`,
-    )
-  } catch (error) {
-    console.error(
-      `  Direct fetch failed (${error instanceof Error ? error.message : String(error)})`,
-    )
-    failures += 1
   }
 }
 

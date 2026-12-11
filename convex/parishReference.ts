@@ -21,8 +21,8 @@ const JURISDICTION_NOTES: Partial<Record<JurisdictionSlug, ReferenceNote>> = {
     key: 'ref-lafayette',
     title: 'Lafayette City-Parish Council & School Board',
     summary:
-      'Lafayette City and Parish Councils meet at 705 W. University Ave., Lafayette (apps.lafayettela.gov/obcouncil). Lafayette Parish School Board agendas and minutes are posted at lpss-online.community.diligentoneplatform.com.',
-    url: 'https://apps.lafayettela.gov/obcouncil',
+      'Lafayette City and Parish Councils meet at 705 W. University Ave., Lafayette (official council hub at lafayettela.gov/your-government/city-and-parish-councils/ and document archive at apps.lafayettela.gov/obcouncil). Lafayette Parish School Board agendas and minutes are posted at lpss-online.community.diligentoneplatform.com.',
+    url: 'https://www.lafayettela.gov/your-government/city-and-parish-councils/',
   },
   'east-baton-rouge-parish': {
     key: 'ref-ebr',
@@ -84,7 +84,7 @@ const JURISDICTION_NOTES: Partial<Record<JurisdictionSlug, ReferenceNote>> = {
     key: 'ref-bossier',
     title: 'Bossier Parish Police Jury, Bossier City & School Board',
     summary:
-      'Bossier Parish Police Jury agendas and minutes are posted at bossierparishla.gov, Bossier City Council minutes at bossiercity.org/AgendaCenter, and Bossier Parish School Board packets at bossierschools.community.diligentoneplatform.com.',
+      'Bossier Parish Police Jury agendas and minutes are posted at bossierparishla.gov, Bossier City Council minutes at bossiercity.org/AgendaCenter/City-Council-7, and Bossier Parish School Board packets at bossierschools.community.diligentoneplatform.com.',
     url: 'https://www.bossierparishla.gov/police-jury/meetings-and-agendas',
   },
   'st-bernard-parish': {

@@ -5,8 +5,7 @@ import { internal } from '../_generated/api'
 import type { Id } from '../_generated/dataModel'
 import { env, internalAction } from '../_generated/server'
 import { processDocumentWith } from '../receipts/pipeline'
-import type { FoundDocument } from './adapters'
-import { listDocuments } from './adapters'
+import { probeSourceListings } from './adapters'
 import { sourceConfig } from './registry'
 
 // Candidates looked at per listing. Older links on a page are left alone.
@@ -47,7 +46,9 @@ export const runSource = internalAction({
         status: 'skipped' as const,
         documentIds: [],
         scheduledFetches: 0,
-        problems: ['The source is not seeded, paused, or a run is already going.'],
+        problems: [
+          'The source is not seeded, paused, or a run is already going.',
+        ],
       }
     }
     const { runId, sourceId } = started
@@ -75,19 +76,13 @@ export const runSource = internalAction({
     })
     if (stop !== null) return await fail(stop)
 
-    // One failing listing does not stop the others.
-    const problems: string[] = []
-    const perListing: FoundDocument[][] = []
-    for (const listing of config.listings) {
-      try {
-        const found = await listDocuments(config, listing, now)
-        if (found.length === 0) problems.push(`${listing.label}: no documents.`)
-        perListing.push(found.slice(0, CANDIDATES_PER_LISTING))
-      } catch (error) {
-        problems.push(`${listing.label}: ${errorText(error)}`)
-        perListing.push([])
-      }
-    }
+    const { listings } = await probeSourceListings(config, now)
+    const problems = listings.flatMap(({ label, error }) =>
+      error ? [`${label}: ${error}`] : [],
+    )
+    const perListing = listings.map(({ found }) =>
+      found.slice(0, CANDIDATES_PER_LISTING),
+    )
     if (perListing.every((found) => found.length === 0)) {
       return await fail(problems.join(' | ') || 'No listing returned links.')
     }
@@ -109,7 +104,9 @@ export const runSource = internalAction({
         runId,
         sourceId,
         urls: queue.map((doc) => doc.url),
-        ...(problems.length === 0 ? {} : { listingError: problems.join(' | ') }),
+        ...(problems.length === 0
+          ? {}
+          : { listingError: problems.join(' | ') }),
       }),
     )
     const toFetch = queue.filter((doc) => claimedUrls.has(doc.url))
@@ -168,6 +165,7 @@ export const processForRun = internalAction({
     await ctx.runMutation(internal.sources.store.recordDocumentResult, {
       runId: args.runId,
       reviewStates: summary.receipts.map((receipt) => receipt.reviewState),
+      documentFailed: summary.status === 'failed',
     })
     return null
   },
@@ -206,8 +204,4 @@ export function interleave<T>(lists: T[][]): T[] {
     for (const list of lists) if (i < list.length) out.push(list[i])
   }
   return out
-}
-
-function errorText(error: unknown): string {
-  return (error instanceof Error ? error.message : String(error)).slice(0, 300)
 }
