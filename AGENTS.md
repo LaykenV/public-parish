@@ -2,11 +2,15 @@
 
 Public Parish shows what Louisiana government is doing with people's money,
 in plain English, with every claim linked to the official document. It is
-free and nonpartisan. Layken Varholdt builds it. It has three jobs:
+free and nonpartisan. Layken Varholdt builds it for residents.
 
-1. Receipt pages (`/receipt/$slug`) that my videos link to.
-2. My content engine: `/studio` plus a radar API for the morning brief.
-3. A simple citizen watchdog: home feed, trackers, Ask, and email alerts.
+Start with a question a resident can answer through the home feed,
+trackers, Ask or alerts. Receipt pages (`/receipt/$slug`) take readers
+to the source. Keep corrections and source links easy to find.
+
+The owner can use `/studio` and the radar API to find examples for a
+tool demonstration. There is no reporting schedule. Keep personal
+commentary, commercial offers and campaigning off Public Parish.
 
 ## State
 
