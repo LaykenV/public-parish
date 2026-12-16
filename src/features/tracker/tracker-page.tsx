@@ -186,7 +186,7 @@ function Tile({
 }
 
 function TrackerReceipts({ slug }: { slug: string }) {
-  const receipts = useQuery(api.receipts.public.byTracker, {
+  const receipts = useQuery(api.receipts.public.trackerCards, {
     trackerSlug: slug,
   })
   return (

@@ -509,3 +509,116 @@ describe('home feed', () => {
     expect(winn.isDone).toBe(true)
   })
 })
+
+describe('receipt card queries', () => {
+  const pub = api.receipts.public
+  const slugs = (rows: Array<{ slug: string }>) => rows.map((r) => r.slug)
+  const pageOpts = (numItems: number, cursor: string | null = null) => ({
+    paginationOpts: { numItems, cursor },
+  })
+
+  test('feedCards returns exact card shape, paginates, filters, and skips source reads', async () => {
+    const { t } = await setup()
+    const aId = await t.run(async (ctx) => {
+      const a = (await ctx.db
+        .query('receipts')
+        .withIndex('by_slug', (q) => q.eq('slug', 'a'))
+        .unique())!
+      await ctx.db.patch(a._id, {
+        plainEnglishSummary: 'Entergy credits.',
+        whoIsAffected: 'Ratepayers.',
+        nextDeadline: { date: '2026-10-15', action: 'LPSC hearing' },
+      })
+      return a._id
+    })
+
+    const p1 = await t.query(pub.feedCards, pageOpts(2))
+    expect(p1.isDone).toBe(false)
+    expect(p1.page[0]).toStrictEqual({
+      _id: aId,
+      slug: 'a',
+      jurisdictionSlug: 'louisiana',
+      category: 'utilities',
+      headline: 'Headline a',
+      moneyImpact: { amountUsd: 265_000_000 },
+      status: 'approved',
+      nextDeadline: { date: '2026-10-15' },
+      citizenHeatScore: 88,
+      publishedAt: 1,
+    })
+    expect(p1.page[1]).toMatchObject({ slug: 'b', nextDeadline: {} })
+
+    const p2 = await t.query(pub.feedCards, pageOpts(2, p1.continueCursor))
+    expect(slugs(p2.page)).toEqual(['f', 'e'])
+
+    const filtered = await t.query(pub.feedCards, {
+      category: 'utilities',
+      jurisdictionSlug: 'lafayette-parish',
+      ...pageOpts(10),
+    })
+    expect(slugs(filtered.page)).toEqual(['e'])
+
+    const full = await t.query(pub.feed, pageOpts(1))
+    expect(full.page[0]).toMatchObject({
+      slug: 'a',
+      sourceName: 'lpsc',
+      plainEnglishSummary: 'Entergy credits.',
+      moneyImpact: { amountUsd: 265_000_000, summary: 'Money.' },
+      nextDeadline: { date: '2026-10-15', action: 'LPSC hearing' },
+      citations: [{ quote: 'q', url: 'https://example.gov/a.pdf' }],
+    })
+
+    const reads = (fn: typeof pub.feed | typeof pub.feedCards) =>
+      t.query(async (ctx) => {
+        await ctx.runQuery(fn, pageOpts(20))
+        return (await ctx.meta.getTransactionMetrics()).documentsRead.used
+      })
+    expect((await reads(pub.feed)) - (await reads(pub.feedCards))).toBe(2)
+  })
+
+  test('trackerCards orders descending, limits, hides missing/non-public rows, and skips source reads', async () => {
+    const { t, trackerId } = await setup()
+    await t.run(async (ctx) => {
+      const ids = new Map(
+        (await ctx.db.query('receipts').collect()).map((r) => [r.slug, r._id]),
+      )
+      for (const [slug, patch, publishedAt] of [
+        ['a', { publishedAt: 300 }, 300],
+        ['c', { reviewState: 'pending' as const, publishedAt: 250 }, 250],
+        ['f', { publishedAt: 200 }, 200],
+        ['g', { publishedAt: 180 }, 180],
+        ['d', { publishedAt: undefined }, 170],
+        ['e', null, 150],
+        ['b', { publishedAt: 100 }, 100],
+      ] as const) {
+        const receiptId = ids.get(slug)!
+        if (patch) await ctx.db.patch(receiptId, patch)
+        else await ctx.db.delete(receiptId)
+        await ctx.db.insert('trackerReceipts', {
+          trackerId,
+          receiptId,
+          publishedAt,
+        })
+      }
+    })
+
+    const bills = { trackerSlug: 'bills' }
+    const cards = await t.query(pub.trackerCards, bills)
+    expect(slugs(cards)).toEqual(['a', 'f', 'b'])
+    const limited = await t.query(pub.trackerCards, { ...bills, limit: 3 })
+    expect(slugs(limited)).toEqual(['a', 'f'])
+    const missing = await t.query(pub.trackerCards, { trackerSlug: 'missing' })
+    expect(missing).toEqual([])
+    const feed = await t.query(pub.feedCards, pageOpts(20))
+    expect(slugs(feed.page)).toEqual(['a', 'b', 'f'])
+
+    const reads = (fn: typeof pub.byTracker | typeof pub.trackerCards) =>
+      t.query(async (ctx) => {
+        await ctx.runQuery(fn, bills)
+        return (await ctx.meta.getTransactionMetrics()).documentsRead.used
+      })
+    expect((await reads(pub.byTracker)) - (await reads(pub.trackerCards))).toBe(
+      2,
+    )
+  })
+})

@@ -10,7 +10,7 @@ import {
   isMajor,
   localToday,
 } from '../lib/labels'
-import type { PublicReceipt } from '../lib/types'
+import type { PublicReceiptCard } from '../lib/types'
 
 export function HeatTag({ score }: { score: number }) {
   const tag = heatTag(score)
@@ -25,7 +25,7 @@ export function HeatTag({ score }: { score: number }) {
 // One receipt in a feed: where and what, the headline, the dollars, and
 // when. The headline link covers the whole card. A Major receipt gets a
 // lavender surface, a solid purple tag in front, and a white dollar badge.
-export function ReceiptEntry({ receipt }: { receipt: PublicReceipt }) {
+export function ReceiptEntry({ receipt }: { receipt: PublicReceiptCard }) {
   const amount = receipt.moneyImpact.amountUsd
   const major = isMajor(receipt.citizenHeatScore)
   const status = STATUS_LABELS[receipt.status]

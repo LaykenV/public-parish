@@ -5,6 +5,9 @@ import type { api } from '../../convex/_generated/api'
 export type PublicReceipt = NonNullable<
   FunctionReturnType<typeof api.receipts.public.bySlug>
 >
+export type PublicReceiptCard = FunctionReturnType<
+  typeof api.receipts.public.trackerCards
+>[number]
 export type Tracker = FunctionReturnType<typeof api.trackers.featured>[number]
 export type RadarItem = FunctionReturnType<
   typeof api.receipts.public.videoRadar
