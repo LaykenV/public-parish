@@ -4,45 +4,91 @@ import type { ReceiptCategory } from '../../convex/validators'
 import { LOUISIANA_OUTLINE_PATH } from '../features/home/louisiana-path'
 import { CATEGORY_COLORS } from '../lib/labels'
 
-const ART = new Set(__TRACKER_ART__)
+export type ArtSource = {
+  key: string
+  src: string
+  srcSet?: string
+}
+
+export function artSources(
+  slug: string,
+  coverUrl?: string,
+  artMap: Record<string, ReadonlyArray<number>> = __TRACKER_ART__,
+): Array<ArtSource> {
+  const sources: Array<ArtSource> = []
+  if (coverUrl) {
+    sources.push({ key: `cover:${coverUrl}`, src: coverUrl })
+  }
+  if (Object.hasOwn(artMap, slug)) {
+    const full = `/trackers/${slug}.webp`
+    const widths = artMap[slug]
+    if (widths.length > 0) {
+      sources.push({
+        key: `responsive:${slug}`,
+        src: full,
+        srcSet: [
+          ...widths.map((w) => `/trackers/w${w}/${slug}.webp ${w}w`),
+          `${full} 1200w`,
+        ].join(', '),
+      })
+    }
+    sources.push({ key: `full:${slug}`, src: full })
+  }
+  return sources
+}
 
 // The 16:9 artwork for a tracker. In order: a stored cover, the
-// illustration in public/trackers/<slug>.webp, or a drawn cover in the
-// category's color. A file that fails to load falls through to the next.
+// illustration in public/trackers/<slug>.webp (responsive widths first, then
+// the full-size original), or a drawn cover in the category's color. A file
+// that fails to load falls through to the next.
 export function TrackerArt({
   slug,
   category,
   coverUrl,
   className = '',
   eager = false,
+  priority,
+  sizes,
 }: {
   slug: string
   category: ReceiptCategory
   coverUrl?: string
   className?: string
   eager?: boolean
+  priority?: 'high'
+  sizes?: string
 }) {
   const [failed, setFailed] = useState<Array<string>>([])
-  const sources = [
-    ...(coverUrl ? [coverUrl] : []),
-    ...(ART.has(slug) ? [`/trackers/${slug}.webp`] : []),
-  ].filter((src) => !failed.includes(src))
-  const src = sources.at(0)
+  const current = artSources(slug, coverUrl).find(
+    (entry) => !failed.includes(entry.key),
+  )
   return (
     <div
       className={`relative aspect-video overflow-hidden bg-violet-tint/50 ${className}`}
     >
-      {src ? (
+      {current ? (
         <img
           alt=""
           className="size-full object-cover"
           decoding="async"
-          fetchPriority={eager ? 'high' : undefined}
-          height={720}
+          fetchPriority={priority}
+          height={670}
+          key={current.key}
           loading={eager ? 'eager' : 'lazy'}
-          onError={() => setFailed((current) => [...current, src])}
-          src={src}
-          width={1280}
+          onError={(event) => {
+            const keys = [current.key]
+            if (
+              current.srcSet &&
+              event.currentTarget.currentSrc.endsWith(current.src)
+            ) {
+              keys.push(`full:${slug}`)
+            }
+            setFailed((list) => [...list, ...keys])
+          }}
+          sizes={current.srcSet ? sizes : undefined}
+          src={current.src}
+          srcSet={current.srcSet}
+          width={1200}
         />
       ) : (
         <DrawnCover category={category} slug={slug} />

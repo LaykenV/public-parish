@@ -2,7 +2,6 @@ import { useQuery } from 'convex/react'
 import { useId, useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
-import { ALL_JURISDICTIONS_KEY } from '../../../convex/validators'
 import type {
   FollowCadence,
   JurisdictionSlug,
@@ -11,7 +10,12 @@ import { AlertSignup } from '../../components/alert-signup'
 import { PageTitle, Section } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
 import { trackedParishes } from '../home/parishes'
-import { PLACES, PLACE_LABELS, parsePlace } from '../../lib/labels'
+import {
+  ALL_JURISDICTIONS_KEY,
+  PLACES,
+  PLACE_LABELS,
+  parsePlace,
+} from '../../lib/labels'
 import type { FollowTarget } from '../../lib/types'
 
 // The first pick is saved with the code. The rest go in one addFollows
@@ -169,6 +173,7 @@ export function FollowingPage({
                 <TrackerArt
                   category={item.category}
                   className="w-16 flex-none rounded-[8px]"
+                  sizes="64px"
                   slug={item.slug}
                 />
                 <span className="text-[17px] leading-snug font-[550]">

@@ -8,11 +8,21 @@ import { convexClient } from '../integrations/convex/provider'
 import { withTimeout } from '../lib/with-timeout'
 
 export const Route = createFileRoute('/tracker/$slug')({
-  loader: async ({ params }) => ({
-    tracker: await withTimeout(
-      convexClient?.query(api.trackers.bySlug, { slug: params.slug }),
-    ),
-  }),
+  loader: async ({ params, preload }) => {
+    // Hold the subscription across the loader -> useQuery handoff on actual
+    // navigation so TrackerPage attaches immediately without refetching.
+    if (!preload && typeof window !== 'undefined') {
+      convexClient?.prewarmQuery({
+        query: api.trackers.bySlug,
+        args: { slug: params.slug },
+      })
+    }
+    return {
+      tracker: await withTimeout(
+        convexClient?.query(api.trackers.bySlug, { slug: params.slug }),
+      ),
+    }
+  },
   head: ({ loaderData }) => ({
     meta: [
       {

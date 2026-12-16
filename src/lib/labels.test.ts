@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'vitest'
 
+import { ALL_JURISDICTIONS_KEY as CONVEX_ALL_JURISDICTIONS_KEY } from '../../convex/validators'
 import {
+  ALL_JURISDICTIONS_KEY,
   decisionStep,
   describeDeadline,
   describeTracked,
@@ -110,4 +112,8 @@ describe('followPlaceLabel', () => {
     expect(followPlaceLabel('louisiana')).toBe('Statewide')
     expect(followPlaceLabel('orleans-parish')).toBe('Orleans Parish')
   })
+})
+
+test('ALL_JURISDICTIONS_KEY matches convex/validators', () => {
+  expect(ALL_JURISDICTIONS_KEY).toBe(CONVEX_ALL_JURISDICTIONS_KEY)
 })

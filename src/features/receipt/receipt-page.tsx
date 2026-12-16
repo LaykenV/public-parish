@@ -295,6 +295,7 @@ function PartOf({ trackerIds }: { trackerIds: PublicReceipt['trackerIds'] }) {
                 category={tracker.category}
                 className="w-20 flex-none rounded-[8px]"
                 coverUrl={tracker.coverUrl}
+                sizes="80px"
                 slug={tracker.slug}
               />
               <span className="min-w-0 flex-1 text-[17px] leading-snug font-[650] tracking-[-0.01em]">
