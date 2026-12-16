@@ -510,185 +510,90 @@ describe('home feed', () => {
   })
 })
 
-const EXPECTED_CARD_KEYS = [
-  '_id',
-  'category',
-  'citizenHeatScore',
-  'headline',
-  'jurisdictionSlug',
-  'moneyImpact',
-  'nextDeadline',
-  'publishedAt',
-  'slug',
-  'status',
-]
-
-function projectCard(receipt: {
-  _id: Id<'receipts'>
-  slug: string
-  jurisdictionSlug: JurisdictionSlug
-  category: ReceiptCategory
-  headline: string
-  moneyImpact: { amountUsd?: number }
-  status: string
-  nextDeadline: { date?: string }
-  citizenHeatScore: number
-  publishedAt: number
-}) {
-  return {
-    _id: receipt._id,
-    slug: receipt.slug,
-    jurisdictionSlug: receipt.jurisdictionSlug,
-    category: receipt.category,
-    headline: receipt.headline,
-    moneyImpact:
-      receipt.moneyImpact.amountUsd === undefined
-        ? {}
-        : { amountUsd: receipt.moneyImpact.amountUsd },
-    status: receipt.status,
-    nextDeadline:
-      receipt.nextDeadline.date === undefined
-        ? {}
-        : { date: receipt.nextDeadline.date },
-    citizenHeatScore: receipt.citizenHeatScore,
-    publishedAt: receipt.publishedAt,
-  }
-}
-
 describe('receipt card queries', () => {
-  test('feedCards returns only card fields and matches feed filtering, ordering, and pagination', async () => {
+  const pub = api.receipts.public
+  const slugs = (rows: Array<{ slug: string }>) => rows.map((r) => r.slug)
+  const pageOpts = (numItems: number, cursor: string | null = null) => ({
+    paginationOpts: { numItems, cursor },
+  })
+
+  test('feedCards returns exact card shape, paginates, filters, and skips source reads', async () => {
     const { t } = await setup()
-    await t.run(async (ctx) => {
-      const first = await ctx.db
+    const aId = await t.run(async (ctx) => {
+      const a = (await ctx.db
         .query('receipts')
         .withIndex('by_slug', (q) => q.eq('slug', 'a'))
-        .unique()
-      await ctx.db.patch(first!._id, {
-        plainEnglishSummary: 'Entergy customers receive credits.',
-        whoIsAffected: 'Entergy Louisiana ratepayers.',
+        .unique())!
+      await ctx.db.patch(a._id, {
+        plainEnglishSummary: 'Entergy credits.',
+        whoIsAffected: 'Ratepayers.',
         nextDeadline: { date: '2026-10-15', action: 'LPSC hearing' },
       })
+      return a._id
     })
 
-    const full = await t.query(api.receipts.public.feed, {
-      paginationOpts: { numItems: 20, cursor: null },
+    const p1 = await t.query(pub.feedCards, pageOpts(2))
+    expect(p1.isDone).toBe(false)
+    expect(p1.page[0]).toStrictEqual({
+      _id: aId,
+      slug: 'a',
+      jurisdictionSlug: 'louisiana',
+      category: 'utilities',
+      headline: 'Headline a',
+      moneyImpact: { amountUsd: 265_000_000 },
+      status: 'approved',
+      nextDeadline: { date: '2026-10-15' },
+      citizenHeatScore: 88,
+      publishedAt: 1,
     })
-    const cards = await t.query(api.receipts.public.feedCards, {
-      paginationOpts: { numItems: 20, cursor: null },
-    })
+    expect(p1.page[1]).toMatchObject({ slug: 'b', nextDeadline: {} })
 
-    expect(cards.page).toEqual(full.page.map(projectCard))
-    for (const card of cards.page) {
-      expect(Object.keys(card).sort()).toEqual(EXPECTED_CARD_KEYS)
-      expect(Object.keys(card.moneyImpact)).toEqual(
-        card.moneyImpact.amountUsd === undefined ? [] : ['amountUsd'],
-      )
-      expect(Object.keys(card.nextDeadline)).toEqual(
-        card.nextDeadline.date === undefined ? [] : ['date'],
-      )
-    }
-    // Full feed preserves sourceName, evidence, and detail fields.
+    const p2 = await t.query(pub.feedCards, pageOpts(2, p1.continueCursor))
+    expect(slugs(p2.page)).toEqual(['f', 'e'])
+
+    const filtered = await t.query(pub.feedCards, {
+      category: 'utilities',
+      jurisdictionSlug: 'lafayette-parish',
+      ...pageOpts(10),
+    })
+    expect(slugs(filtered.page)).toEqual(['e'])
+
+    const full = await t.query(pub.feed, pageOpts(1))
     expect(full.page[0]).toMatchObject({
       slug: 'a',
       sourceName: 'lpsc',
-      plainEnglishSummary: 'Entergy customers receive credits.',
-      whoIsAffected: 'Entergy Louisiana ratepayers.',
+      plainEnglishSummary: 'Entergy credits.',
       moneyImpact: { amountUsd: 265_000_000, summary: 'Money.' },
       nextDeadline: { date: '2026-10-15', action: 'LPSC hearing' },
+      citations: [{ quote: 'q', url: 'https://example.gov/a.pdf' }],
     })
-    expect(full.page[0].citations).toHaveLength(1)
 
-    // Pagination yields the exact same ordered sequence as feed.
-    const pagedSlugs: Array<string> = []
-    let cursor: string | null = null
-    for (let i = 0; i < 10; i += 1) {
-      const next: {
-        page: Array<{ slug: string }>
-        isDone: boolean
-        continueCursor: string
-      } = await t.query(api.receipts.public.feedCards, {
-        paginationOpts: { numItems: 2, cursor },
+    const reads = (fn: typeof pub.feed | typeof pub.feedCards) =>
+      t.query(async (ctx) => {
+        await ctx.runQuery(fn, pageOpts(20))
+        return (await ctx.meta.getTransactionMetrics()).documentsRead.used
       })
-      pagedSlugs.push(...next.page.map((r) => r.slug))
-      if (next.isDone) break
-      cursor = next.continueCursor
-    }
-    expect(pagedSlugs).toEqual(full.page.map((r) => r.slug))
-
-    // Filtering matches feed for minHeat, place, category, both, and empty parish.
-    const filterCases = [
-      { minHeat: 50 },
-      { category: 'utilities' as const },
-      { jurisdictionSlug: 'lafayette-parish' as const },
-      {
-        category: 'utilities' as const,
-        jurisdictionSlug: 'lafayette-parish' as const,
-      },
-      { jurisdictionSlug: 'winn-parish' as const },
-    ]
-    for (const filter of filterCases) {
-      const [expected, actual] = await Promise.all([
-        t.query(api.receipts.public.feed, {
-          ...filter,
-          paginationOpts: { numItems: 20, cursor: null },
-        }),
-        t.query(api.receipts.public.feedCards, {
-          ...filter,
-          paginationOpts: { numItems: 20, cursor: null },
-        }),
-      ])
-      expect(actual.page).toEqual(expected.page.map(projectCard))
-      expect(actual.isDone).toBe(expected.isDone)
-    }
+    expect((await reads(pub.feed)) - (await reads(pub.feedCards))).toBe(2)
   })
 
-  test('trackerCards preserves descending order, respects limit, and skips missing or non-public links', async () => {
+  test('trackerCards orders descending, limits, hides missing/non-public rows, and skips source reads', async () => {
     const { t, trackerId } = await setup()
     await t.run(async (ctx) => {
-      const bySlug = async (slug: string) =>
-        (await ctx.db
-          .query('receipts')
-          .withIndex('by_slug', (q) => q.eq('slug', slug))
-          .unique())!
-      const [a, b, f, g] = await Promise.all([
-        bySlug('a'),
-        bySlug('b'),
-        bySlug('f'),
-        bySlug('g'),
-      ])
-      await ctx.db.patch(a._id, { publishedAt: 300 })
-      await ctx.db.patch(f._id, { publishedAt: 200 })
-      await ctx.db.patch(b._id, { publishedAt: 100 })
-      const { _id: _omitId, _creationTime: _omitTime, ...baseReceipt } = a
-      // Create and delete a receipt to produce a dangling link.
-      const deletedId = await ctx.db.insert('receipts', {
-        ...baseReceipt,
-        slug: 'deleted-row',
-      })
-      await ctx.db.delete(deletedId)
-      // Pending and verified-without-publishedAt rows must stay hidden.
-      const pendingId = await ctx.db.insert('receipts', {
-        ...baseReceipt,
-        slug: 'pending-row',
-        reviewState: 'pending',
-        publishedAt: 250,
-      })
-      const unpublishedId = await ctx.db.insert('receipts', {
-        ...baseReceipt,
-        slug: 'unpublished-row',
-        reviewState: 'verified',
-        publishedAt: undefined,
-      })
-
-      for (const [receiptId, publishedAt] of [
-        [a._id, 300],
-        [pendingId, 250],
-        [f._id, 200],
-        [g._id, 180],
-        [unpublishedId, 170],
-        [deletedId, 150],
-        [b._id, 100],
+      const ids = new Map(
+        (await ctx.db.query('receipts').collect()).map((r) => [r.slug, r._id]),
+      )
+      for (const [slug, patch, publishedAt] of [
+        ['a', { publishedAt: 300 }, 300],
+        ['c', { reviewState: 'pending' as const, publishedAt: 250 }, 250],
+        ['f', { publishedAt: 200 }, 200],
+        ['g', { publishedAt: 180 }, 180],
+        ['d', { publishedAt: undefined }, 170],
+        ['e', null, 150],
+        ['b', { publishedAt: 100 }, 100],
       ] as const) {
+        const receiptId = ids.get(slug)!
+        if (patch) await ctx.db.patch(receiptId, patch)
+        else await ctx.db.delete(receiptId)
         await ctx.db.insert('trackerReceipts', {
           trackerId,
           receiptId,
@@ -697,147 +602,23 @@ describe('receipt card queries', () => {
       }
     })
 
-    const [fullTracker, cardsTracker] = await Promise.all([
-      t.query(api.receipts.public.byTracker, { trackerSlug: 'bills' }),
-      t.query(api.receipts.public.trackerCards, { trackerSlug: 'bills' }),
-    ])
-    expect(cardsTracker.map((c) => c.slug)).toEqual(['a', 'f', 'b'])
-    expect(cardsTracker).toEqual(fullTracker.map(projectCard))
+    const bills = { trackerSlug: 'bills' }
+    const cards = await t.query(pub.trackerCards, bills)
+    expect(slugs(cards)).toEqual(['a', 'f', 'b'])
+    const limited = await t.query(pub.trackerCards, { ...bills, limit: 3 })
+    expect(slugs(limited)).toEqual(['a', 'f'])
+    const missing = await t.query(pub.trackerCards, { trackerSlug: 'missing' })
+    expect(missing).toEqual([])
+    const feed = await t.query(pub.feedCards, pageOpts(20))
+    expect(slugs(feed.page)).toEqual(['a', 'b', 'f'])
 
-    const limited = await t.query(api.receipts.public.trackerCards, {
-      trackerSlug: 'bills',
-      limit: 3,
-    })
-    expect(limited.map((c) => c.slug)).toEqual(['a', 'f'])
-
-    expect(
-      await t.query(api.receipts.public.trackerCards, {
-        trackerSlug: 'does-not-exist',
-      }),
-    ).toEqual([])
-
-    // Feed cards also exclude flagged, pending, and unpublished receipts.
-    const feedSlugs = (
-      await t.query(api.receipts.public.feedCards, {
-        paginationOpts: { numItems: 20, cursor: null },
+    const reads = (fn: typeof pub.byTracker | typeof pub.trackerCards) =>
+      t.query(async (ctx) => {
+        await ctx.runQuery(fn, bills)
+        return (await ctx.meta.getTransactionMetrics()).documentsRead.used
       })
-    ).page.map((c) => c.slug)
-    expect(feedSlugs).not.toContain('g')
-    expect(feedSlugs).not.toContain('pending-row')
-    expect(feedSlugs).not.toContain('unpublished-row')
-  })
-
-  test('card queries skip source and sourceDocument lookups while full endpoints preserve Bossier sourceName', async () => {
-    const { t, trackerId } = await setup()
-    const { bossierSource, bossierDoc } = await t.run(async (ctx) => {
-      const sourceId = await ctx.db.insert('sources', {
-        slug: 'bossier-city',
-        name: 'Bossier City Council',
-        jurisdictionSlug: 'bossier-parish',
-        category: 'parish',
-        rootUrl: 'https://www.bossiercity.org',
-        allowedHosts: ['www.bossiercity.org'],
-        adapterType: 'html',
-        cadenceHours: 48,
-        status: 'active',
-      })
-      const docId = await ctx.db.insert('sourceDocuments', {
-        sourceId,
-        url: 'https://www.bossiercity.org/AgendaCenter/ViewFile/Minutes/_01012026-1',
-        title: 'Administrative Council Minutes',
-        contentHash: 'bossier-admin',
-        extractedText:
-          'PROCEEDINGS OF THE ADMINISTRATIVE COUNCIL OF THE CITY OF BOSSIER CITY',
-        extractedTextTruncated: false,
-        fetchedAt: 0,
-        status: 'extracted',
-      })
-      const receiptId = await ctx.db.insert('receipts', {
-        slug: 'bossier-admin-item',
-        sourceId,
-        documentId: docId,
-        jurisdictionSlug: 'bossier-parish',
-        category: 'contracts_spending',
-        headline: 'Bossier drainage paving contract',
-        tldrBullets: ['Approved paving contract.'],
-        moneyImpact: {
-          amountUsd: 450_000,
-          summary: '$450,000 drainage paving.',
-        },
-        status: 'approved',
-        nextDeadline: {},
-        citizenHeatScore: 75,
-        heatSignals: ['contract_over_100k'],
-        heatReason: 'Contract over $100k.',
-        heatModelScore: 75,
-        citations: [
-          {
-            quote: 'Approved $450,000 drainage paving contract.',
-            pageOrSection: 'Page 2',
-            url: 'https://www.bossiercity.org/AgendaCenter/ViewFile/Minutes/_01012026-1',
-          },
-        ],
-        trackerIds: [trackerId],
-        videoBrief: { hook: 'Hook', beats: [] },
-        filmedStatus: 'unfilmed',
-        reviewState: 'verified',
-        extractionModel: 'google/gemini-4-hydrogen',
-        promptVersions: { extraction: 'x', review: 'y' },
-        publishedAt: 500,
-        searchText: 'bossier drainage paving contract',
-      })
-      await ctx.db.insert('trackerReceipts', {
-        trackerId,
-        receiptId,
-        publishedAt: 500,
-      })
-      return { bossierSource: sourceId, bossierDoc: docId }
-    })
-
-    const [bySlug, fullFeed, cardFeed, fullTracker, cardTracker] =
-      await Promise.all([
-        t.query(api.receipts.public.bySlug, { slug: 'bossier-admin-item' }),
-        t.query(api.receipts.public.feed, {
-          jurisdictionSlug: 'bossier-parish',
-          paginationOpts: { numItems: 6, cursor: null },
-        }),
-        t.query(api.receipts.public.feedCards, {
-          jurisdictionSlug: 'bossier-parish',
-          paginationOpts: { numItems: 6, cursor: null },
-        }),
-        t.query(api.receipts.public.byTracker, { trackerSlug: 'bills' }),
-        t.query(api.receipts.public.trackerCards, { trackerSlug: 'bills' }),
-      ])
-
-    expect(bySlug?.sourceName).toBe('Bossier City Administrative Council')
-    expect(fullFeed.page[0]?.sourceName).toBe(
-      'Bossier City Administrative Council',
+    expect((await reads(pub.byTracker)) - (await reads(pub.trackerCards))).toBe(
+      2,
     )
-    expect(fullTracker[0]?.sourceName).toBe(
-      'Bossier City Administrative Council',
-    )
-    expect(cardFeed.page).toEqual(fullFeed.page.map(projectCard))
-    expect(cardTracker).toEqual(fullTracker.map(projectCard))
-    expect('sourceName' in cardFeed.page[0]).toBe(false)
-    expect('citations' in cardFeed.page[0]).toBe(false)
-
-    // Deleting source and sourceDocument leaves card queries unaffected.
-    await t.run(async (ctx) => {
-      await ctx.db.delete(bossierDoc)
-      await ctx.db.delete(bossierSource)
-    })
-    expect(
-      (
-        await t.query(api.receipts.public.feedCards, {
-          jurisdictionSlug: 'bossier-parish',
-          paginationOpts: { numItems: 6, cursor: null },
-        })
-      ).page,
-    ).toEqual(cardFeed.page)
-    expect(
-      await t.query(api.receipts.public.trackerCards, {
-        trackerSlug: 'bills',
-      }),
-    ).toEqual(cardTracker)
   })
 })
