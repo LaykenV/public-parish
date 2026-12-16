@@ -59,6 +59,8 @@ export function TrackerPage({
         className="mt-6 rounded-(--radius-card) border border-line"
         coverUrl={tracker.coverUrl}
         eager
+        priority="high"
+        sizes="(max-width: 767px) calc(100vw - 32px), 720px"
         slug={tracker.slug}
       />
       <Scoreboard tracker={tracker} />

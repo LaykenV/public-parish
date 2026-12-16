@@ -760,3 +760,33 @@ test('/following offers all three cadences and starts on Both', async ({
     often.getByRole('radio', { name: 'Both (instant + weekly roundup)' }),
   ).toBeChecked()
 })
+
+test('tracker artwork falls back from responsive width to full-size original to drawn cover', async ({
+  page,
+}) => {
+  const trackerPath = '/tracker/louisiana-utility-bill-hikes'
+  const img = page.locator('article img').first()
+
+  // Missing responsive asset falls back to the full-size original webp.
+  await page.route(/\/trackers\/w\d+\/.+\.webp$/, (route) =>
+    route.fulfill({ status: 404 }),
+  )
+  await page.goto(trackerPath)
+  await expect(img).toBeVisible({ timeout: 20_000 })
+  await expect
+    .poll(() =>
+      img.evaluate((el: HTMLImageElement) =>
+        el.complete && el.naturalWidth > 0
+          ? new URL(el.currentSrc).pathname
+          : null,
+      ),
+    )
+    .toBe('/trackers/louisiana-utility-bill-hikes.webp')
+
+  // When both responsive and full-size images fail, the drawn cover appears.
+  await page.route(/\/trackers\/.+\.webp$/, (route) =>
+    route.fulfill({ status: 404 }),
+  )
+  await page.goto(trackerPath)
+  await expect(page.getByTestId('drawn-cover')).toBeVisible({ timeout: 20_000 })
+})

@@ -3,7 +3,6 @@ import { usePaginatedQuery, useQuery } from 'convex/react'
 import { useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
-import { ALL_JURISDICTIONS_KEY } from '../../../convex/validators'
 import type {
   JurisdictionSlug,
   ReceiptCategory,
@@ -12,7 +11,12 @@ import { AlertSignup } from '../../components/alert-signup'
 import { EntryPlaceholders, ReceiptEntry } from '../../components/receipt-entry'
 import { Section } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
-import { PLACE_LABELS, parsePlace, describeTracked } from '../../lib/labels'
+import {
+  ALL_JURISDICTIONS_KEY,
+  PLACE_LABELS,
+  describeTracked,
+  parsePlace,
+} from '../../lib/labels'
 import { SEEDED_FEATURED } from './featured-trackers'
 import type { Overview } from './overview'
 import { placeView, trackedParishes } from './parishes'
@@ -128,6 +132,8 @@ function TrackerCards({ overview }: { overview: Overview | undefined }) {
               category={tracker.category}
               coverUrl={tracker.coverUrl}
               eager={index < 3}
+              priority={index === 0 ? 'high' : undefined}
+              sizes="(max-width: 410px) 78vw, (max-width: 639px) 320px, (max-width: 1023px) 48vw, 362px"
               slug={tracker.slug}
             />
             <span className="flex flex-1 flex-col items-start gap-3 p-5">
@@ -135,8 +141,11 @@ function TrackerCards({ overview }: { overview: Overview | undefined }) {
                 {tracker.title}
               </span>
               {/* Nothing shows while the counts load, so a tracker with
-                  receipts never flashes "Monitoring". */}
-              {overview === undefined || id === undefined ? null : tracked ? (
+                  receipts never flashes "Monitoring". Reserve the chip's
+                  height so the cards do not shift once counts arrive. */}
+              {overview === undefined || id === undefined ? (
+                <span aria-hidden="true" className="mt-auto min-h-[26px]" />
+              ) : tracked ? (
                 <span className="chip chip-violet mt-auto">
                   {tracked}
                   {overview.capped ? ' or more' : ''}

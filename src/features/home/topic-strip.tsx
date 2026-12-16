@@ -29,7 +29,7 @@ export function TopicStrip({
   useCenterPressed(row, summary ? topic : undefined)
   if (summary === undefined) {
     return (
-      <div aria-busy="true" aria-label="Loading topics">
+      <div aria-busy="true" aria-label="Loading topics" key="loading">
         <div className="skeleton h-2 rounded-full" />
         <div className="skeleton mt-3 h-9 w-3/4 rounded-full" />
       </div>
@@ -49,7 +49,7 @@ export function TopicStrip({
         : null
       : String(total.receipts)
   return (
-    <div>
+    <div key="loaded">
       <div
         aria-hidden="true"
         className="flex h-2 gap-[2px] overflow-hidden rounded-full"
