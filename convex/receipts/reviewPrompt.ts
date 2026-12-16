@@ -13,7 +13,7 @@ import {
 import type { Statement } from './statements'
 import { STATEMENT_IDS } from './statements'
 
-export const REVIEW_PROMPT_VERSION = 'review-2026-12-08.2'
+export const REVIEW_PROMPT_VERSION = 'review-2026-12-16.1'
 
 export const claimStatus = literals('supported', 'unsupported', 'contradicted')
 
@@ -97,7 +97,8 @@ Return exactly one result for every statement id you were given, and no other id
 
 Special statements
 - Scope: the receipt is about one decision or finding, not about the record as a whole.
-- money_amount: the record states this exact dollar figure for that decision or finding.
+- item_1 through item_4: citedPassage itself must tie this amount, including every qualifier, to this purpose within the same decision. Copy support from inside it. Reject a total, duplicate, alternative, or unrelated amount presented as a spending item.
+- money_amount: the record states this exact dollar figure for that decision or finding. If any item_* statement is present, require the passage to state the overall amount for the decision. Reject a single component or a calculated sum as the overall amount.
 - status: a short badge for that decision or finding, not about the record as a whole:
 ${statusLines}
   Flag status only when it misleads residents (such as approved or denied for an undecided agenda item, approved for a denial, upcoming_vote for a past completed vote, or upcoming_vote for a hearing with no scheduled or possible vote). Do not flag reasonable borderline choices: either proposed or upcoming_vote fits an agenda item with a scheduled or possible vote; proposed fits an item set only for a public hearing or introduction (put the hearing in nextDeadline); either proposed or ongoing fits an announced multi-year project starting soon; audit_finding, completed, or ongoing fits a report on a past or continuing fiscal shortfall.

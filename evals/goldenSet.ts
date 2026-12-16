@@ -81,6 +81,7 @@ export const GOLDEN_SET: Array<GoldenDocument> = [
         'Not New Orleans: This covers LPSC-regulated Entergy Louisiana customers; New Orleans City Council regulates Entergy New Orleans separately.',
       ],
       moneyImpact: {
+        items: [],
         amountUsd: null,
         summary:
           'About $265 million in new rate credits over 2 to 3 years (about $285 million counting about $19.5 million already received), approved by the LPSC.',
@@ -181,6 +182,7 @@ export const GOLDEN_SET: Array<GoldenDocument> = [
         'Since the ruling: Starting with the 2024 tax roll, the Sheriff resumed withholding pension deductions from BREC and paying retirement funds.',
       ],
       moneyImpact: {
+        items: [],
         amountUsd: 6_299_776,
         summary:
           '$6,299,776 in collected East Baton Rouge property taxes held in the court registry as of June 30, 2026, pending appeal.',
@@ -277,6 +279,7 @@ export const GOLDEN_SET: Array<GoldenDocument> = [
         'When & where: Final vote is on the agenda for Tuesday, Sept. 1, 2026 at 5:30 p.m., 705 W. University Ave.',
       ],
       moneyImpact: {
+        items: [],
         amountUsd: 3_982_500,
         summary:
           '$3,982,500 federal grant proposed to be added to Lafayette Utilities Department FY 25/26 budget; up for final vote Sept. 1, 2026.',

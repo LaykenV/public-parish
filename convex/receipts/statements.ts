@@ -13,6 +13,8 @@ import { amountExact } from './money'
 export const MAX_STATEMENT_BULLETS = 4
 export const MAX_STATEMENT_BEATS = 3
 
+export const ITEM_IDS = ['item_1', 'item_2', 'item_3', 'item_4'] as const
+
 export const STATEMENT_IDS = [
   'headline',
   'plain_summary',
@@ -22,6 +24,7 @@ export const STATEMENT_IDS = [
   'bullet_4',
   'money_amount',
   'money_summary',
+  ...ITEM_IDS,
   'who_affected',
   'deadline',
   'status',
@@ -37,7 +40,7 @@ export type StatementId = (typeof STATEMENT_IDS)[number]
 export type Statement = {
   id: StatementId
   text: string
-  // A video beat names the citation it rests on. The reviewer checks that
+  // A spending item or video beat names the citation it rests on. The reviewer checks that
   // this passage, not some other one, supports the beat.
   citedPassage?: string
 }
@@ -95,10 +98,20 @@ export function draftStatements(draft: ReceiptDraft): Statement[] {
   if (amountUsd !== null) {
     statements.push({
       id: 'money_amount',
-      text: `Amount: ${formatUsd(amountUsd)}.`,
+      text: draft.moneyImpact.items.length
+        ? `Overall amount: ${formatUsd(amountUsd)}.`
+        : `Amount: ${formatUsd(amountUsd)}.`,
     })
   }
   statements.push({ id: 'money_summary', text: summary })
+  draft.moneyImpact.items.slice(0, ITEM_IDS.length).forEach((item, index) => {
+    statements.push({
+      id: ITEM_IDS[index],
+      text: `${item.amount} for ${item.label}`,
+      citedPassage:
+        draft.citations[item.citationIndex]?.quote ?? '(no such citation)',
+    })
+  })
   if (draft.whoIsAffected !== null) {
     statements.push({ id: 'who_affected', text: draft.whoIsAffected })
   }
