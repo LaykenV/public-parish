@@ -307,7 +307,7 @@ function Feed({
   children: React.ReactNode
 }) {
   const { results, status, loadMore } = usePaginatedQuery(
-    api.receipts.public.feed,
+    api.receipts.public.feedCards,
     {
       ...(place ? { jurisdictionSlug: place } : {}),
       ...(topic ? { category: topic } : {}),

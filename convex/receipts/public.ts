@@ -53,6 +53,59 @@ export const publicReceipt = v.object({
   publishedAt: v.number(),
 })
 
+export const publicReceiptCard = publicReceipt
+  .pick(
+    '_id',
+    'slug',
+    'jurisdictionSlug',
+    'category',
+    'headline',
+    'status',
+    'citizenHeatScore',
+    'publishedAt',
+  )
+  .extend({
+    moneyImpact: storedMoneyImpact.pick('amountUsd'),
+    nextDeadline: storedNextDeadline.pick('date'),
+  })
+
+function isPublicReceipt(
+  receipt: Doc<'receipts'>,
+): receipt is Doc<'receipts'> & {
+  reviewState: 'verified'
+  publishedAt: number
+} {
+  return receipt.reviewState === 'verified' && receipt.publishedAt !== undefined
+}
+
+function toPublicCardList(
+  receipts: Array<Doc<'receipts'>>,
+): Array<Infer<typeof publicReceiptCard>> {
+  const cards: Array<Infer<typeof publicReceiptCard>> = []
+  for (const receipt of receipts) {
+    if (!isPublicReceipt(receipt)) continue
+    cards.push({
+      _id: receipt._id,
+      slug: receipt.slug,
+      jurisdictionSlug: receipt.jurisdictionSlug,
+      category: receipt.category,
+      headline: receipt.headline,
+      moneyImpact:
+        receipt.moneyImpact.amountUsd === undefined
+          ? {}
+          : { amountUsd: receipt.moneyImpact.amountUsd },
+      status: receipt.status,
+      nextDeadline:
+        receipt.nextDeadline.date === undefined
+          ? {}
+          : { date: receipt.nextDeadline.date },
+      citizenHeatScore: receipt.citizenHeatScore,
+      publishedAt: receipt.publishedAt,
+    })
+  }
+  return cards
+}
+
 // Public views of verified receipts, in order. Each source is read once per
 // call. For bossier-city, also checks the backing sourceDocument so legacy
 // Administrative Council minutes are never stamped as Bossier City Council.
@@ -64,12 +117,7 @@ async function toPublicList(ctx: QueryCtx, receipts: Array<Doc<'receipts'>>) {
   >()
   const views = []
   for (const receipt of receipts) {
-    if (
-      receipt.reviewState !== 'verified' ||
-      receipt.publishedAt === undefined
-    ) {
-      continue
-    }
+    if (!isPublicReceipt(receipt)) continue
     let source = sources.get(receipt.sourceId)
     if (source === undefined) {
       source = await ctx.db.get('sources', receipt.sourceId)
@@ -111,60 +159,78 @@ async function toPublicList(ctx: QueryCtx, receipts: Array<Doc<'receipts'>>) {
   return views
 }
 
-// Home feed: hottest first, newest first on ties. Routine filings show too,
-// below the hot ones. A place, a category, or both narrow it.
-export const feed = query({
-  args: {
-    jurisdictionSlug: v.optional(jurisdictionSlug),
-    category: v.optional(receiptCategory),
-    minHeat: v.optional(v.number()),
-    paginationOpts: paginationOptsValidator,
-  },
-  returns: paginationResultValidator(publicReceipt),
-  handler: async (ctx, args) => {
-    const minHeat = Math.min(
-      Math.max(args.minHeat ?? DEFAULT_FEED_MIN_HEAT, 1),
-      100,
-    )
-    const place = args.jurisdictionSlug
-    const category = args.category
-    const table = ctx.db.query('receipts')
-    const rows =
-      place !== undefined && category !== undefined
+const feedArgs = v.object({
+  jurisdictionSlug: v.optional(jurisdictionSlug),
+  category: v.optional(receiptCategory),
+  minHeat: v.optional(v.number()),
+  paginationOpts: paginationOptsValidator,
+})
+
+async function paginateFeedReceipts(
+  ctx: QueryCtx,
+  args: Infer<typeof feedArgs>,
+) {
+  const minHeat = Math.min(
+    Math.max(args.minHeat ?? DEFAULT_FEED_MIN_HEAT, 1),
+    100,
+  )
+  const place = args.jurisdictionSlug
+  const category = args.category
+  const table = ctx.db.query('receipts')
+  const rows =
+    place !== undefined && category !== undefined
+      ? table.withIndex(
+          'by_reviewState_jurisdictionSlug_category_citizenHeatScore',
+          (q) =>
+            q
+              .eq('reviewState', 'verified')
+              .eq('jurisdictionSlug', place)
+              .eq('category', category)
+              .gte('citizenHeatScore', minHeat),
+        )
+      : place !== undefined
         ? table.withIndex(
-            'by_reviewState_jurisdictionSlug_category_citizenHeatScore',
+            'by_reviewState_and_jurisdictionSlug_and_citizenHeatScore',
             (q) =>
               q
                 .eq('reviewState', 'verified')
                 .eq('jurisdictionSlug', place)
-                .eq('category', category)
                 .gte('citizenHeatScore', minHeat),
           )
-        : place !== undefined
+        : category !== undefined
           ? table.withIndex(
-              'by_reviewState_and_jurisdictionSlug_and_citizenHeatScore',
+              'by_reviewState_and_category_and_citizenHeatScore',
               (q) =>
                 q
                   .eq('reviewState', 'verified')
-                  .eq('jurisdictionSlug', place)
+                  .eq('category', category)
                   .gte('citizenHeatScore', minHeat),
             )
-          : category !== undefined
-            ? table.withIndex(
-                'by_reviewState_and_category_and_citizenHeatScore',
-                (q) =>
-                  q
-                    .eq('reviewState', 'verified')
-                    .eq('category', category)
-                    .gte('citizenHeatScore', minHeat),
-              )
-            : table.withIndex('by_reviewState_and_citizenHeatScore', (q) =>
-                q
-                  .eq('reviewState', 'verified')
-                  .gte('citizenHeatScore', minHeat),
-              )
-    const page = await rows.order('desc').paginate(args.paginationOpts)
+          : table.withIndex('by_reviewState_and_citizenHeatScore', (q) =>
+              q.eq('reviewState', 'verified').gte('citizenHeatScore', minHeat),
+            )
+  return await rows.order('desc').paginate(args.paginationOpts)
+}
+
+// Home feed: hottest first, newest first on ties. Routine filings show too,
+// below the hot ones. A place, a category, or both narrow it.
+export const feed = query({
+  args: feedArgs.fields,
+  returns: paginationResultValidator(publicReceipt),
+  handler: async (ctx, args) => {
+    const page = await paginateFeedReceipts(ctx, args)
     return { ...page, page: await toPublicList(ctx, page.page) }
+  },
+})
+
+// Lean home feed for ReceiptEntry cards: skips source and sourceDocument
+// lookups and omits fields only shown on full receipt pages.
+export const feedCards = query({
+  args: feedArgs.fields,
+  returns: paginationResultValidator(publicReceiptCard),
+  handler: async (ctx, args) => {
+    const page = await paginateFeedReceipts(ctx, args)
+    return { ...page, page: toPublicCardList(page.page) }
   },
 })
 
@@ -479,30 +545,46 @@ export const search = query({
   },
 })
 
+const trackerReceiptsArgs = v.object({
+  trackerSlug: v.string(),
+  limit: v.optional(v.number()),
+})
+
+async function loadTrackerReceipts(
+  ctx: QueryCtx,
+  args: Infer<typeof trackerReceiptsArgs>,
+): Promise<Array<Doc<'receipts'>>> {
+  const tracker = await ctx.db
+    .query('trackers')
+    .withIndex('by_slug', (q) => q.eq('slug', args.trackerSlug))
+    .unique()
+  if (!tracker) return []
+  const limit = Math.min(Math.max(Math.floor(args.limit ?? 25), 1), 50)
+  const links = await ctx.db
+    .query('trackerReceipts')
+    .withIndex('by_trackerId_and_publishedAt', (q) =>
+      q.eq('trackerId', tracker._id),
+    )
+    .order('desc')
+    .take(limit)
+  const rows = await Promise.all(
+    links.map((link) => ctx.db.get('receipts', link.receiptId)),
+  )
+  return rows.filter((receipt): receipt is Doc<'receipts'> => receipt !== null)
+}
+
 export const byTracker = query({
-  args: { trackerSlug: v.string(), limit: v.optional(v.number()) },
+  args: trackerReceiptsArgs.fields,
   returns: v.array(publicReceipt),
-  handler: async (ctx, args) => {
-    const tracker = await ctx.db
-      .query('trackers')
-      .withIndex('by_slug', (q) => q.eq('slug', args.trackerSlug))
-      .unique()
-    if (!tracker) return []
-    const limit = Math.min(Math.max(Math.floor(args.limit ?? 25), 1), 50)
-    const links = await ctx.db
-      .query('trackerReceipts')
-      .withIndex('by_trackerId_and_publishedAt', (q) =>
-        q.eq('trackerId', tracker._id),
-      )
-      .order('desc')
-      .take(limit)
-    const receipts = []
-    for (const link of links) {
-      const receipt = await ctx.db.get('receipts', link.receiptId)
-      if (receipt !== null) receipts.push(receipt)
-    }
-    return await toPublicList(ctx, receipts)
-  },
+  handler: async (ctx, args) =>
+    await toPublicList(ctx, await loadTrackerReceipts(ctx, args)),
+})
+
+export const trackerCards = query({
+  args: trackerReceiptsArgs.fields,
+  returns: v.array(publicReceiptCard),
+  handler: async (ctx, args) =>
+    toPublicCardList(await loadTrackerReceipts(ctx, args)),
 })
 
 // Owner-only Video Radar for /studio: verified receipts in one filmed
