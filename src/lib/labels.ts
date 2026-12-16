@@ -1,9 +1,14 @@
 import type {
+  ALL_JURISDICTIONS_KEY as ConvexAllJurisdictionsKey,
   JurisdictionSlug,
   ReceiptCategory,
   ReceiptStatus,
 } from '../../convex/validators'
 import { formatAmountCompact, formatDay } from './format'
+
+// Matches ALL_JURISDICTIONS_KEY in convex/validators.ts without pulling
+// Convex's runtime schema validator helpers into the browser bundle.
+export const ALL_JURISDICTIONS_KEY: typeof ConvexAllJurisdictionsKey = 'all'
 
 // For pills, chips, and map pins, where "Parish" is noise.
 export const PLACE_SHORT: Record<JurisdictionSlug, string> = {

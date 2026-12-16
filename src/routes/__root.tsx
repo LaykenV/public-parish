@@ -5,7 +5,18 @@ import { BOOT_ROUTE_SCRIPT, BootShell } from '../components/boot-shell'
 import { NotFound } from '../components/site-shell'
 import ConvexProvider from '../integrations/convex/provider'
 
+import interFontUrl from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url'
 import appCss from '../styles.css?url'
+
+const convexOrigin = (() => {
+  try {
+    return import.meta.env.VITE_CONVEX_URL
+      ? new URL(import.meta.env.VITE_CONVEX_URL).origin
+      : null
+  } catch {
+    return null
+  }
+})()
 
 // Devtools stay out of the production bundle.
 const Devtools = import.meta.env.DEV
@@ -102,6 +113,26 @@ export const Route = createRootRoute({
       },
     ],
     links: [
+      ...(convexOrigin
+        ? [
+            {
+              rel: 'preconnect',
+              href: convexOrigin,
+              crossOrigin: 'anonymous' as const,
+            },
+            {
+              rel: 'dns-prefetch',
+              href: convexOrigin,
+            },
+          ]
+        : []),
+      {
+        rel: 'preload',
+        as: 'font',
+        type: 'font/woff2',
+        href: interFontUrl,
+        crossOrigin: 'anonymous',
+      },
       {
         rel: 'icon',
         href: '/favicon-32.png?v=pelican-tile',
