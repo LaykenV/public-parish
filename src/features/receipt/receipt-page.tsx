@@ -120,24 +120,49 @@ function Money({
   receipt: PublicReceipt
   showStatus: boolean
 }) {
-  const amount = receipt.moneyImpact.amountUsd
+  const { amountUsd, items } = receipt.moneyImpact
   return (
     <section aria-labelledby="money-label" className="panel-violet mt-8 p-6">
       <h2 className="eyebrow" id="money-label">
         The money
       </h2>
-      {amount === undefined ? (
+      {amountUsd === undefined ? (
         <p className="mt-2 text-[20px] leading-[1.35] font-semibold tracking-[-0.01em]">
           {receipt.moneyImpact.summary}
         </p>
       ) : (
         <>
           <p className="figure mt-1 text-[clamp(2.5rem,10vw,4rem)] leading-[1.05] text-violet-deep">
-            {formatAmountShort(amount)}
+            {formatAmountShort(amountUsd)}
           </p>
           <p className="reading mt-3">{receipt.moneyImpact.summary}</p>
         </>
       )}
+      {items?.length ? (
+        <div className="mt-5">
+          <h3 className="mb-2 text-sm font-semibold text-ink-soft">
+            Items in the record
+          </h3>
+          <ul>
+            {items.map(({ amount, label, citationIndex }) => (
+              <li className="border-t border-violet-line" key={label}>
+                <a
+                  href={`#quote-${citationIndex + 1}`}
+                  className="flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-1 py-3 no-underline [overflow-wrap:anywhere]"
+                >
+                  <span className="text-ink">{label}</span>
+                  <span className="font-semibold text-violet-deep underline decoration-violet-line underline-offset-4">
+                    {amount}
+                    <span className="sr-only">
+                      , see source quote {citationIndex + 1}
+                    </span>
+                  </span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       {showStatus ? (
         <p className="mt-5">
           <span className="chip bg-canvas">

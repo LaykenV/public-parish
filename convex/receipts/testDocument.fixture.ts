@@ -13,8 +13,13 @@ export const TEST_DOCUMENT_TEXT = [
 ].join('\n')
 
 export function cleanDraft(
-  overrides: Partial<ReceiptDraft> = {},
+  overrides: Partial<Omit<ReceiptDraft, 'moneyImpact'>> & {
+    moneyImpact?: Omit<ReceiptDraft['moneyImpact'], 'items'> & {
+      items?: ReceiptDraft['moneyImpact']['items']
+    }
+  } = {},
 ): ReceiptDraft {
+  const { moneyImpact, ...rest } = overrides
   return {
     headline: 'Parish pays $1.25 million to repave Main Street',
     category: 'contracts_spending',
@@ -25,8 +30,10 @@ export function cleanDraft(
       'The work covers Main Street from First to Fifth Avenue.',
     ],
     moneyImpact: {
+      items: [],
       amountUsd: 1_250_000,
       summary: 'The parish will pay $1,250,000 for the repaving.',
+      ...moneyImpact,
     },
     whoIsAffected: 'People who drive or live on Main Street.',
     status: 'approved',
@@ -57,7 +64,7 @@ export function cleanDraft(
       ],
       angle: 'What $1.25 million buys on one street.',
     },
-    ...overrides,
+    ...rest,
   }
 }
 

@@ -2463,3 +2463,79 @@ describe('round 7: screens only subtract over every case in this file', () => {
     expect(CASES.flatMap(screenViolations)).toEqual([])
   }, 15_000)
 })
+
+describe('cited spending items', () => {
+  const quote =
+    'Key investments include $750,000 for design and engineering of the E. Broussard Road widening, more than $500,000 for pedestrian safety improvements near schools, and $1 million for parishwide traffic signal optimization.'
+  const document = TEST_DOCUMENT_TEXT + '\n' + quote
+  function example() {
+    const draft = cleanDraft()
+    const citationIndex = draft.citations.push({ quote }) - 1
+    draft.moneyImpact = {
+      amountUsd: null,
+      summary: 'Three planned improvements.',
+      items: [
+        {
+          amount: '$750,000',
+          label: 'Design for E. Broussard Road',
+          citationIndex,
+        },
+        {
+          amount: 'more than $500,000',
+          label: 'Safer walks to school',
+          citationIndex,
+        },
+        { amount: '$1 million', label: 'Traffic signals', citationIndex },
+      ],
+    }
+    return draft
+  }
+  test('an itemized receipt asks the reviewer to verify the overall amount', () => {
+    const draft = example()
+    draft.moneyImpact.amountUsd = 750_000
+    expect(draftStatements(draft).find((s) => s.id === 'money_amount')?.text).toBe(
+      'Overall amount: $750,000.',
+    )
+    expect(REVIEW_SYSTEM_PROMPT).toContain('Reject a single component')
+  })
+
+  test('an itemized plan can lack an exact total', () => {
+    const draft = example()
+    expect(checkDraftRaw(draft, document)).toEqual([])
+    const statements = draftStatements(draft)
+    expect(
+      statements
+        .filter((s) => s.id.startsWith('item_'))
+        .map((s) => s.citedPassage),
+    ).toEqual([quote, quote, quote])
+    const review = supportedReview(draft)
+    review.results = review.results.filter((s) => s.id !== 'item_2')
+    expect(
+      checkReview(review, statements, document).problems.join(' '),
+    ).toContain('item_2')
+  })
+  test.each([
+    { amount: '$500,000' },
+    { amount: '$500' },
+    { amount: '$750,000', citationIndex: 2 },
+    { citationIndex: -1 },
+    { citationIndex: 1.5 },
+    { label: 'Design for E. Broussard Road' },
+    { label: 'Sidewalks $400,000' },
+  ])('rejects an invalid row %j', (patch) => {
+    const draft = example()
+    Object.assign(draft.moneyImpact.items[1], patch)
+    expect(checkDraftRaw(draft, document).join(' ')).toContain(
+      'Spending item 2',
+    )
+  })
+  test('the reviewer cannot use a passage from a different part of the record', () => {
+    const draft = example()
+    const review = supportedReview(draft)
+    review.results.find((s) => s.id === 'item_2')!.claims[0].supportingPassage =
+      draft.citations[0].quote
+    expect(
+      checkReview(review, draftStatements(draft), document).problems.join(' '),
+    ).toContain("item's cited passage")
+  })
+})

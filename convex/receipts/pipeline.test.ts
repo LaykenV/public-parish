@@ -16,6 +16,7 @@ import {
   EXTRACTION_PROMPT_VERSION,
   EXTRACTION_SYSTEM_PROMPT,
 } from './extractionPrompt'
+import { draftFromReceipt } from './pipeline'
 import { CLAIM_TIMEOUT_MS } from './store'
 import { draftStatements } from './statements'
 import type { ReviewResult } from './reviewPrompt'
@@ -269,6 +270,49 @@ describe('receipt pipeline', () => {
     })
     expect(shown?.headline).toBe(receipt.headline)
     expect(shown?.sourceName).toBe(SOURCE_NAME)
+  })
+
+  test('spending items keep their own quotes through publication, Ask and review retries', async () => {
+    const draft = cleanDraft()
+    const quote =
+      'The contract includes $800,000 for paving and more than $200,000 for sidewalks.'
+    const citationIndex = draft.citations.push({ quote }) - 1
+    const items = [
+      { label: 'Paving', amount: '$800,000', citationIndex },
+      { label: 'Sidewalks', amount: 'more than $200,000', citationIndex },
+    ]
+    draft.moneyImpact.items = items
+    const { t, run, rows, documentId } = await setup()
+    await t.run((ctx) =>
+      ctx.db.patch('sourceDocuments', documentId, {
+        extractedText: TEST_DOCUMENT_TEXT + '\n' + quote,
+      }),
+    )
+    stubModels({
+      google: extractionReply([draft]),
+      openai: reviewReply(supportedReview(draft)),
+    })
+    await run()
+    const {
+      receipts: [row],
+    } = await rows()
+    expect(row.reviewState, row.reviewNotes).toBe('verified')
+    const slug = row.slug
+    expect(row.searchText).toContain('Sidewalks')
+    expect(draftFromReceipt(row).moneyImpact.items).toEqual(items)
+    const shown = await t.query(api.receipts.public.bySlug, { slug })
+    expect(shown?.moneyImpact.items).toEqual(items)
+    expect(shown?.citations[citationIndex]).toMatchObject({
+      quote,
+      url: DOCUMENT_URL,
+    })
+    const found = await t.query(internal.ask.receiptContext, { slug })
+    expect(found?.receipt.spendingItems?.[1]).toEqual({
+      sourceKey: `${slug}#quote-4`,
+      label: 'Sidewalks',
+      amount: 'more than $200,000',
+      quote,
+    })
   })
 
   test('an amount the document never states is flagged before review', async () => {

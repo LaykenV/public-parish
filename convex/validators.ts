@@ -315,6 +315,14 @@ export const videoBeat = v.object({
   citationIndex: v.number(),
 })
 
+// Keep the source wording, including any cap or estimate. These rows are
+// examples of spending in the record and need not add up to a total.
+const spendingItem = v.object({
+  amount: v.string(),
+  label: v.string(),
+  citationIndex: v.number(),
+})
+
 export const receiptDraft = v.object({
   headline: v.string(),
   category: receiptCategory,
@@ -324,6 +332,7 @@ export const receiptDraft = v.object({
   plainEnglishSummary: v.string(),
   tldrBullets: v.array(v.string()),
   moneyImpact: v.object({
+    items: v.array(spendingItem),
     amountUsd: v.union(v.number(), v.null()),
     summary: v.string(),
   }),
@@ -357,6 +366,7 @@ export const storedCitation = v.object({
 })
 
 export const storedMoneyImpact = v.object({
+  items: v.optional(v.array(spendingItem)),
   amountUsd: v.optional(v.number()),
   summary: v.string(),
 })

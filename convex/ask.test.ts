@@ -274,6 +274,68 @@ describe('ask', () => {
       sent.indexOf('entergy-rate-increase'),
     )
   })
+  test.each([
+    ['global', false],
+    ['tracker', false],
+    ['global', true],
+    ['tracker', true],
+  ] as const)(
+    '%s Ask keeps one link for selected quotes (include total %s)',
+    async (surface, includeTotal) => {
+      const slug = 'entergy-rate-increase'
+      const quote = 'The plan includes $200,000 for transformers.'
+      const total = 'The approved plan totals $900,000.'
+      const key = `${slug}#quote-3`
+      const calls = stubModel({
+        answer: includeTotal ? total + ' ' + quote : quote,
+        covered: true,
+        usedSlugs: [
+          key,
+          ...(includeTotal ? [slug] : []),
+          key,
+          `${slug}#quote-99`,
+        ],
+      })
+      const t = await setup()
+      await t.run(async (ctx) => {
+        const row = (await ctx.db.query('receipts').unique())!
+        const source = row.citations[0]
+        await ctx.db.patch('receipts', row._id, {
+          citations: [
+            { ...source, quote: total },
+            { ...source, quote: 'The plan includes $300,000 for poles.' },
+            { ...source, quote },
+          ],
+          moneyImpact: {
+            summary: 'Entergy plans upgrades.',
+            amountUsd: 900_000,
+            items: [
+              { label: 'Poles', amount: '$300,000', citationIndex: 1 },
+              { label: 'Transformers', amount: '$200,000', citationIndex: 2 },
+            ],
+          },
+        })
+      })
+      const question = {
+        question: 'What will Entergy spend on transformers?',
+        browserToken: BROWSER,
+      }
+      const result =
+        surface === 'tracker'
+          ? await t.action(api.ask.askAboutTracker, {
+              ...question,
+              trackerSlug: 'louisiana-utility-bill-hikes',
+            })
+          : await t.action(api.ask.ask, question)
+      const prompt = JSON.stringify(calls[0].messages)
+      expect(prompt).toContain(key)
+      expect(prompt).toContain('Never add the items')
+      expect(result.citations).toMatchObject([
+        { slug, quote: includeTotal ? `${total} … ${quote}` : quote },
+      ])
+    },
+  )
+
   test('an invented citation is dropped and the real one is kept', async () => {
     const calls = stubModel({
       answer: 'Entergy bills go up about $5 a month.',

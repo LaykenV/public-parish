@@ -9,7 +9,7 @@ import type { HeatDecision } from './heat'
 import { enforceHeatBand } from './heat'
 import type { ReviewResult } from './reviewPrompt'
 import type { Statement, StatementId } from './statements'
-import { formatUsd, signalOfStatement } from './statements'
+import { formatUsd, ITEM_IDS, signalOfStatement } from './statements'
 import type { DollarFigure, Exact, MoneyOptions, Qualifier } from './money'
 import {
   amountExact,
@@ -51,6 +51,9 @@ export const LIMITS = {
   bullet: 200,
   maxBullets: 4,
   moneySummary: 220,
+  maxItems: ITEM_IDS.length,
+  itemAmount: 40,
+  itemLabel: 72,
   whoIsAffected: 180,
   deadlineAction: 160,
   heatReason: 220,
@@ -586,6 +589,10 @@ export function readerFacingTexts(
       text,
     })),
     { label: 'money summary', text: draft.moneyImpact.summary },
+    ...draft.moneyImpact.items.map((item, index) => ({
+      label: `spending item ${index + 1}`,
+      text: item.amount,
+    })),
     { label: 'who is affected', text: draft.whoIsAffected },
     { label: 'deadline action', text: draft.nextDeadline.action },
     { label: 'video hook', text: draft.videoBrief.hook },
@@ -752,6 +759,48 @@ export function checkDraft(
   problems.push(
     tooLong('Money summary', draft.moneyImpact.summary, LIMITS.moneySummary),
   )
+  const items = draft.moneyImpact.items
+  if (items.length === 1 || items.length > LIMITS.maxItems) {
+    problems.push(`Give 2 to ${LIMITS.maxItems} spending items or none.`)
+  }
+  const labels = new Set<string>()
+  items.forEach(({ amount, label, citationIndex }, index) => {
+    const name = `Spending item ${index + 1}`
+    problems.push(
+      tooLong(name, label, LIMITS.itemLabel),
+      tooLong(`${name} amount`, amount, LIMITS.itemAmount),
+    )
+    const key = label.trim().toLowerCase()
+    if (labels.has(key)) problems.push(`${name} repeats a purpose.`)
+    labels.add(key)
+    if (label.includes('$') || dollarFigures(label).length)
+      problems.push(`${name} includes money in its label.`)
+    const quote = draft.citations[citationIndex]?.quote
+    if (!Number.isInteger(citationIndex) || !quote) {
+      problems.push(`${name} needs a valid citation.`)
+      return
+    }
+    // Require a literal match and check the figure in context. Copying
+    // "$500,000" out of "more than $500,000" changes the claim.
+    const figures = dollarFigures(amount)
+    const [figure] = figures
+    if (
+      figures.length !== 1 ||
+      !amount.includes('$') ||
+      figure.pair ||
+      figure.qualifier === 'unknown' ||
+      !appearsVerbatim(amount, quote) ||
+      !dollarFigures(quote).some(
+        (other) =>
+          !other.pair &&
+          sameValue(figure.value, other.value) &&
+          figure.qualifier === other.qualifier,
+      )
+    )
+      problems.push(
+        `${name} must copy one dollar amount with its qualifier from its citation.`,
+      )
+  })
   const amount = draft.moneyImpact.amountUsd
   if (amount !== null) {
     // Signed like the record: a loss a table shows as (5,000) is -5000.
@@ -1012,12 +1061,12 @@ function passageProblem(
   if (!appearsInRecord(passage, documentText)) {
     return `The reviewer's passage for ${where} is not in the document.`
   }
-  // A beat is checked against its own citation, not the whole record.
+  // A beat or spending item is checked against its own citation, not the whole record.
   if (
     statement.citedPassage !== undefined &&
     !appearsVerbatim(passage, statement.citedPassage)
   ) {
-    return `The reviewer's passage for ${where} is not inside the beat's cited passage.`
+    return `The reviewer's passage for ${where} is not inside the ${statement.id.startsWith('item_') ? 'item' : 'beat'}'s cited passage.`
   }
   return null
 }

@@ -14,7 +14,7 @@ import {
 import type { ReceiptDraft } from '../validators'
 import { LIMITS } from './validation'
 
-export const EXTRACTION_PROMPT_VERSION = 'extraction-2026-12-10.1'
+export const EXTRACTION_PROMPT_VERSION = 'extraction-2026-12-16.1'
 export const MAX_RECEIPTS_PER_DOCUMENT = 3
 
 export const extractionResult = v.object({
@@ -29,6 +29,7 @@ export const EXTRACTION_JSON_SCHEMA = toStrictJsonSchema(extractionResult, {
     receipts: { maxItems: MAX_RECEIPTS_PER_DOCUMENT },
     'receipts[].tldrBullets': { minItems: 1, maxItems: LIMITS.maxBullets },
     'receipts[].heatSignals': { minItems: 1, maxItems: LIMITS.maxSignals },
+    'receipts[].moneyImpact.items': { maxItems: LIMITS.maxItems },
     'receipts[].citations': {
       minItems: LIMITS.minCitations,
       maxItems: LIMITS.maxCitations,
@@ -40,6 +41,10 @@ export const EXTRACTION_JSON_SCHEMA = toStrictJsonSchema(extractionResult, {
   },
   integers: {
     'receipts[].citizenHeatScore': { minimum: 1, maximum: 100 },
+    'receipts[].moneyImpact.items[].citationIndex': {
+      minimum: 0,
+      maximum: LIMITS.maxCitations - 1,
+    },
     'receipts[].videoBrief.beats[].citationIndex': {
       minimum: 0,
       maximum: LIMITS.maxCitations - 1,
@@ -97,6 +102,7 @@ Strict evidence rules
    - Negative amounts: when a record shows ($5,000) or -$5,000, write "-$5,000" or name it as a shortfall or loss (such as "a $540,677,905 shortfall"). Never put a dollar amount in parentheses.
    - Ranges and changes: when the record joins two amounts ("$5 million to $10 million", "from $67.3 million to $116.5 million"), keep both amounts in the same order and never pull out one alone. Write "for", not "to", before a destination ("$70.2 million for 25 road projects", not "$70.2 million to 25 road projects").
    - moneyImpact.amountUsd: plain signed number (1250000 or -5000) only when the record states that exact figure with no qualifier and not as part of a pair. For qualified figures, ranges, or missing amounts, amountUsd is null.
+   - moneyImpact.items: use [] unless this same decision lists at least two distinct spending items. Choose 2 to ${LIMITS.maxItems}. Each row needs a short purpose (label, up to ${LIMITS.itemLabel} characters, no dollars), the exact dollar phrase copied with its qualifier (amount, up to ${LIMITS.itemAmount} characters, e.g. "more than $500,000") and a 0-based citationIndex. That one quote must tie the amount to the purpose. Skip ranges, alternatives, totals, invented splits and unrelated decisions. Never sum these examples. Leave amountUsd null if there is no exact overall figure.
    - moneyImpact.summary: explain what the dollars are for and their status as of the record's date. Name a payer or recipient only when the record ties that party to that exact amount. If the record states no amount for this item, write "The record states no dollar amount for this item."
 9. citations: 1 to ${LIMITS.maxCitations} quotes copied character for character from the record, one sentence or table row each. Never copy [[Page ...]] or [[Section ...]] marker lines into a quote, and never cross one. Every claim in the receipt must be backed by at least one citation.
 10. Fields.

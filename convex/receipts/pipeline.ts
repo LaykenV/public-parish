@@ -414,6 +414,9 @@ export function receiptFields(
     tldrBullets: draft.tldrBullets,
     moneyImpact: {
       summary: draft.moneyImpact.summary,
+      ...(draft.moneyImpact.items.length
+        ? { items: draft.moneyImpact.items }
+        : {}),
       ...(draft.moneyImpact.amountUsd === null
         ? {}
         : { amountUsd: draft.moneyImpact.amountUsd }),
@@ -463,6 +466,7 @@ export function receiptFields(
       draft.plainEnglishSummary,
       ...draft.tldrBullets,
       draft.moneyImpact.summary,
+      ...draft.moneyImpact.items.map((item) => `${item.amount} ${item.label}`),
       draft.whoIsAffected ?? '',
       document.sourceName,
       document.title,
@@ -487,6 +491,7 @@ export function draftFromReceipt(receipt: Doc<'receipts'>): ReceiptDraft {
     moneyImpact: {
       amountUsd: receipt.moneyImpact.amountUsd ?? null,
       summary: receipt.moneyImpact.summary,
+      items: receipt.moneyImpact.items ?? [],
     },
     whoIsAffected: receipt.whoIsAffected ?? null,
     status: receipt.status,
