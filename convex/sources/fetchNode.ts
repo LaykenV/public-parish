@@ -7,6 +7,7 @@ import { internal } from '../_generated/api'
 import type { Id } from '../_generated/dataModel'
 import { env, internalAction } from '../_generated/server'
 import { sha256HexOfText } from '../lib/hashing'
+import { result as budgetResult } from '../receipts/budgetRepair'
 import { documentFetchMethod } from '../validators'
 import { extractPublishedDate, fetchDocument, FirecrawlError } from './adapters'
 import { monthKeyFor } from './firecrawlLedger'
@@ -280,3 +281,28 @@ export const fetchAndStore = internalAction({
 function errorText(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).slice(0, 300)
 }
+
+// Preview with {}. Passing {commit:true} applies both corrections atomically.
+export const repairLafayetteBudgets = internalAction({
+  args: { commit: v.optional(v.boolean()) },
+  returns: budgetResult,
+  handler: async (ctx, { commit }): Promise<Infer<typeof budgetResult>> => {
+    const archives = await ctx.runQuery(
+      internal.receipts.budgetRepair.archives,
+      {},
+    )
+    const texts: string[] = []
+    for (const { storageId } of archives) {
+      const file = await ctx.storage.get(storageId)
+      if (!file) throw new Error('Missing archived PDF')
+      const extracted = await extractPdfText(
+        new Uint8Array(await file.arrayBuffer()),
+      )
+      texts.push(extracted.text)
+    }
+    return ctx.runMutation(internal.receipts.budgetRepair.apply, {
+      commit: commit === true,
+      texts,
+    })
+  },
+})

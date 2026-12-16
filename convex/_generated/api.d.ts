@@ -36,6 +36,7 @@ import type * as email_templates from "../email/templates.js";
 import type * as http from "../http.js";
 import type * as lib_hashing from "../lib/hashing.js";
 import type * as parishReference from "../parishReference.js";
+import type * as receipts_budgetRepair from "../receipts/budgetRepair.js";
 import type * as receipts_extractionPrompt from "../receipts/extractionPrompt.js";
 import type * as receipts_heat from "../receipts/heat.js";
 import type * as receipts_locators from "../receipts/locators.js";
@@ -103,6 +104,7 @@ declare const fullApi: ApiFromModules<{
   http: typeof http;
   "lib/hashing": typeof lib_hashing;
   parishReference: typeof parishReference;
+  "receipts/budgetRepair": typeof receipts_budgetRepair;
   "receipts/extractionPrompt": typeof receipts_extractionPrompt;
   "receipts/heat": typeof receipts_heat;
   "receipts/locators": typeof receipts_locators;

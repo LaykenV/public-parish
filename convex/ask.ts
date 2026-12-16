@@ -639,7 +639,7 @@ export const receiptContext = internalQuery({
       whoIsAffected: row.whoIsAffected ?? null,
       nextDeadline: row.nextDeadline,
       quotes: row.citations.map((citation) => citation.quote),
-      recordText: document?.extractedText ?? '',
+      recordText: document?.reparsedText ?? document?.extractedText ?? '',
     }
   },
 })

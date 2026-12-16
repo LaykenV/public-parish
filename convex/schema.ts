@@ -61,6 +61,8 @@ export default defineSchema({
     contentHash: v.string(),
     storageId: v.optional(v.id('_storage')),
     extractedText: v.string(),
+    // An improved reading of the same archived PDF. Keep the original text and hash.
+    reparsedText: v.optional(v.string()),
     extractedTextTruncated: v.boolean(),
     publishedDate: v.optional(v.string()),
     fetchedAt: v.number(),

@@ -52,19 +52,51 @@ type TextContentItem = {
   str?: string
   hasEOL?: boolean
   transform?: number[]
+  width?: number
+  height?: number
+  dir?: string
+}
+
+// A PDF can switch fonts in the middle of a word or number. Join only
+// horizontal runs whose edges touch, allowing a little kerning. Keep the
+// separator for columns, uncertain geometry and changes of baseline.
+function touches(previous: TextContentItem | undefined, item: TextContentItem) {
+  const a = previous?.transform
+  const b = item.transform
+  if (
+    !a ||
+    !b ||
+    previous.dir !== 'ltr' ||
+    item.dir !== 'ltr' ||
+    a[0] <= 0 ||
+    b[0] <= 0 ||
+    a[1] !== 0 ||
+    b[1] !== 0 ||
+    !previous.width ||
+    !previous.height ||
+    !item.height
+  )
+    return false
+  const tolerance = Math.min(previous.height, item.height) * 0.06
+  return (
+    Math.abs(b[5] - a[5]) <= tolerance &&
+    Math.abs(b[4] - (a[4] + previous.width)) <= tolerance
+  )
 }
 
 // Reconstructs readable lines from pdf.js text items so table rows and agenda
 // headings stay separated rather than collapsing onto one line.
-function renderPageItems(items: ReadonlyArray<unknown>): string {
+export function renderPageItems(items: ReadonlyArray<unknown>): string {
   const lines: string[] = []
   let current = ''
+  let previous: TextContentItem | undefined
   let lastY: number | null = null
 
   const flush = () => {
     const cleaned = current.replace(/[ \t]+/g, ' ').trim()
     if (cleaned.length > 0) lines.push(cleaned)
     current = ''
+    previous = undefined
   }
 
   for (const raw of items) {
@@ -83,11 +115,13 @@ function renderPageItems(items: ReadonlyArray<unknown>): string {
         current.length > 0 &&
         !current.endsWith(' ') &&
         !current.endsWith('-') &&
-        !text.startsWith(' ')
+        !text.startsWith(' ') &&
+        !touches(previous, item)
       ) {
         current += ' '
       }
       current += text
+      previous = item
     }
     if (y !== null) lastY = y
     if (item.hasEOL) {
