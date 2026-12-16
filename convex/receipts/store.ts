@@ -18,6 +18,7 @@ import {
   reviewState,
   sourceCategory,
 } from '../validators'
+import { illustrationSubject } from './illustration'
 import { deriveCitations } from './locators'
 import { isValidSlug } from './validation'
 
@@ -102,7 +103,23 @@ export const claimDocument = internalMutation({
   },
 })
 
+async function schedulePublicationWork(
+  ctx: MutationCtx,
+  receiptId: Id<'receipts'>,
+) {
+  await ctx.scheduler.runAfter(0, internal.trackerLinks.linkReceipt, {
+    receiptId,
+  })
+  const receipt = await ctx.db.get('receipts', receiptId)
+  if (!receipt || receipt.illustration || !illustrationSubject(receipt)) return
+  await ctx.db.patch('receipts', receiptId, { illustration: 'queued' })
+  await ctx.scheduler.runAfter(0, internal.receipts.illustration.generate, {
+    receiptId,
+  })
+}
+
 const newReceipt = schema.tables.receipts.validator.omit(
+  'illustration',
   'slug',
   'publishedAt',
   'trackerIds',
@@ -159,9 +176,7 @@ export const completeDocument = internalMutation({
       saved.push({ receiptId, slug })
       if (receipt.reviewState === 'verified') {
         publishedVerified = true
-        await ctx.scheduler.runAfter(0, internal.trackerLinks.linkReceipt, {
-          receiptId,
-        })
+        await schedulePublicationWork(ctx, receiptId)
       }
     }
     if (publishedVerified) {
@@ -382,9 +397,7 @@ export const applyRetriedReview = internalMutation({
       ...(args.reviewState === 'verified' ? { publishedAt: now } : {}),
     })
     if (args.reviewState === 'verified') {
-      await ctx.scheduler.runAfter(0, internal.trackerLinks.linkReceipt, {
-        receiptId: receipt._id,
-      })
+      await schedulePublicationWork(ctx, receipt._id)
       await scheduleOverviewRebuild(ctx)
     }
     return true
@@ -489,9 +502,7 @@ export const applyRepairedDraft = internalMutation({
       ...(args.receipt.reviewState === 'verified' ? { publishedAt: now } : {}),
     })
     if (args.receipt.reviewState === 'verified') {
-      await ctx.scheduler.runAfter(0, internal.trackerLinks.linkReceipt, {
-        receiptId: receipt._id,
-      })
+      await schedulePublicationWork(ctx, receipt._id)
       await scheduleOverviewRebuild(ctx)
     }
     return slug

@@ -155,6 +155,14 @@ export default defineSchema({
     heatSignals: v.array(heatSignal),
     heatReason: v.string(),
     heatModelScore: v.number(),
+    // Private. Public receipt queries project only the verified facts.
+    illustration: v.optional(
+      v.union(
+        v.literal('queued'),
+        v.literal('attempted'),
+        v.object({ storageId: v.id('_storage') }),
+      ),
+    ),
     // The signals the draft listed, before code dropped any. A review retry
     // rebuilds the draft from these, so it reviews what the first attempt
     // would have. Optional only for rows saved before round 4.

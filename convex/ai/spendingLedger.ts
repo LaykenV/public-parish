@@ -196,10 +196,15 @@ export const reserve = internalMutation({
       .query('aiSpendingAllowances')
       .withIndex('by_scope', (q) => q.eq('scope', args.scope))
       .unique()
+    // Leave $2 for text extraction and review even if an illustration
+    // consumes its full reservation. Check in the reservation transaction.
+    const headroom =
+      args.purpose === 'receipt_illustration' ? 2 * MICROS_PER_DOLLAR : 0
     if (
       !allowance?.enabled ||
       allowance.expiresAt <= now ||
-      allowance.chargedMicros + args.micros > allowance.allowanceMicros
+      allowance.chargedMicros + args.micros + headroom >
+        allowance.allowanceMicros
     ) {
       return null
     }

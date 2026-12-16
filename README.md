@@ -29,26 +29,24 @@ your environment (`CONVEX_DEPLOY_KEY` or `CONVEX_DEPLOYMENT_TOKEN`) overrides
 the deployment in `.env.local`. Check both before you run them. Never commit
 the generated `.env.local`.
 
-## Draft a receipt illustration
+## Automatic receipt illustrations
 
-Pick a published receipt where a specific object would help someone understand
-the story. Use the slug from its URL. Only an operator with Convex access can
-run this action.
+When a verified receipt publishes, it can queue one private watercolor.
+The receipt needs a heat score of at least 70, the infrastructure signal
+and a concrete subject from the list in [illustration.ts](convex/receipts/illustration.ts).
+The filter skips sensitive topics such as audit findings and injuries.
+Gemini gets a fixed description of the object. No receipt text goes into
+the image prompt.
 
-```sh
-npx convex run receipts/illustration:draft '{"slug":"REPLACE_WITH_RECEIPT_SLUG"}'
-```
+The job runs after publication and stores the file ID on the receipt.
+Public pages never receive the image or its ID. There is no backfill or
+automatic retry. A missing image has no effect on publication or alerts.
 
-Each run requests one private watercolor from Gemini Nano Banana 3. It needs
-`GEMINI_API_KEY`, `AI_SPENDING_GUARD_ENABLED=true` and about $2 available in the
-`sources` allowance. The guard reserves the full model output limit. A 1K image
-costs $0.0336 plus prompt and thinking tokens. If usage is missing, the full
+The job uses the existing Gemini key and spending guard. It reserves about
+$2 in the `sources` allowance and leaves at least $2 free for text processing.
+If there is too little left, it skips the image. A 1K Nano Banana 3 image costs
+$0.0336 plus prompt and thinking tokens. If usage is missing, the full
 reservation stays charged.
-
-Find the returned file ID under **File Storage** in the Convex dashboard.
-Check it beside the receipt and its source. Discard generic art and anything
-that invents a scene, implies blame or shows a proposal as finished. Delete
-unwanted drafts there. The action never edits the receipt or publishes art.
 
 ## Verify it
 
