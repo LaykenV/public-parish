@@ -1,12 +1,10 @@
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
 
-import { SiteShell } from '../components/site-shell'
-import { AskPage } from '../features/ask/ask-page'
+import { AskChat } from '../features/ask/ask-page'
 import { parseQuestion } from '../features/ask/prefill'
 import { parsePlace } from '../lib/labels'
 
 export const Route = createFileRoute('/ask')({
-  // The home Ask bar links here with ?q=, and ?place= when a place is picked.
   validateSearch: (search: Record<string, unknown>) => {
     const q = parseQuestion(search.q)
     const place = parsePlace(search.place)
@@ -17,10 +15,19 @@ export const Route = createFileRoute('/ask')({
 })
 
 function Ask() {
-  const { q, place } = Route.useSearch()
+  const options = Route.useSearch()
+  const navigate = useNavigate()
   return (
-    <SiteShell>
-      <AskPage linkedQuestion={q} place={place} />
-    </SiteShell>
+    <main className="ask-page" id="main">
+      <AskChat
+        open
+        linkedQuestion={options.q}
+        options={options}
+        close={() =>
+          void navigate({ to: '/', search: { place: options.place } })
+        }
+        clearPlace={() => void navigate({ to: '/ask', replace: true })}
+      />
+    </main>
   )
 }

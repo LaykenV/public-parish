@@ -64,7 +64,9 @@ for (const viewport of VIEWPORTS) {
       const path = await firstReceiptPath(page)
       const errors = watchErrors(page)
       await page.goto(path)
-      await expect(page.getByText('The money')).toBeVisible()
+      await expect(
+        page.getByRole('heading', { name: 'Evidence' }),
+      ).toBeVisible()
       await expectCleanPage(page, errors)
     })
   })
@@ -95,7 +97,7 @@ test('/explore lands on the home page', async ({ page }) => {
   await page.goto('/explore')
   await expect(page).toHaveURL(/\/$/)
   await expect(page.locator('h1')).toHaveText(
-    'Understand what Louisiana’s government is deciding.',
+    'What’s happening in your parish?',
   )
 })
 
@@ -125,8 +127,6 @@ test('an unknown path shows Page not found', async ({ page }) => {
   await expect(page.locator('h1')).toHaveText('Page not found')
 })
 
-const TRIGGER_ALL = /^All Louisiana\s*·\s*\d+\+?$/
-
 // Lets every Convex message through except actions, and returns the ones it
 // held back. Ask is an action that pays for a model call, so the tests that
 // reach it stop the call here and read what would have been sent.
@@ -143,252 +143,170 @@ async function holdActions(page: Page): Promise<Array<string>> {
   return actions
 }
 
-test('the hero card holds the place picker, the shortcuts and the Ask bar', async ({
+test('the map hovers and selects the same parish in both sizes', async ({
   page,
 }) => {
   await page.goto('/')
-  const hero = page.getByRole('region', { name: 'Introduction' })
-  await expect(hero.getByRole('button', { name: TRIGGER_ALL })).toBeVisible({
-    timeout: 20_000,
-  })
-  await expect(
-    hero.getByRole('group', { name: 'Jump to a place' }).getByRole('button'),
-  ).toHaveText(['Statewide', 'Lafayette', 'Rapides', 'East Baton Rouge'])
-  const ask = hero.getByRole('search')
-  await expect(ask.getByPlaceholder('Ask public records…')).toBeVisible()
-  await expect(ask.getByRole('button', { name: 'Ask' })).toBeVisible()
-  await expect(
-    hero.getByText('Answers come only from official records on file.'),
-  ).toBeVisible()
-  // The violet glow sits behind the card again.
-  await expect(hero.locator('.hero-glow')).toHaveCount(1)
-  expect(
-    await hero
-      .locator('.hero-glow')
-      .evaluate((glow) => getComputedStyle(glow).backgroundImage),
-  ).toContain('radial-gradient')
-
-  // The card is the only place chooser. Receipts keeps the topic filter.
-  await expect(
-    page.getByRole('heading', { name: 'Across Louisiana' }),
-  ).toBeVisible()
-  await expect(
-    page.getByRole('group', { name: 'Filter by place' }),
-  ).toHaveCount(0)
-  const receipts = page.locator('#receipts')
-  await expect(
-    receipts.getByRole('heading', { name: 'Receipts' }),
-  ).toBeVisible()
-  await expect(
-    receipts
-      .getByRole('group', { name: 'Filter by topic' })
-      .getByRole('button'),
-  ).not.toHaveCount(0)
+  const map = page.locator('.atlas')
+  await expect(map.locator('.hit')).toHaveCount(64)
+  for (const expanded of [false, true]) {
+    if (expanded) await page.getByLabel('Enlarge parish map').click()
+    const parish = map.locator('[data-parish="evangeline-parish"]')
+    await parish.hover()
+    await expect(page.locator('.parish-hint')).toContainText(
+      'Evangeline Parish',
+    )
+    await expect(map.locator('.raised')).toHaveAttribute(
+      'd',
+      (await parish.getAttribute('d'))!,
+    )
+  }
+  await map.locator('[data-parish="evangeline-parish"]').click()
+  await expect(page).toHaveURL(/place=evangeline-parish/)
 })
 
-test('the header is white on the dark band at home and dark on white elsewhere', async ({
-  page,
-}) => {
-  const header = page.getByRole('banner')
-  const brand = header.getByRole('link', { name: 'Public Parish' })
-  const themeColor = page.locator('meta[name="theme-color"]')
-
-  await page.goto('/')
-  await expect(header).toHaveAttribute('data-header', 'dark')
-  await expect(brand).toHaveCSS('color', 'rgb(255, 255, 255)')
-  await expect(header.getByRole('link', { name: 'Ask' })).toHaveCSS(
-    'color',
-    'rgb(255, 255, 255)',
-  )
-  await expect(themeColor).toHaveAttribute('content', '#1b1230')
-
-  await header.getByRole('link', { name: 'Ask' }).click()
-  await expect(page).toHaveURL(/\/ask$/)
-  await expect(header).toHaveAttribute('data-header', 'light')
-  await expect(brand).toHaveCSS('color', 'rgb(31, 27, 46)')
-  await expect(themeColor).toHaveAttribute('content', '#FFFFFF')
-})
-
-test('the picker searches all 64 parishes and opens a tracked one', async ({
+test('search all 64 parishes, close with Escape or outside the sheet, and remember a pick', async ({
   page,
 }) => {
   await page.goto('/')
-  const hero = page.getByRole('region', { name: 'Introduction' })
-  await hero.getByRole('button', { name: TRIGGER_ALL }).click()
-  const picker = page.getByRole('dialog', { name: 'Choose your parish' })
-  const search = picker.getByPlaceholder('Search all 64 Louisiana parishes…')
-  await expect(search).toBeFocused()
-  // All Louisiana, Statewide, and the 64 parishes.
-  await expect(picker.getByRole('option')).toHaveCount(66)
-  await expect(
-    picker.getByRole('option', { name: /^All Louisiana/, selected: true }),
-  ).toBeVisible()
-  await expect(picker.getByText('Coming soon')).toBeVisible()
-
-  // A parish with no receipts yet offers alerts, not a feed.
-  await search.fill('st tammany')
-  await expect(picker.getByRole('option')).toHaveText([
-    /^St\. Tammany\s*Get alerts$/,
-  ])
-
-  await search.fill('rap')
-  await expect(picker.getByRole('option')).toHaveText([/^Rapides\s*\d+/])
-  await search.press('Enter')
-  await expect(picker).toHaveCount(0)
-  await expect(page).toHaveURL(/place=rapides-parish/)
-  await expect(
-    hero.getByRole('button', { name: /^Rapides\s*·\s*\d+\+?$/ }),
-  ).toBeFocused()
-  await expect(
-    hero.getByRole('button', { name: 'Rapides', exact: true, pressed: true }),
-  ).toBeVisible()
-
-  // The trackers step aside, so the parish sits right under the card.
-  await expect(
-    page.getByRole('heading', { name: 'Across Louisiana' }),
-  ).toHaveCount(0)
-  const receipts = page.locator('#receipts')
-  await expect(receipts.getByText('Showing Rapides Parish')).toBeVisible()
-
-  const topics = receipts.getByRole('group', { name: 'Filter by topic' })
-  await topics.getByRole('button').first().click()
-  await expect(page).toHaveURL(/topic=/)
-  await expect(topics.getByRole('button', { pressed: true })).toHaveCount(1)
-
-  await receipts.getByRole('button', { name: 'Show all Louisiana' }).click()
-  await expect(page).not.toHaveURL(/place=/)
-  await expect(
-    page.getByRole('heading', { name: 'Across Louisiana' }),
-  ).toBeVisible()
-  await expect(hero.getByRole('button', { name: TRIGGER_ALL })).toBeVisible()
-})
-
-test('Escape closes the picker and a press outside does too', async ({
-  page,
-}) => {
-  await page.goto('/')
-  const hero = page.getByRole('region', { name: 'Introduction' })
-  const trigger = hero.getByRole('button', { name: TRIGGER_ALL })
-  const picker = page.getByRole('dialog', { name: 'Choose your parish' })
-  await trigger.click()
-  await expect(picker).toBeVisible()
+  const button = page.getByRole('button', { name: 'Find your parish' })
+  const picker = page.getByRole('dialog', { name: 'Find your parish' })
+  await button.click()
+  await expect(picker.locator('.sheet-list button')).toHaveCount(66)
   await page.keyboard.press('Escape')
-  await expect(picker).toHaveCount(0)
-  await expect(trigger).toBeFocused()
-
-  await trigger.click()
-  await expect(picker).toBeVisible()
-  await page.locator('h1').click()
-  await expect(picker).toHaveCount(0)
-  await expect(page).not.toHaveURL(/place=/)
+  await expect(picker).toBeHidden()
+  await button.click()
+  await page.mouse.click(5, 5)
+  await expect(picker).toBeHidden()
+  await button.click()
+  await picker.getByRole('searchbox').fill('saint tammany')
+  await picker.getByRole('button', { name: 'St. Tammany Parish' }).click()
+  await expect(page).toHaveURL(/place=st-tammany-parish/)
+  await page.goto('/')
+  await expect(page).toHaveURL(/place=st-tammany-parish/)
+  await page.getByRole('button', { name: 'All Louisiana', exact: true }).click()
+  await expect(page).toHaveURL(/\/$/)
 })
 
-test('a shortcut filters the page, keeps the card still, and turns off on a second press', async ({
+test('a parish with no receipts offers alerts for that parish', async ({
   page,
 }) => {
-  await page.goto('/')
-  // Measure once the page has settled, so only the press can move the card.
-  await expect(page.locator('[aria-busy="true"]')).toHaveCount(0, {
-    timeout: 20_000,
-  })
-  const hero = page.getByRole('region', { name: 'Introduction' })
-  const shortcuts = hero.getByRole('group', { name: 'Jump to a place' })
-  const before = await shortcuts.boundingBox()
-  await shortcuts.getByRole('button', { name: 'Rapides' }).click()
-  await expect(page).toHaveURL(/place=rapides-parish/)
+  const actions = await holdActions(page)
+  await page.goto('/?place=st-tammany-parish')
   await expect(
-    page.getByRole('heading', { name: 'Across Louisiana' }),
-  ).toHaveCount(0)
-  await expect(page.getByText('Showing Rapides Parish')).toBeVisible()
-  const after = await shortcuts.boundingBox()
-  expect(Math.abs((after?.y ?? 0) - (before?.y ?? 0))).toBeLessThanOrEqual(2)
-
-  await shortcuts
-    .getByRole('button', { name: 'Rapides', pressed: true })
-    .click()
-  await expect(page).not.toHaveURL(/place=/)
-  await expect(
-    page.getByRole('heading', { name: 'Across Louisiana' }),
+    page.getByRole('heading', {
+      name: 'No receipts from St. Tammany Parish yet',
+    }),
   ).toBeVisible()
-  await expect(shortcuts.getByRole('button', { pressed: true })).toHaveCount(0)
+  await page.getByLabel('Email address').fill('resident@example.com')
+  await page.getByRole('button', { name: 'Send code' }).click()
+  await expect.poll(() => actions.length).toBe(1)
+  expect(actions[0]).toContain('st-tammany-parish')
 })
 
-test.describe('on a phone', () => {
+test.describe('mobile navigation', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
-
-  test('one button opens the picker as a sheet, and a parish\u2019s receipts show without scrolling', async ({
+  test('correct a map choice, switch from the header and open the menu from the top', async ({
     page,
   }) => {
     await page.goto('/')
-    const hero = page.getByRole('region', { name: 'Introduction' })
-    // No row of shortcuts to scroll. The button is the whole chooser.
+    await page.getByLabel('Enlarge parish map').tap()
+    await page.locator('[data-parish="evangeline-parish"]').tap()
     await expect(
-      hero.getByRole('group', { name: 'Jump to a place' }),
-    ).toBeHidden()
-    await hero.getByRole('button', { name: 'Choose your parish' }).tap()
-    const picker = page.getByRole('dialog', { name: 'Choose your parish' })
-    await expect(picker).toBeVisible()
-    // The sheet runs edge to edge and sits on the bottom of the screen.
-    await expect
-      .poll(async () => {
-        const box = await picker.boundingBox()
-        return box ? [box.x, box.width, box.y + box.height] : null
-      })
-      .toEqual([0, 390, 844])
-    await picker.getByRole('option', { name: /^Lafayette/ }).tap()
-    await expect(picker).toHaveCount(0)
-    await expect(page).toHaveURL(/place=lafayette-parish/)
-    await expect(
-      hero.getByRole('button', { name: /^Lafayette\s*·\s*\d+\+? receipts?$/ }),
+      page.getByRole('button', { name: 'View Evangeline Parish' }),
     ).toBeVisible()
-    await expect(page.getByText('Showing Lafayette Parish')).toBeInViewport()
+    await page.locator('[data-parish="rapides-parish"]').tap()
+    await page.getByRole('button', { name: 'View Rapides Parish' }).tap()
+    await page.getByRole('button', { name: 'Rapides, change parish' }).tap()
+    await page.getByRole('button', { name: 'Lafayette Parish' }).tap()
     await expect(
-      page.locator('#receipts').getByRole('heading', { name: 'Receipts' }),
-    ).toBeInViewport()
-    expect(await page.evaluate(() => window.scrollY)).toBe(0)
+      page.getByRole('button', { name: 'Lafayette, change parish' }),
+    ).toBeVisible()
+    await expect(page.locator('.receipt-row').first()).toBeInViewport()
+    await page.locator('.receipt-row h3 a').first().tap()
+    await expect(page).toHaveURL(/\/receipt\//)
+    await expect(
+      page.getByRole('button', { name: 'Lafayette, change parish' }),
+    ).toBeVisible()
+    await page.getByRole('button', { name: 'Menu', exact: true }).tap()
+    const menu = page.getByRole('dialog', { name: 'Menu' })
+    expect((await menu.boundingBox())?.y).toBe(0)
+    await menu.getByText('Trackers').tap()
+    await expect(
+      page.getByRole('dialog', { name: 'Trackers' }).getByRole('link').first(),
+    ).toBeVisible()
   })
 })
 
-test('the hero Ask bar opens /ask with the question and asks it once', async ({
+test('paper theme, topic filter, evidence, and saved receipts', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await page.getByLabel('Use dark paper').click()
+  await expect(page.locator('html')).toHaveClass(/dark/)
+  await page.getByText('All topics').click()
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Utility bills' })
+    .click()
+  await expect(page).toHaveURL(/topic=utilities/)
+  const first = page.locator('.receipt-row').first()
+  await first.getByText('See evidence').click()
+  await expect(first.locator('blockquote')).toBeVisible()
+  await expect(first.locator('a[target=_blank]')).toHaveAttribute(
+    'href',
+    /^https?:/,
+  )
+  const headline = await first.locator('h3').innerText()
+  await first.getByLabel('Save receipt').click()
+  await page.getByRole('link', { name: 'Saved' }).click()
+  await page.reload()
+  await expect(first.locator('h3')).toHaveText(headline)
+  await first.getByLabel('Remove saved receipt').click()
+  await expect(page.getByText(/Use the bookmark/)).toBeVisible()
+})
+
+test('Ask keeps a draft when closed and sends from the selected parish', async ({
   page,
 }) => {
   const actions = await holdActions(page)
   await page.goto('/?place=rapides-parish')
-  const ask = page
-    .getByRole('region', { name: 'Introduction' })
-    .getByRole('search')
-  const question = 'What did Rapides Parish budget for 2027?'
-
-  // An empty question stays put.
-  await ask.getByRole('button', { name: 'Ask' }).click()
-  await expect(page).toHaveURL(/\/\?place=rapides-parish$/)
-  await expect(ask.getByRole('searchbox')).toBeFocused()
-
-  await ask.getByRole('searchbox').fill(`  ${question}  `)
-  await ask.getByRole('searchbox').press('Enter')
-  await expect(page).toHaveURL(/\/ask\?q=.+&place=rapides-parish$/)
-  expect(new URL(page.url()).searchParams.get('q')).toBe(question)
-  await expect(page.locator('h1')).toHaveText('Ask Louisiana public records')
-  await expect(page.getByLabel('Your question')).toHaveValue(question)
-  await expect(
-    page.getByText('Answering from Rapides Parish receipts'),
-  ).toBeVisible()
-  // The question is already out. No second press on Ask.
-  await expect(page.getByText('Checking official records…')).toBeVisible()
+  const ask = page.getByRole('banner').getByText('Ask')
+  await ask.click()
+  const input = page.getByLabel('Your question')
+  await input.fill('What did the parish budget for roads?')
+  await page.keyboard.press('Escape')
+  await ask.click()
+  await expect(input).toHaveValue('What did the parish budget for roads?')
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Ask', exact: true })
+    .click()
+  await expect(page.getByTestId('ask-pending')).toBeVisible()
   await expect.poll(() => actions.length).toBe(1)
-  const sent = JSON.parse(actions[0]) as {
-    udfPath: string
-    args: Array<Record<string, unknown>>
-  }
-  expect(sent.udfPath).toBe('ask:ask')
-  expect(sent.args[0]).toMatchObject({
-    question,
-    jurisdictionSlug: 'rapides-parish',
-  })
-  await page.waitForTimeout(500)
-  expect(actions).toHaveLength(1)
+  expect(actions[0]).toContain('rapides-parish')
 })
 
+test('a receipt opens its quotes and asks about this record', async ({
+  page,
+}) => {
+  const actions = await holdActions(page)
+  const path = await firstReceiptPath(page)
+  await page.goto(path)
+  const proof = page.getByRole('region', { name: 'Evidence' })
+  await expect(proof.locator('blockquote').first()).toBeVisible()
+  for (const q of await proof.locator('blockquote').allTextContents())
+    expect(q).not.toMatch(/^“\s*\|/)
+  await page.getByText('Ask about this record').click()
+  await page
+    .getByRole('dialog')
+    .getByText('What else is in this record?')
+    .click()
+  await expect(page.getByTestId('ask-pending')).toBeVisible()
+  await expect.poll(() => actions.length).toBe(1)
+  expect(actions[0]).toContain('ask:askAboutReceipt')
+  expect(actions[0]).toContain(path.split('/').at(-1))
+})
 test('/ask?q= fills the box, and a question too short to ask waits', async ({
   page,
 }) => {
@@ -405,10 +323,8 @@ test('/ask?q= fills the box, and a question too short to ask waits', async ({
 
   // A question the router reads as a number still fills the box as text.
   await page.goto('/ask?q=2026&place=louisiana')
-  await expect(page.getByLabel('Your question')).toHaveValue('2026')
-  await expect(
-    page.getByText('Answering from statewide receipts'),
-  ).toBeVisible()
+  await expect(page.locator('.ask-question')).toHaveText('2026')
+  await expect(page.locator('.ask-scope')).toBeVisible()
   await expect.poll(() => actions.length).toBe(1)
 
   // Dropping the place drops the linked question, so nothing is asked twice.
@@ -416,47 +332,6 @@ test('/ask?q= fills the box, and a question too short to ask waits', async ({
   await expect(page).toHaveURL(/\/ask$/)
   await page.waitForTimeout(500)
   expect(actions).toHaveLength(1)
-})
-
-const VIOLET = 'rgb(91, 58, 158)'
-const WHITE = 'rgb(255, 255, 255)'
-
-test('a Major receipt stands out by its surface and tag, with no side stripe', async ({
-  page,
-}) => {
-  await page.goto('/')
-  // The feed runs hottest first, so a Major receipt leads it.
-  const major = page.locator('#receipts article[data-major="true"]').first()
-  await expect(major).toBeVisible({ timeout: 20_000 })
-  await expect(major).toHaveCSS('background-color', 'rgb(250, 248, 255)')
-  await expect(major).toHaveCSS('border-left-width', '1px')
-  await expect(major).toHaveCSS('border-color', 'rgb(221, 210, 242)')
-  expect(
-    await major.evaluate((card) => getComputedStyle(card).boxShadow),
-  ).not.toContain('inset')
-  const tag = major.locator('.chip').first()
-  await expect(tag).toHaveText('Major')
-  await expect(tag).toHaveCSS('background-color', VIOLET)
-  await expect(tag).toHaveCSS('color', WHITE)
-
-  // Every other receipt stays white with a grey border and no Major tag.
-  const regular = page.locator('#receipts article:not([data-major])').first()
-  for (const place of [
-    'rapides-parish',
-    'lafayette-parish',
-    'east-baton-rouge-parish',
-    'louisiana',
-  ]) {
-    await page.goto(`/?place=${place}`)
-    await expect(
-      page.locator('#receipts a[href^="/receipt/"]').first(),
-    ).toBeVisible({ timeout: 20_000 })
-    if ((await regular.count()) > 0) break
-  }
-  await expect(regular).toBeVisible()
-  await expect(regular).toHaveCSS('background-color', WHITE)
-  await expect(regular).toHaveCSS('border-color', 'rgb(229, 231, 235)')
-  await expect(regular.getByText('Major', { exact: true })).toHaveCount(0)
 })
 
 test('Back returns to the filtered home page a reader came from', async ({
@@ -483,282 +358,101 @@ test('Back goes home from a deep link to a receipt or a tracker', async ({
     await expect(back).toHaveAttribute('href', '/')
     await back.click()
     await expect(tab).toHaveURL(/\/$/)
-    await expect(tab.locator('h1')).toContainText('Understand what Louisiana')
+    await expect(tab.locator('h1')).toContainText('What’s happening')
     await tab.close()
   }
 })
 
-test('the home feed shows every receipt with no routine toggle', async ({
-  page,
-}) => {
-  await page.goto('/')
-  const receipts = page.locator('#receipts')
-  await expect(receipts.locator('a[href^="/receipt/"]').first()).toBeVisible({
-    timeout: 20_000,
-  })
-  await expect(page.getByText('Show routine filings')).toHaveCount(0)
-  await expect(page.getByRole('checkbox')).toHaveCount(0)
-})
-
-test('a receipt page offers Ask about this record', async ({ page }) => {
-  const path = await firstReceiptPath(page)
-  await page.goto(path)
-  const ask = page.getByTestId('inline-ask')
-  await expect(
-    ask.getByRole('heading', { name: 'Ask about this record' }),
-  ).toBeVisible()
-  await expect(
-    ask.getByRole('button', { name: 'What else is in this record?' }),
-  ).toBeVisible()
-  await expect(
-    ask.getByRole('button', { name: 'Who pays for this?' }),
-  ).toHaveCount(0)
-  await expect(ask.getByRole('button', { name: 'Ask' })).toBeDisabled()
-})
-
-test('a receipt starter shows a spinner while Ask checks the record', async ({
-  page,
-}) => {
+test('a tracker opens Ask with its own records in scope', async ({ page }) => {
   const actions = await holdActions(page)
-  const path = await firstReceiptPath(page)
-  await page.goto(path)
-  const ask = page.getByTestId('inline-ask')
-  const starter = ask.getByRole('button', {
-    name: 'What else is in this record?',
-  })
-  await starter.click()
-  await expect.poll(() => actions.length).toBe(1)
-  expect(actions[0]).toContain('ask:askAboutReceipt')
-  const button = ask.getByRole('button', { name: 'Asking' })
-  await expect(button).toBeDisabled()
-  await expect(button).toHaveAttribute('aria-busy', 'true')
-  await expect(button.locator('.spinner')).toBeVisible()
-  // The button stays violet, not the grey of a plain disabled button.
-  await expect(button).toHaveCSS('background-color', 'rgb(91, 58, 158)')
-  const pending = ask.getByTestId('ask-pending')
-  await expect(pending.getByText('Checking the official record…')).toBeVisible()
-  await expect(pending.locator('.spinner')).toBeVisible()
-  await expect(starter).toBeDisabled()
-})
-
-test('/ask shows its starters and a spinner while a question is out', async ({
-  page,
-}) => {
-  const actions = await holdActions(page)
-  await page.goto('/ask')
-  await expect(
-    page.getByText('Answers come only from official records on file.'),
-  ).toBeVisible()
-  const ask = page.getByRole('button', { name: 'Ask', exact: true })
-  const box = await ask.boundingBox()
-  await page
-    .getByRole('button', { name: 'Who got the biggest tax breaks recently?' })
-    .click()
-  await expect.poll(() => actions.length).toBe(1)
-  const busy = page.getByRole('button', { name: 'Asking' })
-  await expect(busy.locator('.spinner')).toBeVisible()
-  // The button keeps its size while it spins.
-  const busyBox = await busy.boundingBox()
-  expect(busyBox?.width).toBeCloseTo(box?.width ?? 0, 0)
-  expect(busyBox?.height).toBeCloseTo(box?.height ?? 0, 0)
-  await expect(page.getByText('Checking official records…')).toBeVisible()
-  await expect(
-    page.getByTestId('ask-pending').locator('.spinner'),
-  ).toBeVisible()
-})
-
-test('the proof quotes the record with no badge and no table pipes', async ({
-  page,
-}) => {
-  const path = await firstReceiptPath(page)
-  await page.goto(path)
-  const proof = page.getByRole('region', { name: 'The proof' })
-  await expect(
-    proof.getByText('Quoted directly from the official record.'),
-  ).toBeVisible({ timeout: 20_000 })
-  await expect(page.getByText('Verified', { exact: true })).toHaveCount(0)
-  for (const quote of await proof.locator('blockquote').allTextContents()) {
-    expect(quote).not.toMatch(/^“\s*\|/)
-  }
-})
-
-test('a tracker page offers Ask about this story', async ({ page }) => {
   await page.goto('/tracker/louisiana-utility-bill-hikes')
-  const ask = page.getByTestId('inline-ask')
-  await expect(
-    ask.getByRole('heading', { name: 'Ask about this story' }),
-  ).toBeVisible({ timeout: 20_000 })
-  await ask.getByLabel('Your question').fill('What is the latest?')
-  await expect(ask.getByRole('button', { name: 'Ask' })).toBeEnabled()
+  await page.getByRole('button', { name: 'Ask about this story' }).click()
+  const ask = page.getByRole('dialog', { name: 'Ask Public Parish' })
+  await ask.getByRole('button', { name: 'What is the latest?' }).click()
+  await expect.poll(() => actions.length).toBe(1)
+  const sent = JSON.parse(actions[0]) as {
+    udfPath: string
+    args: Array<Record<string, unknown>>
+  }
+  expect(sent.udfPath).toBe('ask:askAboutTracker')
+  expect(sent.args[0]).toMatchObject({
+    trackerSlug: 'louisiana-utility-bill-hikes',
+  })
+  await page.keyboard.press('Escape')
+  await expect(ask).toBeHidden()
+  await expect(page).toHaveURL(/tracker\/louisiana-utility-bill-hikes$/)
 })
 
-test('the home alert form picks Instant, Weekly, or Both, starting on Both', async ({
+test('/following can include parishes with no receipts and limits each signup to 13 picks', async ({
+  page,
+}) => {
+  await page.goto('/following?place=st-tammany-parish')
+  await expect(page.getByText(/No records yet/)).toBeVisible()
+  await page.getByRole('button', { name: 'Edit places and trackers' }).click()
+  const picker = page.getByRole('dialog', { name: 'Places and trackers' })
+  const search = picker.getByRole('searchbox')
+  await search.fill('saint tammany')
+  await expect(
+    picker.getByRole('checkbox', { name: /^St\. Tammany Parish/ }),
+  ).toBeChecked()
+  await search.fill('Winn')
+  await picker.getByRole('checkbox', { name: /^Winn Parish/ }).check()
+  await search.clear()
+  const parishes = picker.getByRole('group', { name: 'Parishes' })
+  await expect(parishes.getByRole('checkbox')).toHaveCount(64)
+  for (let i = 0; i < 11; i++) {
+    await parishes.getByRole('checkbox').nth(i).check()
+  }
+  await expect(parishes.getByRole('checkbox', { checked: true })).toHaveCount(
+    13,
+  )
+  await expect(parishes.getByRole('checkbox').nth(11)).toBeDisabled()
+  await parishes.getByRole('checkbox').first().uncheck()
+  await expect(parishes.getByRole('checkbox').nth(11)).toBeEnabled()
+  await picker.getByRole('button', { name: /^Done/ }).click()
+  await expect(
+    page.getByRole('button', { name: 'Remove Winn Parish' }),
+  ).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Send code' })).toBeEnabled()
+})
+
+test('/following keeps the tracker when switching to all Louisiana and offers three cadences', async ({
   page,
 }) => {
   const actions = await holdActions(page)
-  await page.goto('/')
-  const form = page.locator('form').filter({
-    has: page.getByTestId('alert-summary'),
-  })
-  await expect(form.getByTestId('alert-summary')).toHaveText(
-    'For All Louisiana · Instant + weekly',
+  await page.goto(
+    '/following?place=lafayette-parish&tracker=louisiana-utility-bill-hikes',
   )
-  // The choices stay folded away until the reader asks for them.
-  await expect(form.getByRole('group', { name: 'How often' })).toHaveCount(0)
-  await form.getByRole('button', { name: 'Change' }).click()
-  const often = form.getByRole('group', { name: 'How often' })
+  const often = page.getByRole('group', { name: 'How often' })
   await expect(often.getByRole('radio')).toHaveCount(3)
   await expect(often.getByRole('radio', { name: /^Both/ })).toBeChecked()
   await often.getByText('Weekly', { exact: true }).click()
-  await expect(often.getByRole('radio', { name: /^Weekly/ })).toBeChecked()
-  await expect(form.getByTestId('alert-summary')).toHaveText(
-    'For All Louisiana · Weekly roundup',
-  )
-  await form.getByLabel('Email address').fill('resident@example.com')
-  await form.getByRole('button', { name: 'Get alerts' }).click()
+  await page.getByRole('button', { name: 'Edit places and trackers' }).click()
+  const picker = page.getByRole('dialog', { name: 'Places and trackers' })
+  await picker.getByRole('checkbox', { name: /^All Louisiana/ }).check()
+  await picker.getByRole('button', { name: /^Done/ }).click()
+  await expect(
+    page.getByRole('button', { name: 'Remove Lafayette Parish' }),
+  ).toHaveCount(0)
+  await expect(
+    page.getByRole('button', { name: 'Remove All Louisiana' }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: 'Remove Utility bills' }),
+  ).toBeVisible()
+  await page.getByLabel('Email address').fill('resident@example.com')
+  await page.getByRole('button', { name: 'Send code' }).click()
   await expect.poll(() => actions.length).toBe(1)
   const sent = JSON.parse(actions[0]) as {
     udfPath: string
     args: Array<Record<string, unknown>>
   }
   expect(sent.udfPath).toBe('email/subscriptions:requestEmailFollow')
-  expect(sent.args[0]).toMatchObject({ cadence: 'weekly' })
-})
-
-test('the home alert card names its place and can change it', async ({
-  page,
-}) => {
-  const actions = await holdActions(page)
-  await page.goto('/')
-  const card = page.locator('section').filter({
-    has: page.getByRole('heading', { name: /Get an email when/ }),
-  })
-  await expect(card.getByTestId('alert-summary')).toContainText('All Louisiana')
-  await card.getByRole('button', { name: 'Change' }).click()
-  const places = card.getByRole('group', { name: 'Send alerts for' })
-  await expect(places.getByRole('button')).toHaveText([
-    'All Louisiana',
-    'Statewide',
-    'Lafayette Parish',
-    'Rapides Parish',
-    'East Baton Rouge Parish',
-  ])
-  await expect(
-    card.getByRole('link', { name: 'Pick trackers' }),
-  ).toHaveAttribute('href', '/following')
-  await places.getByRole('button', { name: 'Lafayette Parish' }).click()
-  await expect(card.getByRole('heading')).toHaveText(
-    'Get an email when something big drops in Lafayette Parish.',
-  )
-  await expect(card.getByTestId('alert-summary')).toContainText(
-    'Lafayette Parish',
-  )
-  await card.getByLabel('Email address').fill('resident@example.com')
-  await card.getByRole('button', { name: 'Get alerts' }).click()
-  await expect.poll(() => actions.length).toBe(1)
-  const sent = JSON.parse(actions[0]) as {
-    args: Array<Record<string, unknown>>
-  }
   expect(sent.args[0]).toMatchObject({
-    targetType: 'jurisdiction',
-    targetKey: 'lafayette-parish',
+    targetType: 'tracker',
+    targetKey: 'louisiana-utility-bill-hikes',
+    cadence: 'weekly',
   })
-})
-
-test('a parish with no receipts yet shows its alert signup in place of receipts', async ({
-  page,
-}) => {
-  const errors = watchErrors(page)
-  const actions = await holdActions(page)
-  await page.goto('/')
-  const hero = page.getByRole('region', { name: 'Introduction' })
-  await hero.getByRole('button', { name: TRIGGER_ALL }).click()
-  const picker = page.getByRole('dialog', { name: 'Choose your parish' })
-  const search = picker.getByPlaceholder('Search all 64 Louisiana parishes…')
-  await search.fill('st tammany')
-  await search.press('Enter')
-  await expect(picker).toHaveCount(0)
-  await expect(page).toHaveURL(/place=st-tammany-parish/)
-
-  const receipts = page.locator('#receipts')
-  await expect(receipts.getByText('Showing St. Tammany Parish')).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Receipts' })).toHaveCount(0)
-  const card = page.locator('section').filter({
-    has: page.getByRole('heading', {
-      name: 'No records from St. Tammany Parish yet. Get an email when we add it.',
-    }),
-  })
-  await expect(card.getByTestId('alert-summary')).toContainText(
-    'St. Tammany Parish',
-  )
-  await card.getByLabel('Email address').fill('resident@example.com')
-  await card.getByRole('button', { name: 'Get alerts' }).click()
-  await expect.poll(() => actions.length).toBe(1)
-  const sent = JSON.parse(actions[0]) as {
-    args: Array<Record<string, unknown>>
-  }
-  expect(sent.args[0]).toMatchObject({
-    targetType: 'jurisdiction',
-    targetKey: 'st-tammany-parish',
-  })
-
-  // Its question goes to all of Louisiana, since it has no receipts.
-  await hero.getByLabel('Ask a question').fill('What is new with roads?')
-  await hero.getByRole('button', { name: 'Ask' }).click()
-  await expect(page).toHaveURL(/\/ask\?q=/)
-  await expect(page).not.toHaveURL(/place=/)
-  expect(errors).toEqual([])
-})
-
-test('/following can add a parish with no receipts yet', async ({ page }) => {
-  await page.goto('/following?place=st-tammany-parish')
-  const places = page.getByRole('group', { name: 'Places' })
-  await expect(
-    places.getByRole('checkbox', { name: /^St\. Tammany Parish/ }),
-  ).toBeChecked()
-  await expect(places.getByText('No records yet.')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Get alerts' })).toBeEnabled()
-
-  const add = page.getByLabel('Don’t see your parish?')
-  await add.selectOption('winn-parish')
-  await expect(
-    places.getByRole('checkbox', { name: /^Winn Parish/ }),
-  ).toBeChecked()
-
-  // One signup saves 13 picks at most, so a 14th turns the button off.
-  for (const parish of [
-    'acadia',
-    'allen',
-    'ascension',
-    'assumption',
-    'avoyelles',
-    'beauregard',
-    'bienville',
-    'bossier',
-    'caddo',
-    'calcasieu',
-    'caldwell',
-  ]) {
-    await add.selectOption(`${parish}-parish`)
-  }
-  await expect(places.getByRole('checkbox', { checked: true })).toHaveCount(13)
-  await expect(page.getByRole('button', { name: 'Get alerts' })).toBeEnabled()
-  await add.selectOption('cameron-parish')
-  await expect(page.getByRole('button', { name: 'Get alerts' })).toBeDisabled()
-  await expect(
-    page.getByText('Pick up to 13 places and trackers at a time.'),
-  ).toBeVisible()
-})
-
-test('/following offers all three cadences and starts on Both', async ({
-  page,
-}) => {
-  await page.goto('/following')
-  const often = page.getByRole('group', { name: 'How often' })
-  await expect(often.getByRole('radio')).toHaveCount(3)
-  await expect(
-    often.getByRole('radio', { name: 'Both (instant + weekly roundup)' }),
-  ).toBeChecked()
 })
 
 test('tracker artwork falls back from responsive width to full-size original to drawn cover', async ({

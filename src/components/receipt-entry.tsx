@@ -1,103 +1,129 @@
 import { Link } from '@tanstack/react-router'
-
-import { formatAmountShort, formatTimestamp } from '../lib/format'
+import { useState } from 'react'
+import { formatTimestamp } from '../lib/format'
 import {
-  CATEGORY_LABELS,
-  PLACE_SHORT,
+  PLACE_LABELS,
   STATUS_LABELS,
   describeDeadline,
-  heatTag,
-  isMajor,
   localToday,
 } from '../lib/labels'
-import type { PublicReceiptCard } from '../lib/types'
+import type { PublicReceipt } from '../lib/types'
+import { Quote } from '../features/receipt/proof'
+import { Bookmark } from './bookmarks'
+import { Icon } from './icon'
 
-export function HeatTag({ score }: { score: number }) {
-  const tag = heatTag(score)
-  if (!tag) return null
+export function Headline({ text }: { text: string }) {
   return (
-    <span className={tag.tone === 'alert' ? 'chip chip-major' : 'chip'}>
-      {tag.label}
-    </span>
+    <>
+      {text
+        .split(
+          /(\$[\d,]+(?:\.\d+)?(?: (?:billion|million|thousand)|[BMK])?|[\d.]+(?:-mill\b|%))/gi,
+        )
+        .map((s, j) =>
+          j % 2 ? (
+            <span key={j} className="text-violet">
+              {s}
+            </span>
+          ) : (
+            s
+          ),
+        )}
+    </>
+  )
+}
+export function Stamp({
+  receipt,
+  showStatus = false,
+}: {
+  receipt: PublicReceipt
+  showStatus?: boolean
+}) {
+  return (
+    <p className="receipt-stamp">
+      {PLACE_LABELS[receipt.jurisdictionSlug]} <span>·</span>{' '}
+      {formatTimestamp(receipt.publishedAt)}
+      {showStatus && (
+        <>
+          {' '}
+          <span>·</span> {STATUS_LABELS[receipt.status]}
+        </>
+      )}
+    </p>
+  )
+}
+function Evidence({ receipt }: { receipt: PublicReceipt }) {
+  if (!receipt.citations.length) return <p>The record is unavailable.</p>
+  const amount = receipt.headline.match(/\$[\d,.]+/)?.[0]
+  const index = amount
+    ? Math.max(
+        0,
+        receipt.citations.findIndex((c) => c.quote.includes(amount)),
+      )
+    : 0
+  return (
+    <div className="excerpt">
+      <Quote citation={receipt.citations[index]} />
+      <Link
+        className="paper-link"
+        to="/receipt/$slug"
+        params={{ slug: receipt.slug }}
+      >
+        Full receipt <Icon name="go" />
+      </Link>
+    </div>
   )
 }
 
-// One receipt in a feed: where and what, the headline, the dollars, and
-// when. The headline link covers the whole card. A Major receipt gets a
-// lavender surface, a solid purple tag in front, and a white dollar badge.
-export function ReceiptEntry({ receipt }: { receipt: PublicReceiptCard }) {
-  const amount = receipt.moneyImpact.amountUsd
-  const major = isMajor(receipt.citizenHeatScore)
-  const status = STATUS_LABELS[receipt.status]
-  // The date only. The receipt page carries the action.
+export function ReceiptEntry({ receipt }: { receipt: PublicReceipt }) {
+  const [open, setOpen] = useState(false)
   const deadline = describeDeadline(
     { date: receipt.nextDeadline.date },
     localToday(),
   )
+  const detail = receipt.tldrBullets.find(
+    (line, j) => j > 0 && line.length <= 165 && line !== receipt.headline,
+  )
   return (
-    <article
-      className={`card card-link relative ${major ? 'card-major' : ''} flex h-full flex-col p-5 has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-offset-2 has-[a:focus-visible]:outline-violet`}
-      data-major={major ? 'true' : undefined}
-    >
-      <div className="flex flex-wrap items-center gap-2">
-        {major ? <HeatTag score={receipt.citizenHeatScore} /> : null}
-        <span className="chip">
-          {PLACE_SHORT[receipt.jurisdictionSlug]} ·{' '}
-          {CATEGORY_LABELS[receipt.category]}
-        </span>
-        {major ? null : <HeatTag score={receipt.citizenHeatScore} />}
-      </div>
-      <div className="mt-3 flex flex-col items-start gap-3 sm:flex-row sm:justify-between sm:gap-5">
-        <h3 className="text-[18px] leading-[1.3] font-[650] tracking-[-0.02em] lg:text-[19px]">
-          <Link
-            className="text-ink no-underline outline-none after:absolute after:inset-0 after:rounded-(--radius-card)"
-            params={{ slug: receipt.slug }}
-            to="/receipt/$slug"
-          >
-            {receipt.headline}
-          </Link>
-        </h3>
-        {amount === undefined ? null : (
-          <span className={`money flex-none ${major ? 'money-major' : ''}`}>
-            {formatAmountShort(amount)}
-          </span>
-        )}
-      </div>
-      <p className="mt-auto flex flex-wrap items-center justify-between gap-x-4 gap-y-1 pt-4 text-[14px] text-ink-soft">
-        {deadline?.kind === 'upcoming' ? (
-          <span className="font-[550] text-amber">
-            {status} · {deadline.text}
-          </span>
-        ) : (
-          <span>
-            {deadline
-              ? deadline.text
-              : `${status} · ${formatTimestamp(receipt.publishedAt)}`}
-          </span>
-        )}
-        <span aria-hidden="true" className="font-[550] text-violet">
-          View receipt →
-        </span>
-      </p>
+    <article className="receipt-row">
+      <Stamp receipt={receipt} />
+      <Bookmark slug={receipt.slug} />
+      <h3>
+        <Link to="/receipt/$slug" params={{ slug: receipt.slug }}>
+          <Headline text={receipt.headline} />
+        </Link>
+      </h3>
+      {deadline?.kind === 'upcoming' ? (
+        <p className="text-amber">{deadline.text}</p>
+      ) : detail ? (
+        <p className="receipt-line">{detail}</p>
+      ) : null}
+      <button
+        className="paper-link evidence-toggle"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+      >
+        {open ? 'Hide evidence' : 'See evidence'}
+        <Icon name="down" />
+      </button>
+      {open && <Evidence receipt={receipt} />}
     </article>
   )
 }
 
 export function EntryPlaceholders({
-  count = 4,
-  className = 'grid gap-4 lg:grid-cols-2',
+  count = 3,
+  className = 'grid gap-5',
 }: {
   count?: number
   className?: string
 }) {
   return (
     <div aria-busy="true" aria-label="Loading receipts" className={className}>
-      {Array.from({ length: count }, (_, index) => (
-        <div className="card p-5" key={index}>
-          <div className="skeleton h-6 w-40" />
-          <div className="skeleton mt-4 h-5 w-full" />
-          <div className="skeleton mt-2 h-5 w-2/3" />
-          <div className="skeleton mt-5 h-4 w-48" />
+      {Array.from({ length: count }, (_, i) => (
+        <div className="border-b border-line py-6" key={i}>
+          <div className="skeleton h-5 w-40" />
+          <div className="skeleton mt-4 h-6 w-full" />
+          <div className="skeleton mt-3 h-5 w-2/3" />
         </div>
       ))}
     </div>

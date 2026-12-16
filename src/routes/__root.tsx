@@ -5,7 +5,8 @@ import { BOOT_ROUTE_SCRIPT, BootShell } from '../components/boot-shell'
 import { NotFound } from '../components/site-shell'
 import ConvexProvider from '../integrations/convex/provider'
 
-import interFontUrl from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url'
+import { AskProvider } from '../features/ask/ask-provider'
+import paperFontUrl from '@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2?url'
 import appCss from '../styles.css?url'
 
 const convexOrigin = (() => {
@@ -32,7 +33,7 @@ export const Route = createRootRoute({
       {
         name: 'viewport',
         content:
-          'width=device-width, initial-scale=1, interactive-widget=resizes-content',
+          'width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content',
       },
       {
         title:
@@ -45,7 +46,7 @@ export const Route = createRootRoute({
       },
       {
         name: 'theme-color',
-        content: '#FFFFFF',
+        content: '#e8dbf9',
       },
       {
         property: 'og:type',
@@ -130,7 +131,7 @@ export const Route = createRootRoute({
         rel: 'preload',
         as: 'font',
         type: 'font/woff2',
-        href: interFontUrl,
+        href: paperFontUrl,
         crossOrigin: 'anonymous',
       },
       {
@@ -176,7 +177,7 @@ function RootDocument({ children }: { children: React.ReactNode }) {
       <body>
         {mounted ? (
           <ConvexProvider>
-            {children}
+            <AskProvider>{children}</AskProvider>
             <Suspense>
               <Devtools />
             </Suspense>

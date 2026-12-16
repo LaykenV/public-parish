@@ -1,3 +1,4 @@
+import { Link } from '@tanstack/react-router'
 import { useMutation } from 'convex/react'
 import { ConvexError } from 'convex/values'
 import { useState } from 'react'
@@ -37,20 +38,27 @@ export function UnsubscribePage({ token }: { token: string }) {
   }
 
   return (
-    <>
-      <PageTitle>Stop Public Parish email</PageTitle>
+    <div className="mx-auto max-w-[580px]">
+      <PageTitle>
+        {result === true
+          ? 'You’ve unsubscribed'
+          : result === false
+            ? 'This link has expired'
+            : 'Stop all email alerts?'}
+      </PageTitle>
       {result === true ? (
         <p className="reading mt-4" role="status">
-          You are unsubscribed. Public Parish will not email you.
+          Public Parish will no longer email you.
         </p>
       ) : result === false ? (
         <p className="reading mt-4" role="status">
-          This link has expired. Use the link in your newest email.
+          Use the link in your newest Public Parish email.
         </p>
       ) : (
         <>
           <p className="lede mt-4">
-            Press the button to stop every alert and roundup.
+            This removes every place and tracker you follow. You’ll stop getting
+            instant alerts and the Monday roundup.
           </p>
           <button
             className="btn btn-primary mt-8 w-full sm:w-auto"
@@ -58,7 +66,7 @@ export function UnsubscribePage({ token }: { token: string }) {
             onClick={() => void press()}
             type="button"
           >
-            Unsubscribe from all email
+            {busy ? 'Unsubscribing…' : 'Unsubscribe from all email'}
           </button>
           {error ? (
             <p className="mt-3 text-[15px] font-[550] text-alert" role="alert">
@@ -67,6 +75,9 @@ export function UnsubscribePage({ token }: { token: string }) {
           ) : null}
         </>
       )}
-    </>
+      <Link className="link-quiet mt-5" to="/">
+        Back to Public Parish
+      </Link>
+    </div>
   )
 }

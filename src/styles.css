@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import './paper.css';
 @import './features/home/home-hero.css';
 
 /* Latin subset only, served from this site. */
@@ -11,18 +12,27 @@
     format('woff2-variations');
 }
 
+@font-face {
+  font-family: 'DM Sans';
+  font-weight: 100 1000;
+  font-display: swap;
+  src: url('@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2')
+    format('woff2');
+}
+
 @theme {
-  --color-canvas: #ffffff;
-  --color-surface: #f8f8fb;
-  --color-line: #e5e7eb;
-  --color-line-strong: #d3d5dd;
-  --color-ink: #1f1b2e;
-  --color-ink-soft: #5f5b6c;
+  --color-on-violet: #fffcff;
+  --color-canvas: #fffcff;
+  --color-surface: #f6effb;
+  --color-line: #46245626;
+  --color-line-strong: #c7b8d6;
+  --color-ink: #281539;
+  --color-ink-soft: #63556e;
   /* Pelican purple, from the logo. */
-  --color-violet: #5b3a9e;
-  --color-violet-deep: #47297f;
-  --color-violet-tint: #f3effb;
-  --color-violet-line: #ddd2f2;
+  --color-violet: #6132a3;
+  --color-violet-deep: #54248f;
+  --color-violet-tint: #ede1fc;
+  --color-violet-line: #d7c3f2;
   --color-verified: #1e6b4a;
   --color-verified-tint: #e8f5ee;
   --color-amber: #8a5a0b;
@@ -30,7 +40,7 @@
   --color-alert: #b3261e;
   --color-alert-tint: #fcecea;
 
-  --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-sans: 'DM Sans', ui-sans-serif, system-ui, sans-serif;
 
   --radius-card: 16px;
   --radius-control: 12px;
@@ -148,57 +158,6 @@
     box-shadow: var(--shadow-card);
   }
 
-  /* A filled panel with no border: metrics, signup, the money callout. */
-  .panel {
-    border-radius: var(--radius-card);
-    background: var(--color-surface);
-  }
-
-  .panel-violet {
-    border-radius: var(--radius-card);
-    background: var(--color-violet-tint);
-  }
-
-  /* A Major receipt (heat 80 or more) in a feed: a faint lavender surface
-     and a lavender hairline. Every other receipt stays white with a grey
-     border, so the hot ones stand out without a stripe. */
-  .card-major {
-    border-color: var(--color-violet-line);
-    background: #faf8ff;
-  }
-
-  /* Grey chips would sink into the lavender, so they turn white here. */
-  .card-major .chip:not(.chip-major) {
-    background: #fff;
-    box-shadow: inset 0 0 0 1px var(--color-violet-line);
-  }
-
-  /* A card that is one link. It lifts a little on hover. */
-  .card-link {
-    display: block;
-    color: var(--color-ink);
-    text-decoration: none;
-    transition:
-      border-color 160ms ease,
-      box-shadow 160ms ease,
-      translate 160ms ease;
-  }
-
-  @media (hover: hover) {
-    .card-link:hover,
-    .card:has(> .card-cover:hover) {
-      border-color: var(--color-violet-line);
-      box-shadow: var(--shadow-lift);
-    }
-
-    .card-major.card-link:hover {
-      border-color: color-mix(in oklab, var(--color-violet) 38%, #ffffff);
-      box-shadow:
-        0 2px 4px rgb(91 58 158 / 6%),
-        0 14px 32px -10px rgb(91 58 158 / 26%);
-    }
-  }
-
   /* A row in a list split by hairlines, with no box around it. On hover the
      title turns violet and the arrow moves a little to the right. */
   .row-link {
@@ -247,7 +206,7 @@
 
   .btn-primary {
     background: var(--color-violet);
-    color: #fff;
+    color: var(--color-on-violet);
   }
 
   .btn-primary:not(:disabled):hover {
@@ -280,7 +239,7 @@
      label hides in place and a spinner sits on top of it. */
   .btn-primary[aria-busy='true']:disabled {
     background: var(--color-violet);
-    color: #fff;
+    color: var(--color-on-violet);
   }
 
   .btn-busy-label {
@@ -331,7 +290,7 @@
     min-height: 48px;
     border: 1px solid var(--color-line-strong);
     border-radius: var(--radius-control);
-    background: #fff;
+    background: var(--color-canvas);
     padding: 10px 14px;
     color: var(--color-ink);
     font-size: 17px;
@@ -376,78 +335,7 @@
   .pill[aria-pressed='true'] {
     border-color: var(--color-violet);
     background: var(--color-violet);
-    color: #fff;
-  }
-
-  /* A smaller pill for the topic row. The ::after keeps a 44px touch area. */
-  .topic-chip {
-    position: relative;
-    display: inline-flex;
-    min-height: 36px;
-    flex: none;
-    align-items: center;
-    gap: 7px;
-    border: 1px solid var(--color-line);
-    border-radius: 999px;
-    padding: 0 12px;
-    background: var(--color-canvas);
-    color: var(--color-ink);
-    font-size: 14px;
-    font-weight: 550;
-    white-space: nowrap;
-    transition:
-      background-color 140ms ease,
-      border-color 140ms ease;
-  }
-
-  .topic-chip::after {
-    position: absolute;
-    inset: -4px 0;
-    content: '';
-  }
-
-  @media (hover: hover) {
-    .topic-chip:hover {
-      border-color: var(--color-violet-line);
-      background: var(--color-violet-tint);
-    }
-  }
-
-  .topic-chip[aria-pressed='true'] {
-    border-color: var(--color-violet);
-    background: var(--color-violet);
-    color: #fff;
-  }
-
-  /* A place choice inside the home alert card. White on the lavender
-     panel, filled violet when picked. */
-  .scope-pill {
-    display: inline-flex;
-    min-height: 44px;
-    align-items: center;
-    border: 1px solid var(--color-violet-line);
-    border-radius: 999px;
-    padding: 0 15px;
-    background: var(--color-canvas);
-    color: var(--color-ink);
-    font-size: 14.5px;
-    font-weight: 560;
-    white-space: nowrap;
-    transition:
-      background-color 140ms ease,
-      border-color 140ms ease;
-  }
-
-  @media (hover: hover) {
-    .scope-pill:hover {
-      border-color: var(--color-violet);
-    }
-  }
-
-  .scope-pill[aria-pressed='true'] {
-    border-color: var(--color-violet);
-    background: var(--color-violet);
-    color: #fff;
+    color: var(--color-on-violet);
   }
 
   /* The way back, on top of a receipt or a tracker. */
@@ -499,29 +387,6 @@
     white-space: nowrap;
   }
 
-  .chip-violet {
-    background: var(--color-violet-tint);
-    color: var(--color-violet-deep);
-  }
-
-  /* The Major tag: solid purple, so it reads before the grey chips. */
-  .chip-major {
-    background: var(--color-violet);
-    color: #fff;
-    font-weight: 620;
-    letter-spacing: 0.01em;
-  }
-
-  .chip-verified {
-    background: var(--color-verified-tint);
-    color: var(--color-verified);
-  }
-
-  .chip-amber {
-    background: var(--color-amber-tint);
-    color: var(--color-amber);
-  }
-
   /* A dollar figure in a badge. The one place a card shows money. */
   .money {
     display: inline-flex;
@@ -536,14 +401,6 @@
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.01em;
     white-space: nowrap;
-  }
-
-  /* On a Major card: purple figures on white, inside a lavender hairline. */
-  .money-major {
-    background: #fff;
-    box-shadow: inset 0 0 0 1px var(--color-violet-line);
-    color: var(--color-violet);
-    font-weight: 750;
   }
 
   .figure {
@@ -606,7 +463,7 @@
     margin: 0;
     border: 1.5px solid var(--color-line-strong);
     border-radius: 6px;
-    background: #fff;
+    background: var(--color-canvas);
     appearance: none;
   }
 

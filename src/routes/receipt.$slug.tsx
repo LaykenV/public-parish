@@ -1,7 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 
 import { api } from '../../convex/_generated/api'
-import { BackLink } from '../components/back-link'
 import { SiteShell } from '../components/site-shell'
 import { ReceiptPage } from '../features/receipt/receipt-page'
 import { convexClient } from '../integrations/convex/provider'
@@ -40,7 +39,6 @@ function Receipt() {
   const { receipt } = Route.useLoaderData()
   return (
     <SiteShell>
-      <BackLink />
       <ReceiptPage initial={receipt} key={slug} slug={slug} />
     </SiteShell>
   )
