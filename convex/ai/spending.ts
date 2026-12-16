@@ -10,7 +10,13 @@ import type {
   SpendingScope,
 } from '../validators'
 import type { PricedModelId } from './models'
-import { costUsd, pricedModelFor, ratesFor } from './models'
+import {
+  costUsd,
+  ILLUSTRATION_MODEL,
+  IMAGE_OUTPUT_LIMIT,
+  pricedModelFor,
+  ratesFor,
+} from './models'
 import type { ModelUsage } from './types'
 import { PermanentModelError } from './types'
 
@@ -31,7 +37,9 @@ export function reservationMicros(
   if (
     !Number.isSafeInteger(maxCompletionTokens) ||
     maxCompletionTokens < 0 ||
-    maxCompletionTokens > MAX_COMPLETION_TOKENS
+    (modelId === ILLUSTRATION_MODEL
+      ? maxCompletionTokens !== IMAGE_OUTPUT_LIMIT
+      : maxCompletionTokens > MAX_COMPLETION_TOKENS)
   ) {
     throw new Error('Invalid model output bound.')
   }

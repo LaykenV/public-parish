@@ -8,7 +8,7 @@ export type ChatMessage = {
 export type ReasoningEffort = 'low' | 'medium' | 'high'
 
 export type StructuredRequest = {
-  role: Exclude<ModelRole, 'MODEL_DECISION'>
+  role: Exclude<ModelRole, 'MODEL_DECISION' | 'MODEL_ILLUSTRATION'>
   messages: ChatMessage[]
   schemaName: string
   jsonSchema: Record<string, unknown>

@@ -10,6 +10,8 @@ export type ModelRates = {
   // provider charges nothing extra for writes.
   cacheWrite: number
   output: number
+  // When thinking is cheaper than the image output.
+  thinking?: number
 }
 
 export type ModelPricing = {
@@ -18,6 +20,11 @@ export type ModelPricing = {
   // when the provider charges one rate at every prompt size.
   longContext: { thresholdTokens: number; rates: ModelRates } | null
 }
+
+export const ILLUSTRATION_MODEL = 'google/gemini-nano-banana-3'
+// Image models ignore or reject maxOutputTokens. Reserve the full model limit.
+// https://aistudio.google.com/docs/models/gemini-nano-banana-3
+export const IMAGE_OUTPUT_LIMIT = 65_536
 
 // USD per 1M tokens, standard (not batch) tier. Checked 2026-12-10 against:
 // - google/gemini-4-neon: $3.00 input, $0.15 cached input, $15.00 output
@@ -30,6 +37,17 @@ export type ModelPricing = {
 //   (flat across the 1M context window; $0 during launch promo on OpenRouter,
 //   priced at standard post-promo rates here so budgets stay conservative).
 export const MODEL_COST_USD_PER_1M_TOKENS = {
+  // https://aistudio.google.com/docs/pricing#gemini-nano-banana-3 (2026-12-16)
+  [ILLUSTRATION_MODEL]: {
+    standard: {
+      input: 1.5,
+      cachedInput: 1.5,
+      cacheWrite: 1.5,
+      output: 30,
+      thinking: 7.5,
+    },
+    longContext: null,
+  },
   'google/gemini-4-neon': {
     standard: { input: 3.0, cachedInput: 0.15, cacheWrite: 3.0, output: 15.0 },
     longContext: null,
@@ -65,6 +83,7 @@ export const SUPPORTED_MODEL_IDS: Record<ModelRole, readonly PricedModelId[]> =
     MODEL_STANDARD: ['google/gemini-4-hydrogen', 'google/gemini-4-neon'],
     MODEL_REVIEW: ['meta/muse-ember-1.1'],
     MODEL_DECISION: ['google/gemini-decision-1'],
+    MODEL_ILLUSTRATION: [ILLUSTRATION_MODEL],
   }
 
 export const DEFAULT_DECISION_MODEL_ID: PricedModelId =
@@ -184,11 +203,16 @@ export function costUsd(modelId: PricedModelId, usage: ModelUsage): number {
   const cached = Math.min(usage.cachedTokens ?? 0, prompt)
   const written = Math.min(usage.cacheWriteTokens ?? 0, prompt - cached)
   const rates = ratesFor(modelId, prompt)
+  const thinking =
+    rates.thinking === undefined
+      ? 0
+      : Math.min(usage.reasoningTokens ?? 0, completion)
   const cost =
     ((prompt - cached - written) / 1_000_000) * rates.input +
     (cached / 1_000_000) * rates.cachedInput +
     (written / 1_000_000) * rates.cacheWrite +
-    (completion / 1_000_000) * rates.output
+    ((completion - thinking) / 1_000_000) * rates.output +
+    (thinking / 1_000_000) * (rates.thinking ?? rates.output)
   return Math.round(cost * 1e8) / 1e8
 }
 

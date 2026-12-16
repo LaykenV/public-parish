@@ -9,6 +9,7 @@
  */
 
 import type * as ai_chatCompletions from "../ai/chatCompletions.js";
+import type * as ai_images from "../ai/images.js";
 import type * as ai_jsonSchema from "../ai/jsonSchema.js";
 import type * as ai_models from "../ai/models.js";
 import type * as ai_provider from "../ai/provider.js";
@@ -38,6 +39,7 @@ import type * as lib_hashing from "../lib/hashing.js";
 import type * as parishReference from "../parishReference.js";
 import type * as receipts_extractionPrompt from "../receipts/extractionPrompt.js";
 import type * as receipts_heat from "../receipts/heat.js";
+import type * as receipts_illustration from "../receipts/illustration.js";
 import type * as receipts_locators from "../receipts/locators.js";
 import type * as receipts_money from "../receipts/money.js";
 import type * as receipts_pipeline from "../receipts/pipeline.js";
@@ -76,6 +78,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   "ai/chatCompletions": typeof ai_chatCompletions;
+  "ai/images": typeof ai_images;
   "ai/jsonSchema": typeof ai_jsonSchema;
   "ai/models": typeof ai_models;
   "ai/provider": typeof ai_provider;
@@ -105,6 +108,7 @@ declare const fullApi: ApiFromModules<{
   parishReference: typeof parishReference;
   "receipts/extractionPrompt": typeof receipts_extractionPrompt;
   "receipts/heat": typeof receipts_heat;
+  "receipts/illustration": typeof receipts_illustration;
   "receipts/locators": typeof receipts_locators;
   "receipts/money": typeof receipts_money;
   "receipts/pipeline": typeof receipts_pipeline;

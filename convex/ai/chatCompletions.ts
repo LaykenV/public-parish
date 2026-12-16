@@ -150,7 +150,7 @@ export function buildRequestBody(
   }
 }
 
-function requireApiKey(route: 'direct_gemini' | 'openrouter'): string {
+export function requireApiKey(route: 'direct_gemini' | 'openrouter'): string {
   if (route === 'direct_gemini') {
     const key = env.GEMINI_API_KEY?.trim()
     if (!key) {

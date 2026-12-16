@@ -2,15 +2,22 @@ import { parse, ValidationError } from 'convex-helpers/validators'
 import type { GenericValidator } from 'convex/values'
 
 import type { ActionCtx } from '../_generated/server'
-import type { AiCallOutcome, AiRoute, ModelRole } from '../validators'
+import type { AiCallOutcome, AiRoute } from '../validators'
 import {
   fetchChatCompletion,
   fetchDecision,
   resolveWireModelId,
 } from './chatCompletions'
 import type { NormalizedCompletion } from './chatCompletions'
+import { fetchImage } from './images'
 import type { PricedModelId } from './models'
-import { configuredModels, routeForModel, servedModelAllowed } from './models'
+import {
+  configuredModels,
+  ILLUSTRATION_MODEL,
+  IMAGE_OUTPUT_LIMIT,
+  routeForModel,
+  servedModelAllowed,
+} from './models'
 import type { CallLabel, Settlement } from './spending'
 import { reserveModelCall, settleModelCall } from './spending'
 import type {
@@ -35,7 +42,7 @@ const NO_INFERENCE_STATUSES = new Set([400, 401, 403, 404, 413, 422, 425, 429])
 
 export type CompleteStructuredOptions = {
   ctx: ActionCtx
-  label: CallLabel & { role: Exclude<ModelRole, 'MODEL_DECISION'> }
+  label: CallLabel & { role: StructuredRequest['role'] }
   request: Omit<StructuredRequest, 'role'>
   responseValidator: GenericValidator
 }
@@ -132,6 +139,64 @@ export async function completeDecision(
       ),
     }
   }
+}
+
+export async function generateIllustration(
+  ctx: ActionCtx,
+  prompt: string,
+): Promise<Blob> {
+  const route = 'direct_gemini'
+  const role = 'MODEL_ILLUSTRATION'
+  const logId = await reserveModelCall(
+    ctx,
+    { scope: 'sources', role, purpose: 'receipt_illustration' },
+    route,
+    ILLUSTRATION_MODEL,
+    prompt,
+    IMAGE_OUTPUT_LIMIT,
+  )
+  const startedAt = Date.now()
+  let result
+  try {
+    result = await fetchImage(
+      resolveWireModelId(route, ILLUSTRATION_MODEL),
+      prompt,
+    )
+  } catch (error) {
+    await settleModelCall(
+      ctx,
+      logId,
+      thrownSettlement(
+        error,
+        route,
+        ILLUSTRATION_MODEL,
+        Date.now() - startedAt,
+      ),
+    )
+    throw error
+  }
+  const allowed = servedModelAllowed(role, route, result.modelId)
+  const outcome = !allowed
+    ? 'unexpected_model'
+    : result.image
+      ? 'success'
+      : 'missing_content'
+  await settleModelCall(ctx, logId, {
+    outcome,
+    route,
+    requestedModel: ILLUSTRATION_MODEL,
+    servedModel: result.modelId,
+    usage: result.usage,
+    latencyMs: Date.now() - startedAt,
+    requestId: result.requestId,
+    httpStatus: 200,
+    errorDetail: null,
+    noInference: false,
+  })
+  if (!allowed) throw new Error('Unexpected illustration model.')
+  if (!result.image)
+    throw new Error('Expected one complete JPEG or PNG illustration.')
+  return result.image
 }
 
 async function runRoute(

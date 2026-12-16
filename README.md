@@ -29,6 +29,27 @@ your environment (`CONVEX_DEPLOY_KEY` or `CONVEX_DEPLOYMENT_TOKEN`) overrides
 the deployment in `.env.local`. Check both before you run them. Never commit
 the generated `.env.local`.
 
+## Draft a receipt illustration
+
+Pick a published receipt where a specific object would help someone understand
+the story. Use the slug from its URL. Only an operator with Convex access can
+run this action.
+
+```sh
+npx convex run receipts/illustration:draft '{"slug":"REPLACE_WITH_RECEIPT_SLUG"}'
+```
+
+Each run requests one private watercolor from Gemini Nano Banana 3. It needs
+`GEMINI_API_KEY`, `AI_SPENDING_GUARD_ENABLED=true` and about $2 available in the
+`sources` allowance. The guard reserves the full model output limit. A 1K image
+costs $0.0336 plus prompt and thinking tokens. If usage is missing, the full
+reservation stays charged.
+
+Find the returned file ID under **File Storage** in the Convex dashboard.
+Check it beside the receipt and its source. Discard generic art and anything
+that invents a scene, implies blame or shows a proposal as finished. Delete
+unwanted drafts there. The action never edits the receipt or publishes art.
+
 ## Verify it
 
 `npm run verify` runs the typecheck, unit tests, build and lint. CI runs the

@@ -253,6 +253,7 @@ export const modelRole = literals(
   'MODEL_STANDARD',
   'MODEL_REVIEW',
   'MODEL_DECISION',
+  'MODEL_ILLUSTRATION',
 )
 export type ModelRole = Infer<typeof modelRole>
 
@@ -270,6 +271,7 @@ export const aiPurpose = literals(
   'document_triage',
   'receipt_extraction',
   'receipt_review',
+  'receipt_illustration',
   'ask_answer',
   'tracker_maintenance',
 )
