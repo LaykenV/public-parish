@@ -31,7 +31,7 @@ the generated `.env.local`.
 
 ## Automatic receipt illustrations
 
-When a verified receipt publishes, it can queue one private watercolor.
+When a verified receipt publishes, it can queue one watercolor.
 The receipt needs a heat score of at least 70, the infrastructure signal
 and a concrete subject from the list in [illustration.ts](convex/receipts/illustration.ts).
 The filter skips sensitive topics such as audit findings and injuries.
@@ -39,8 +39,9 @@ Gemini gets a fixed description of the object. No receipt text goes into
 the image prompt.
 
 The job runs after publication and stores the file ID on the receipt.
-Public pages never receive the image or its ID. There is no backfill or
-automatic retry. A missing image has no effect on publication or alerts.
+Only the verified receipt detail page gets a cover URL. The feed and
+alerts stay text-only. There is no backfill or automatic retry.
+A missing image has no effect on publication or alerts.
 
 The job uses the existing Gemini key and spending guard. It reserves about
 $2 in the `sources` allowance and leaves at least $2 free for text processing.

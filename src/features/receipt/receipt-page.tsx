@@ -71,6 +71,24 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
         {receipt.sourceName ? `${receipt.sourceName} · ` : ''}
         Checked {formatTimestamp(receipt.publishedAt)}
       </p>
+      {receipt.illustrationUrl ? (
+        <figure className="mt-6" key={receipt.illustrationUrl}>
+          <img
+            alt=""
+            className="aspect-video w-full rounded-(--radius-card) border border-line object-cover"
+            decoding="async"
+            fetchPriority="high"
+            onError={(event) => {
+              const figure = event.currentTarget.closest('figure')
+              if (figure) figure.hidden = true
+            }}
+            src={receipt.illustrationUrl}
+          />
+          <figcaption className="mt-1 text-right text-sm text-ink-soft">
+            AI-generated illustration
+          </figcaption>
+        </figure>
+      ) : null}
       <Money receipt={receipt} showStatus={step === null} />
       {step === null ? (
         deadline ? (

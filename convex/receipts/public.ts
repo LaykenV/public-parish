@@ -24,6 +24,7 @@ import {
   storedNextDeadline,
   storedVideoBrief,
 } from '../validators'
+import { illustrationSubject } from './illustration'
 
 // Every query here reads through an index that starts with
 // reviewState = 'verified'. Pending and flagged receipts are never public.
@@ -503,16 +504,26 @@ export const overview = query({
   },
 })
 
+const receiptDetail = publicReceipt.extend({
+  illustrationUrl: v.optional(v.string()),
+})
+
 export const bySlug = query({
   args: { slug: v.string() },
-  returns: v.union(publicReceipt, v.null()),
-  handler: async (ctx, args) => {
+  returns: v.union(receiptDetail, v.null()),
+  handler: async (ctx, args): Promise<Infer<typeof receiptDetail> | null> => {
     const receipt = await ctx.db
       .query('receipts')
       .withIndex('by_slug', (q) => q.eq('slug', args.slug))
       .unique()
-    if (receipt === null) return null
-    return (await toPublicList(ctx, [receipt]))[0] ?? null
+    if (!receipt || !isPublicReceipt(receipt)) return null
+    const [detail] = await toPublicList(ctx, [receipt])
+    const image = receipt.illustration
+    if (typeof image === 'object' && illustrationSubject(receipt)) {
+      const illustrationUrl = await ctx.storage.getUrl(image.storageId)
+      if (illustrationUrl) return { ...detail, illustrationUrl }
+    }
+    return detail
   },
 })
 

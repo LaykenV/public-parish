@@ -104,14 +104,13 @@ export const generate = internalAction({
       { receiptId },
     )
     if (!subject) return null
-    const prompt = `Paint a tiny editorial watercolor silhouette of ${subject}.
-Float it just left of center on a wide sheet of warm white paper. Keep the
-entire painted shape within a quarter of the sheet's width and height.
-Leave a generous, blank, unbroken paper margin on all four sides.
-Use two translucent washes of indigo and ochre. Let pigment feather away
-into dry paper. No hard edges, outlines, shadows, borders or cropping.
-One isolated object only. No scene, landscape, horizon, completed project,
-people, words, numbers, seals or logos. Keep the tone neutral.`
+    const prompt = `Create a wide 16:9 editorial watercolor for a Louisiana public records article.
+The subject is ${subject}. Place it in a plausible everyday setting in
+Louisiana. Give the subject a clear silhouette and fill the entire frame
+with landscape, all the way to the edges. Use transparent washes of
+natural color, fine loose pen lines, soft daylight and visible paper grain.
+Keep it neutral. No people, text, numbers, recognizable locations, logos,
+borders or vignettes. Do not depict an actual event or a completed project.`
     let image
     try {
       image = await generateIllustration(ctx, prompt)

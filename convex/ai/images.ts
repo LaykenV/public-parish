@@ -99,7 +99,7 @@ export async function fetchImage(model: string, prompt: string) {
         generationConfig: {
           responseModalities: ['IMAGE'],
           imageConfig: {
-            aspectRatio: '3:2',
+            aspectRatio: '16:9',
             imageSize: '1K',
           },
           thinkingConfig: { thinkingLevel: 'MINIMAL' },

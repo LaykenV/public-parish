@@ -155,7 +155,7 @@ export default defineSchema({
     heatSignals: v.array(heatSignal),
     heatReason: v.string(),
     heatModelScore: v.number(),
-    // Private. Public receipt queries project only the verified facts.
+    // Only the detail query resolves a finished illustration to a URL.
     illustration: v.optional(
       v.union(
         v.literal('queued'),

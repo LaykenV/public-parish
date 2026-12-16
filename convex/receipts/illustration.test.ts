@@ -114,7 +114,7 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
-test('publication schedules one private illustration without sharing any receipt text', async () => {
+test('publication schedules one detail illustration without sharing any receipt text', async () => {
   const { t, id, request, finish, imageId, log } = await setup()
   const before = await t.query(api.receipts.public.bySlug, { slug })
   expect(before).not.toBeNull()
@@ -134,7 +134,7 @@ test('publication schedules one private illustration without sharing any receipt
   )
   expect(init.body).toContain('watercolor')
   expect(init.body).toContain('road roller')
-  expect(init.body).toContain('all four sides')
+  expect(init.body).toContain('16:9')
   expect(init.body).not.toMatch(
     /Main Street|road contract|private|test-key|maxOutputTokens|background/,
   )
@@ -143,7 +143,18 @@ test('publication schedules one private illustration without sharing any receipt
     return { type: blob?.type, size: blob?.size }
   })
   expect(file).toMatchObject({ type: 'image/jpeg', size: 6 })
-  expect(await t.query(api.receipts.public.bySlug, { slug })).toEqual(before)
+  const shown = await t.query(api.receipts.public.bySlug, { slug })
+  expect(shown).toEqual({ ...before, illustrationUrl: expect.any(String) })
+  const feed = await t.query(api.receipts.public.feed, {
+    paginationOpts: { numItems: 1, cursor: null },
+  })
+  expect(feed.page).toEqual([before])
+  await t.run((ctx) => ctx.db.patch('receipts', id, { citizenHeatScore: 40 }))
+  expect(
+    await t.query(api.receipts.public.bySlug, { slug }),
+  ).not.toHaveProperty('illustrationUrl')
+  await t.run((ctx) => ctx.db.patch('receipts', id, { reviewState: 'flagged' }))
+  expect(await t.query(api.receipts.public.bySlug, { slug })).toBeNull()
   const usage = await log()
   expect(usage).toMatchObject({
     scope: 'sources',
