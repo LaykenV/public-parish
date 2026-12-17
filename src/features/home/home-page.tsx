@@ -10,6 +10,7 @@ import { AlertSignup } from '../../components/alert-signup'
 import { Bookmark, useBookmarks } from '../../components/bookmarks'
 import { EntryPlaceholders, ReceiptEntry } from '../../components/receipt-entry'
 import { Icon } from '../../components/icon'
+import { useFeedReturn } from './feed-navigation'
 import { TopicFilter } from './topic-filter'
 import { CATEGORY_LABELS, PLACE_LABELS } from '../../lib/labels'
 import { useTopicFeed, PAGE_SIZE } from './use-topic-feed'
@@ -38,8 +39,12 @@ export function HomePage({
 function Saved() {
   const saved = useBookmarks()
   const [limit, setLimit] = useState(PAGE_SIZE)
+  const onLeave = useFeedReturn(
+    limit,
+    saved.length > limit ? () => setLimit(limit + PAGE_SIZE) : undefined,
+  )
   return (
-    <section>
+    <section onClickCapture={onLeave}>
       {saved.length ? (
         <p className="text-ink-soft">Saved on this device</p>
       ) : (
@@ -81,6 +86,11 @@ function Feed({ place, topics }: Filters) {
         ? CATEGORY_LABELS[topics[0]]
         : 'All topics'
   const { results, status, loadMore } = useTopicFeed(place, topics)
+  const onLeave = useFeedReturn(
+    results.length,
+    status === 'CanLoadMore' ? loadMore : undefined,
+    status === 'LoadingFirstPage' || status === 'LoadingMore',
+  )
   if (place && !topics.length && status === 'Exhausted' && !results.length) {
     return (
       <div className="pt-5" key={place}>
@@ -99,7 +109,11 @@ function Feed({ place, topics }: Filters) {
     )
   }
   return (
-    <section id="receipts" className={place ? 'pt-3 sm:pt-7' : undefined}>
+    <section
+      onClickCapture={onLeave}
+      id="receipts"
+      className={place ? 'pt-3 sm:pt-7' : undefined}
+    >
       <div className="feed-head">
         <h2>Receipts</h2>
         <button aria-haspopup="dialog" onClick={() => setFilter(true)}>

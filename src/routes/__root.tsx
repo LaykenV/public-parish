@@ -5,6 +5,7 @@ import { BOOT_ROUTE_SCRIPT, BootShell } from '../components/boot-shell'
 import { NotFound } from '../components/site-shell'
 import ConvexProvider from '../integrations/convex/provider'
 
+import { FeedNavigation } from '../features/home/feed-navigation'
 import { AskProvider } from '../features/ask/ask-provider'
 import paperFontUrl from '@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2?url'
 import appCss from '../styles.css?url'
@@ -174,7 +175,9 @@ function RootDocument({ children }: { children: React.ReactNode }) {
       <body>
         {mounted ? (
           <ConvexProvider>
-            <AskProvider>{children}</AskProvider>
+            <FeedNavigation>
+              <AskProvider>{children}</AskProvider>
+            </FeedNavigation>
             <Suspense>
               <Devtools />
             </Suspense>

@@ -27,6 +27,8 @@ export function Sheet({
     const viewport = window.visualViewport
     function fit() {
       if (!viewport || viewport.scale !== 1) return
+      node.toggleAttribute('data-short', viewport.height < 400)
+      node.style.setProperty('--visible-top', viewport.offsetTop + 'px')
       node.style.setProperty('--visible-height', viewport.height + 'px')
       node.style.setProperty(
         '--visible-bottom',

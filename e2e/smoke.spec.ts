@@ -68,6 +68,17 @@ for (const viewport of VIEWPORTS) {
         page.getByRole('heading', { name: 'Evidence' }),
       ).toBeVisible()
       await expectCleanPage(page, errors)
+      for (const selector of [
+        '.receipt-title',
+        '.receipt-stamp',
+        '.receipt-prose',
+        '#proof-title',
+      ]) {
+        await expect(page.locator(selector)).toHaveCSS(
+          'text-align',
+          /^(start|left)$/,
+        )
+      }
     })
   })
 }
@@ -127,17 +138,34 @@ test('an unknown path shows Page not found', async ({ page }) => {
   await expect(page.locator('h1')).toHaveText('Page not found')
 })
 
-// Lets every Convex message through except actions, and returns the ones it
-// held back. Ask is an action that pays for a model call, so the tests that
-// reach it stop the call here and read what would have been sent.
-async function holdActions(page: Page): Promise<Array<string>> {
+// Keep model and email actions local. Tests can leave a request pending
+// or provide synthetic responses to exercise the next steps.
+async function holdActions(
+  page: Page,
+  replies: Array<unknown> = [],
+): Promise<Array<string>> {
   const actions: Array<string> = []
   await page.routeWebSocket(/convex\.cloud/, (socket) => {
     const server = socket.connectToServer()
     socket.onMessage((message) => {
       const text = String(message)
-      if (text.includes('"type":"Action"')) actions.push(text)
-      else server.send(message)
+      if (!text.includes('"type":"Action"')) {
+        server.send(message)
+        return
+      }
+      actions.push(text)
+      if (replies.length) {
+        const { requestId } = JSON.parse(text) as { requestId: number }
+        socket.send(
+          JSON.stringify({
+            type: 'ActionResponse',
+            requestId,
+            success: true,
+            result: replies.shift(),
+            logLines: [],
+          }),
+        )
+      }
     })
   })
   return actions
@@ -529,6 +557,10 @@ test('topic selections survive refresh and cancel, page together and clear', asy
     .evaluateAll((links) => links.map((a) => a.getAttribute('href')))
   expect(new Set(all).size).toBe(12)
   expect(all.slice(0, 6)).toEqual(first)
+  const later = page.locator('.receipt-row h3 a').nth(10)
+  await later.click()
+  await page.getByRole('link', { name: 'Back' }).click()
+  await expect(later).toBeInViewport()
   await page.getByText('2 topics').click()
   await expect(dialog.getByRole('checkbox', { checked: true })).toHaveCount(2)
   await dialog.getByText('Clear all').click()
@@ -588,4 +620,115 @@ test.describe('phone drawer controls', () => {
       page.getByRole('button', { name: 'Remove Winn Parish' }),
     ).toBeVisible()
   })
+})
+
+test('Ask can follow a cited receipt and retry without changing its source', async ({
+  page,
+}) => {
+  const citation = {
+    slug: 'example-budget',
+    headline: 'Example budget',
+    quote: 'A budget hearing',
+    pdfUrl: 'https://example.org/record.pdf',
+  }
+  const actions = await holdActions(page, [
+    {
+      answer: 'See the hearing notice.',
+      outcome: 'answered',
+      citations: [citation],
+    },
+    { answer: 'Please try again.', outcome: 'failed', citations: [] },
+    {
+      answer: 'The notice lists a hearing.',
+      outcome: 'answered',
+      citations: [citation],
+    },
+  ])
+  await page.goto('/')
+  await page.getByRole('banner').getByText('Ask').click()
+  await page.locator('.ask-starters button').first().click()
+  await page.locator('.ask-proof summary').click()
+  await expect(
+    page.getByRole('link', { name: 'Official record' }),
+  ).toHaveAttribute('href', citation.pdfUrl)
+  await page.getByRole('button', { name: 'Ask about this receipt' }).click()
+  const question = page.getByLabel('Your question')
+  await question.fill('What does the notice list?')
+  await question.press('Enter')
+  await page.getByLabel('Remove follow-up receipt').click()
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByText('The notice lists a hearing.')).toBeVisible()
+  await expect(page.locator('.ask-turn')).toHaveCount(2)
+  expect(actions).toHaveLength(3)
+  for (const request of actions.slice(1))
+    expect(JSON.parse(request)).toMatchObject({
+      udfPath: 'ask:askAboutReceipt',
+      args: [
+        { receiptSlug: citation.slug, question: 'What does the notice list?' },
+      ],
+    })
+  await page.getByRole('button', { name: 'New chat' }).click()
+  await expect(page.locator('.ask-turn')).toHaveCount(0)
+})
+
+test('alert verification recovers from a wrong code and opens a management link', async ({
+  page,
+}) => {
+  const actions = await holdActions(page, [
+    { challengeId: 'test-challenge' },
+    { status: 'wrong', attemptsRemaining: 2 },
+    { status: 'verified', managementToken: 'test-token' },
+  ])
+  await page.goto('/following?place=lafayette-parish')
+  await page.getByLabel('Email address').fill('reader@example.org')
+  await page.getByRole('button', { name: 'Send code' }).click()
+  const code = page.getByLabel('6-digit code from your email')
+  await code.fill('123456')
+  await page.getByRole('button', { name: 'Confirm' }).click()
+  await expect(page.getByText('Wrong code. 2 tries left.')).toBeVisible()
+  await code.fill('654321')
+  await page.getByRole('button', { name: 'Confirm' }).click()
+  await expect(page.getByText('You are signed up.')).toBeVisible()
+  await expect(
+    page.getByRole('link', { name: 'Manage alerts' }),
+  ).toHaveAttribute('href', '/email/manage/test-token')
+  expect(actions).toHaveLength(3)
+})
+
+test('a shared parish stays in the receipt header without replacing a saved preference', async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    localStorage.setItem('pp-parish', 'rapides-parish'),
+  )
+  await page.goto('/?place=lafayette-parish')
+  await page.locator('.receipt-row h3 a').first().click()
+  await expect(page).toHaveURL(/\/receipt\//)
+  await expect(page.locator('.receipt-title')).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: 'Lafayette, change parish' }),
+  ).toBeVisible()
+  await expect(
+    page.getByRole('link', { name: 'Alerts', exact: true }),
+  ).toHaveAttribute('href', '/following?place=lafayette-parish')
+  expect(await page.evaluate(() => localStorage.getItem('pp-parish'))).toBe(
+    'rapides-parish',
+  )
+})
+test('landscape alert choices stay reachable above the keyboard', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 667, height: 320 })
+  await page.goto('/following')
+  await page.getByText('Choose places and trackers').click()
+  const done = page.getByRole('button', { name: 'Done' })
+  await expect(done).toBeInViewport({ ratio: 1 })
+  await page.setViewportSize({ width: 667, height: 215 })
+  await page.getByRole('searchbox').fill('orleans')
+  await page.getByRole('checkbox', { name: /Orleans Parish/ }).check()
+  await done.click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await expect(
+    page.getByRole('button', { name: 'Remove Orleans Parish' }),
+  ).toBeVisible()
 })

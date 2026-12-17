@@ -103,7 +103,12 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
             <ul className="spending-list">
               {items.map(({ amount, label, citationIndex }, j) => (
                 <li key={j}>
-                  <a href={'#quote-' + (citationIndex + 1)}>
+                  <Link
+                    to="/receipt/$slug"
+                    params={{ slug: receipt.slug }}
+                    hash={'quote-' + (citationIndex + 1)}
+                    replace
+                  >
                     <span>{label}</span>
                     <b>
                       {amount}
@@ -112,7 +117,7 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
                         See source quote {citationIndex + 1}
                       </span>
                     </b>
-                  </a>
+                  </Link>
                 </li>
               ))}
             </ul>

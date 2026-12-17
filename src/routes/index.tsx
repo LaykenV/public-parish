@@ -20,11 +20,7 @@ export const Route = createFileRoute('/')({
 function Home() {
   const { place, topic, saved } = Route.useSearch()
   return (
-    <SiteShell
-      width="feed"
-      place={place}
-      hero={place || saved ? null : <HomeHero />}
-    >
+    <SiteShell width="feed" hero={place || saved ? null : <HomeHero />}>
       <HomePage place={place} topics={parseTopics(topic)} saved={saved} />
     </SiteShell>
   )

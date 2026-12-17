@@ -3,7 +3,6 @@ import { Link } from '@tanstack/react-router'
 import { ExternalLink } from './external-link'
 import { PageTitle } from './section'
 
-import type { JurisdictionSlug } from '../../convex/validators'
 import { SiteHeader } from './site-header'
 
 const WIDTHS = {
@@ -15,12 +14,10 @@ export function SiteShell({
   width = 'reading',
   hero,
   children,
-  place,
 }: {
   width?: keyof typeof WIDTHS
   hero?: React.ReactNode
   children: React.ReactNode
-  place?: JurisdictionSlug
 }) {
   return (
     <div className="flex min-h-dvh flex-col">
@@ -30,7 +27,7 @@ export function SiteShell({
       >
         Skip to content
       </a>
-      <SiteHeader place={place} />
+      <SiteHeader />
       <main className="flex-1 pb-12" id="main">
         {hero}
         <div

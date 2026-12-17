@@ -405,6 +405,33 @@ html:has(dialog[open]) {
     background: var(--color-line-strong);
   }
 }
+/* In landscape, let the whole panel scroll if the keyboard leaves less
+   room than the controls and a single result. */
+.paper-sheet[data-short] {
+  --sheet-limit: calc(var(--visible-height) - 8px);
+  top: var(--visible-top);
+  bottom: max(0px, 100dvh - var(--visible-bottom));
+}
+.paper-sheet[data-short] .sheet-interior {
+  padding-block: 4px 8px;
+}
+.paper-sheet[data-short] .sheet-title {
+  padding-block: 0;
+}
+.paper-sheet[data-short] .sheet-title::before {
+  display: none;
+}
+.paper-sheet[data-short] .sheet-interior > label {
+  margin-block: 4px;
+  padding-block: 8px;
+}
+.paper-sheet[data-short] .sheet-footer {
+  padding-top: 6px;
+}
+.paper-sheet[data-short] :is(.sheet-scroll, .sheet-list) {
+  min-height: 80px;
+  overscroll-behavior: auto;
+}
 @media (prefers-reduced-motion: no-preference) {
   .paper-sheet[open] {
     transition:
@@ -727,20 +754,9 @@ html:has(dialog[open]) {
   .record-quote blockquote {
     font-size: 18px;
   }
-  .paper-receipt {
-    text-align: center;
-  }
-  .paper-receipt
-    :is(.dot-list, .record-quote, .spending-list, .row-link, dialog) {
-    text-align: left;
-  }
-  .paper-receipt aside {
-    border-left: 0;
-    border-top: 1px solid var(--color-line);
-    padding: 24px 0 0;
-  }
   .evidence-heading {
     flex-direction: column;
+    align-items: flex-start;
     gap: 0;
   }
   .receipt-evidence {
@@ -758,9 +774,6 @@ html:has(dialog[open]) {
   .receipt-title span {
     display: inline-block;
     max-width: 100%;
-  }
-  .paper-receipt :is(.receipt-prose p, .receipt-stamp, .reading) {
-    text-wrap: balance;
   }
   .receipt-prose > * {
     font-size: 17px;

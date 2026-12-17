@@ -2,13 +2,13 @@ import { Link, useLocation } from '@tanstack/react-router'
 import { useQuery } from 'convex/react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api } from '../../convex/_generated/api'
-import type { JurisdictionSlug } from '../../convex/validators'
+import { useFeedPlace } from '../features/home/feed-navigation'
 import { useAsk } from '../features/ask/ask-provider'
 import { SEEDED_FEATURED } from '../features/home/featured-trackers'
 import { ParishPicker, useChoosePlace } from '../features/home/parish-picker'
 import { trackerName } from '../features/tracker/tracker-name'
 import { PLACE_SHORT } from '../lib/labels'
-import { rememberedPlace, rememberPlace } from '../lib/remembered-place'
+import { rememberPlace } from '../lib/remembered-place'
 import { Icon } from './icon'
 import { Sheet } from './sheet'
 import { TrackerArt } from './tracker-art'
@@ -45,16 +45,10 @@ function Trackers({ close }: { close: () => void }) {
   )
 }
 
-export function SiteHeader({
-  place: currentPlace,
-}: {
-  place?: JurisdictionSlug
-}) {
+export function SiteHeader() {
   const { openAsk } = useAsk()
   const path = useLocation({ select: (l) => l.pathname })
-  const saved = useLocation({ select: (l) => l.search.saved })
-  const place =
-    currentPlace ?? (path !== '/' || saved ? rememberedPlace() : undefined)
+  const place = useFeedPlace()
   const [panel, setPanel] = useState<'menu' | 'places' | 'trackers' | null>(
     null,
   )

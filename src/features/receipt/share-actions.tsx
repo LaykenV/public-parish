@@ -70,7 +70,7 @@ export function ShareActions({ receipt }: { receipt: PublicReceipt }) {
 
   return (
     <div className="mt-14 border-t border-line pt-8">
-      <div className="flex flex-wrap items-center gap-3 max-[851px]:justify-center">
+      <div className="flex flex-wrap items-center gap-3">
         <button
           className="btn btn-secondary"
           disabled={busy}
