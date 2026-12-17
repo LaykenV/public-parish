@@ -127,6 +127,15 @@ function Feed({ place, topics }: Filters) {
           buttonLabel="Send code"
           targets={[{ targetType: 'jurisdiction', targetKey: place }]}
         />
+        <Link
+          className="paper-link mt-3"
+          to="/about"
+          search={{ place }}
+          hash="coverage"
+        >
+          Check our sources for {PLACE_LABELS[place]}
+          <Icon name="go" />
+        </Link>
       </div>
     )
   }

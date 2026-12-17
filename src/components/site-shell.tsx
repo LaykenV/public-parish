@@ -1,5 +1,6 @@
 import { Link } from '@tanstack/react-router'
 
+import { useFeedPlace } from '../features/home/feed-navigation'
 import { ExternalLink } from './external-link'
 import { PageTitle } from './section'
 
@@ -19,6 +20,7 @@ export function SiteShell({
   hero?: React.ReactNode
   children: React.ReactNode
 }) {
+  const place = useFeedPlace()
   return (
     <div className="flex min-h-dvh flex-col">
       <a
@@ -45,9 +47,14 @@ export function SiteShell({
             </ExternalLink>
             .
           </p>
-          <Link className="link-quiet" to="/privacy">
-            Privacy
-          </Link>
+          <nav aria-label="Footer" className="flex flex-wrap gap-x-5">
+            <Link className="link-quiet" to="/about" search={{ place }}>
+              How Public Parish works
+            </Link>
+            <Link className="link-quiet" to="/privacy">
+              Privacy
+            </Link>
+          </nav>
         </div>
       </footer>
     </div>
