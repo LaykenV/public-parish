@@ -739,6 +739,101 @@ test.describe('phone drawer controls', () => {
       page.getByRole('button', { name: 'Remove Winn Parish' }),
     ).toBeVisible()
   })
+  test('Ask drawer covers the background and stays compact when a mobile keyboard opens', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      const target = new EventTarget()
+      const state = { height: 740, offsetTop: 0, scale: 1 }
+      const fake = {
+        get height() {
+          return state.height
+        },
+        get offsetTop() {
+          return state.offsetTop
+        },
+        get scale() {
+          return state.scale
+        },
+        addEventListener: target.addEventListener.bind(target),
+        removeEventListener: target.removeEventListener.bind(target),
+      }
+      Object.defineProperty(window, 'visualViewport', {
+        configurable: true,
+        get: () => fake,
+      })
+      ;(
+        window as unknown as {
+          __setVisualViewport: (next: Partial<typeof state>) => void
+        }
+      ).__setVisualViewport = (next) => {
+        Object.assign(state, next)
+        target.dispatchEvent(new Event('resize'))
+        target.dispatchEvent(new Event('scroll'))
+      }
+    })
+    const path = await firstReceiptPath(page)
+    await page.goto(path)
+    await page.getByRole('button', { name: 'Ask about this record' }).tap()
+    const dialog = page.getByRole('dialog', { name: 'Ask Public Parish' })
+    await expect(dialog).toHaveAttribute('data-settled', '')
+    await expect(page.locator('main')).toHaveCSS('visibility', 'hidden')
+
+    // Focus the composer, then simulate Safari shrinking visualViewport and panning offsetTop.
+    await dialog.getByLabel('Your question').tap()
+    await page.evaluate(() => {
+      ;(
+        window as unknown as {
+          __setVisualViewport: (next: {
+            height: number
+            offsetTop: number
+          }) => void
+        }
+      ).__setVisualViewport({ height: 420, offsetTop: 320 })
+    })
+
+    const chat = dialog.locator('.ask-chat')
+    await expect(chat).toHaveAttribute('data-short', '')
+    await expect(chat).toHaveAttribute('data-keyboard', '')
+    const geometry = await dialog.evaluate((el) => {
+      const chatEl = el.querySelector('.ask-chat')!
+      const logEl = el.querySelector('.ask-log')!
+      const headingEl = el.querySelector('.ask-welcome h1')!
+      const inputEl = el.querySelector('textarea')!
+      const dialogRect = el.getBoundingClientRect()
+      const chatRect = chatEl.getBoundingClientRect()
+      const logRect = logEl.getBoundingClientRect()
+      const headingRect = headingEl.getBoundingClientRect()
+      const inputRect = inputEl.getBoundingClientRect()
+      return {
+        askTop: el.style.getPropertyValue('--ask-top'),
+        askHeight: el.style.getPropertyValue('--ask-height'),
+        dialogTop: Math.round(dialogRect.top),
+        dialogHeight: Math.round(dialogRect.height),
+        chatTop: Math.round(chatRect.top),
+        chatHeight: Math.round(chatRect.height),
+        logScrollTop: logEl.scrollTop,
+        headingInsideLog:
+          headingRect.top >= logRect.top &&
+          headingRect.bottom <= logRect.bottom,
+        inputInsideChat:
+          inputRect.top >= chatRect.top && inputRect.bottom <= chatRect.bottom,
+      }
+    })
+    expect(geometry.askTop).toBe('320px')
+    expect(geometry.askHeight).toBe('420px')
+    expect(geometry.dialogTop).toBe(320)
+    expect(geometry.dialogHeight).toBeGreaterThanOrEqual(740)
+    expect(geometry.chatTop).toBe(geometry.dialogTop)
+    expect(geometry.chatHeight).toBe(420)
+    expect(geometry.logScrollTop).toBe(0)
+    expect(geometry.headingInsideLog).toBe(true)
+    expect(geometry.inputInsideChat).toBe(true)
+
+    await dialog.getByRole('button', { name: 'Close Ask' }).tap()
+    await expect(dialog).toBeHidden()
+    await expect(page.locator('main')).toHaveCSS('visibility', 'visible')
+  })
 })
 
 test('Ask can follow a cited receipt and retry without changing its source', async ({
