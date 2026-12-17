@@ -27,6 +27,6 @@ when someone independently shares a link you can verify. Write “unknown”
 for anything you couldn’t check. Keep names, addresses and message text out
 of the tally.
 
-The query stops without totals if any input exceeds 4,000 rows (verified
-addresses, follows or all email records in the week). Record a missing
-measurement when that happens.
+The report reads subscriptions and mail in batches. A signup or change
+made during a run may appear in the next count. If the run fails, mark
+the result “unknown” and rerun it. Never add up partial runs.

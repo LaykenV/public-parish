@@ -1,9 +1,18 @@
+import { paginationOptsValidator } from 'convex/server'
+import type { Infer } from 'convex/values'
 import { v } from 'convex/values'
 
 import { internal } from './_generated/api'
-import { env, httpAction, internalQuery, mutation } from './_generated/server'
+import {
+  env,
+  httpAction,
+  internalAction,
+  internalQuery,
+  mutation,
+} from './_generated/server'
 import { requireOwner } from './auth/authorization'
 import { receiptUrl } from './email/alertEmails'
+import { MAX_FOLLOWS_PER_SUBSCRIBER } from './email/subscriptions'
 import { sha256HexOfText } from './lib/hashing'
 import {
   PARISH_SLUGS,
@@ -14,10 +23,91 @@ import {
   storedVideoBrief,
 } from './validators'
 
-// See docs/alert-snapshot.md. Keep subscriber and message IDs inside this query.
-const SNAPSHOT_LIMIT = 4_000
+// Keep addresses and subscriber IDs inside the query. Read each subscriber
+// with all their follows so a page break never counts someone twice.
+const subscriptionTotals = v.object({
+  next: v.union(v.string(), v.null()),
+  subscribedAddresses: v.number(),
+  follows: v.number(),
+  parishes: v.array(v.string()),
+})
 
-export const alertSnapshot = internalQuery({
+export const countSubscriptions = internalQuery({
+  args: { paginationOpts: paginationOptsValidator },
+  returns: subscriptionTotals,
+  handler: async (ctx, { paginationOpts }) => {
+    const verified = await ctx.db
+      .query('emailSubscribers')
+      .withIndex('by_state_and_createdAt', (q) => q.eq('state', 'verified'))
+      .paginate(paginationOpts)
+    let subscribedAddresses = 0
+    let follows = 0
+    const places = new Set<string>()
+    for (const subscriber of verified.page) {
+      const choices = await ctx.db
+        .query('follows')
+        .withIndex('by_subscriberId_and_targetType_and_targetKey', (q) =>
+          q.eq('subscriberId', subscriber._id),
+        )
+        .take(MAX_FOLLOWS_PER_SUBSCRIBER + 1)
+      if (choices.length > MAX_FOLLOWS_PER_SUBSCRIBER) {
+        throw new Error('Unexpected follow count. No totals reported.')
+      }
+      if (choices.length) subscribedAddresses++
+      follows += choices.length
+      for (const choice of choices) {
+        if (choice.targetType === 'jurisdiction') places.add(choice.targetKey)
+      }
+    }
+    return {
+      next: verified.isDone ? null : verified.continueCursor,
+      subscribedAddresses,
+      follows,
+      parishes: PARISH_SLUGS.filter((slug) => places.has(slug)),
+    }
+  },
+})
+
+// An instant email has one row per receipt, sometimes across pages.
+// Only pass fingerprints to the action for deduplication.
+const messageKeys = v.object({
+  next: v.union(v.string(), v.null()),
+  alerts: v.array(v.string()),
+  replies: v.array(v.string()),
+})
+
+export const queuedMessages = internalQuery({
+  args: {
+    start: v.number(),
+    end: v.number(),
+    paginationOpts: paginationOptsValidator,
+  },
+  returns: messageKeys,
+  handler: async (ctx, { start, end, paginationOpts }) => {
+    const deliveries = await ctx.db
+      .query('emailDeliveries')
+      .withIndex('by_creation_time', (q) =>
+        q.gte('_creationTime', start).lt('_creationTime', end),
+      )
+      .paginate(paginationOpts)
+    const alerts = new Set<string>()
+    const replies = new Set<string>()
+    for (const { kind, outboundId, status } of deliveries.page) {
+      if (!outboundId || status === 'failed') continue
+      if (kind === 'instant_alert' || kind === 'weekly_roundup') {
+        alerts.add(outboundId)
+      }
+      if (kind === 'ask_reply') replies.add(outboundId)
+    }
+    return {
+      next: deliveries.isDone ? null : deliveries.continueCursor,
+      alerts: await Promise.all([...alerts].map(sha256HexOfText)),
+      replies: await Promise.all([...replies].map(sha256HexOfText)),
+    }
+  },
+})
+
+export const alertSnapshot = internalAction({
   args: { beforeUtc: v.string() },
   returns: v.object({
     current: v.object({
@@ -41,50 +131,46 @@ export const alertSnapshot = internalQuery({
       throw new Error('Use a UTC date in YYYY-MM-DD format.')
     }
     const start = end - 7 * 24 * 60 * 60 * 1000
-    const verified = await ctx.db
-      .query('emailSubscribers')
-      .withIndex('by_state_and_createdAt', (q) => q.eq('state', 'verified'))
-      .take(SNAPSHOT_LIMIT + 1)
-    const follows = await ctx.db.query('follows').take(SNAPSHOT_LIMIT + 1)
-    const deliveries = await ctx.db
-      .query('emailDeliveries')
-      .withIndex('by_creation_time', (q) =>
-        q.gte('_creationTime', start).lt('_creationTime', end),
+    const parishes = new Set<string>()
+    let subscribedAddresses = 0
+    let follows = 0
+    let cursor: string | null = null
+    do {
+      const totals: Infer<typeof subscriptionTotals> = await ctx.runQuery(
+        internal.studio.countSubscriptions,
+        { paginationOpts: { numItems: 100, cursor } },
       )
-      .take(SNAPSHOT_LIMIT + 1)
-    if (
-      Math.max(verified.length, follows.length, deliveries.length) >
-      SNAPSHOT_LIMIT
-    ) {
-      throw new Error(
-        'Alert snapshot exceeds its row limit. No totals reported.',
-      )
-    }
+      subscribedAddresses += totals.subscribedAddresses
+      follows += totals.follows
+      for (const parish of totals.parishes) parishes.add(parish)
+      cursor = totals.next
+    } while (cursor !== null)
 
-    const eligible = new Set(verified.map((row) => row._id))
-    const active = follows.filter((row) => eligible.has(row.subscriberId))
-    const places = new Set(
-      active
-        .filter((row) => row.targetType === 'jurisdiction')
-        .map((row) => row.targetKey),
-    )
-    // An instant alert has one delivery row per receipt in the same email.
     const alerts = new Set<string>()
     const replies = new Set<string>()
-    for (const { kind, outboundId, status } of deliveries) {
-      if (!outboundId || status === 'failed') continue
-      if (kind === 'instant_alert' || kind === 'weekly_roundup') {
-        alerts.add(outboundId)
-      }
-      if (kind === 'ask_reply') replies.add(outboundId)
-    }
+    do {
+      const keys: Infer<typeof messageKeys> = await ctx.runQuery(
+        internal.studio.queuedMessages,
+        {
+          start,
+          end,
+          paginationOpts: {
+            numItems: 500,
+            cursor,
+            maximumBytesRead: 4 * 1024 * 1024,
+          },
+        },
+      )
+      for (const key of keys.alerts) alerts.add(key)
+      for (const key of keys.replies) replies.add(key)
+      cursor = keys.next
+    } while (cursor !== null)
+
     return {
       current: {
-        subscribedAddresses: new Set(active.map((row) => row.subscriberId))
-          .size,
-        follows: active.length,
-        parishesFollowed: PARISH_SLUGS.filter((slug) => places.has(slug))
-          .length,
+        subscribedAddresses,
+        follows,
+        parishesFollowed: parishes.size,
       },
       queued: {
         fromUtc: new Date(start).toISOString().slice(0, 10),
