@@ -647,7 +647,7 @@ test('topic selections survive refresh and cancel, page together and clear', asy
   await page.goto('/')
   await page.getByText('All topics').click()
   const dialog = page.getByRole('dialog')
-  for (const name of ['Utility bills', 'Taxes and fees'])
+  for (const name of ['Utility bills', 'Contracts and spending'])
     await dialog.getByRole('checkbox', { name }).check()
   await dialog.getByRole('button', { name: 'Show receipts' }).click()
   await expect(page.getByText('2 topics')).toBeVisible()

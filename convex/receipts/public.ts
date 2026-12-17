@@ -24,6 +24,7 @@ import {
   storedNextDeadline,
   storedVideoBrief,
 } from '../validators'
+import { ISO_DAY_RE, rankAndDedupeReceipts } from './ranking'
 
 // Every query here reads through an index that starts with
 // reviewState = 'verified'. Pending and flagged receipts are never public.
@@ -231,6 +232,439 @@ export const feedCards = query({
   handler: async (ctx, args) => {
     const page = await paginateFeedReceipts(ctx, args)
     return { ...page, page: toPublicCardList(page.page) }
+  },
+})
+
+const RANKED_FEED_SCAN_LIMIT = 240
+const RANKED_FEED_EXTENDED_SCAN_LIMIT = 480
+const RANKED_FEED_MIN_UNIQUE = 12
+const RANKED_FEED_MAX_LIMIT = 120
+const RANKED_TAIL_MAX_ITEMS = 24
+const RANKED_TAIL_MAX_ROUNDS = 4
+
+const tailCursorValidator = v.object({
+  category: v.optional(receiptCategory),
+  maxHeat: v.number(),
+  beforeCreationTime: v.number(),
+  boundaryIds: v.array(v.id('receipts')),
+})
+
+type TailCursor = Infer<typeof tailCursorValidator>
+
+type KeysetCursor = {
+  maxHeat: number
+  beforeCreationTime: number
+  boundaryIds: Array<Id<'receipts'>>
+}
+
+type KeysetBound =
+  | { kind: 'all' }
+  | { kind: 'sameHeat'; heat: number; atOrBeforeCreationTime: number }
+  | { kind: 'belowHeat'; maxHeat: number }
+
+async function takeFromIndex(
+  ctx: QueryCtx,
+  place: Doc<'receipts'>['jurisdictionSlug'] | undefined,
+  category: Doc<'receipts'>['category'] | undefined,
+  bound: KeysetBound,
+  count: number,
+): Promise<Array<Doc<'receipts'>>> {
+  if (count <= 0) return []
+  const table = ctx.db.query('receipts')
+
+  if (place !== undefined && category !== undefined) {
+    return await table
+      .withIndex(
+        'by_reviewState_jurisdictionSlug_category_citizenHeatScore',
+        (q) => {
+          const base = q
+            .eq('reviewState', 'verified')
+            .eq('jurisdictionSlug', place)
+            .eq('category', category)
+          if (bound.kind === 'sameHeat') {
+            return base
+              .eq('citizenHeatScore', bound.heat)
+              .lte('_creationTime', bound.atOrBeforeCreationTime)
+          }
+          if (bound.kind === 'belowHeat') {
+            return base
+              .gte('citizenHeatScore', DEFAULT_FEED_MIN_HEAT)
+              .lt('citizenHeatScore', bound.maxHeat)
+          }
+          return base.gte('citizenHeatScore', DEFAULT_FEED_MIN_HEAT)
+        },
+      )
+      .order('desc')
+      .take(count)
+  }
+
+  if (place !== undefined) {
+    return await table
+      .withIndex(
+        'by_reviewState_and_jurisdictionSlug_and_citizenHeatScore',
+        (q) => {
+          const base = q
+            .eq('reviewState', 'verified')
+            .eq('jurisdictionSlug', place)
+          if (bound.kind === 'sameHeat') {
+            return base
+              .eq('citizenHeatScore', bound.heat)
+              .lte('_creationTime', bound.atOrBeforeCreationTime)
+          }
+          if (bound.kind === 'belowHeat') {
+            return base
+              .gte('citizenHeatScore', DEFAULT_FEED_MIN_HEAT)
+              .lt('citizenHeatScore', bound.maxHeat)
+          }
+          return base.gte('citizenHeatScore', DEFAULT_FEED_MIN_HEAT)
+        },
+      )
+      .order('desc')
+      .take(count)
+  }
+
+  if (category !== undefined) {
+    return await table
+      .withIndex('by_reviewState_and_category_and_citizenHeatScore', (q) => {
+        const base = q.eq('reviewState', 'verified').eq('category', category)
+        if (bound.kind === 'sameHeat') {
+          return base
+            .eq('citizenHeatScore', bound.heat)
+            .lte('_creationTime', bound.atOrBeforeCreationTime)
+        }
+        if (bound.kind === 'belowHeat') {
+          return base
+            .gte('citizenHeatScore', DEFAULT_FEED_MIN_HEAT)
+            .lt('citizenHeatScore', bound.maxHeat)
+        }
+        return base.gte('citizenHeatScore', DEFAULT_FEED_MIN_HEAT)
+      })
+      .order('desc')
+      .take(count)
+  }
+
+  return await table
+    .withIndex('by_reviewState_and_citizenHeatScore', (q) => {
+      const base = q.eq('reviewState', 'verified')
+      if (bound.kind === 'sameHeat') {
+        return base
+          .eq('citizenHeatScore', bound.heat)
+          .lte('_creationTime', bound.atOrBeforeCreationTime)
+      }
+      if (bound.kind === 'belowHeat') {
+        return base
+          .gte('citizenHeatScore', DEFAULT_FEED_MIN_HEAT)
+          .lt('citizenHeatScore', bound.maxHeat)
+      }
+      return base.gte('citizenHeatScore', DEFAULT_FEED_MIN_HEAT)
+    })
+    .order('desc')
+    .take(count)
+}
+
+async function queryFeedBucket(
+  ctx: QueryCtx,
+  place: Doc<'receipts'>['jurisdictionSlug'] | undefined,
+  category: Doc<'receipts'>['category'] | undefined,
+  numItems: number,
+  cursor: KeysetCursor | null,
+): Promise<{
+  page: Array<Doc<'receipts'>>
+  isDone: boolean
+  continueCursor: KeysetCursor | null
+}> {
+  const want = numItems + 1
+  let rows: Array<Doc<'receipts'>>
+  if (cursor === null) {
+    rows = await takeFromIndex(ctx, place, category, { kind: 'all' }, want)
+  } else {
+    const seenAtBoundary = new Set<Id<'receipts'>>(cursor.boundaryIds)
+    const rawSameHeat = await takeFromIndex(
+      ctx,
+      place,
+      category,
+      {
+        kind: 'sameHeat',
+        heat: cursor.maxHeat,
+        atOrBeforeCreationTime: cursor.beforeCreationTime,
+      },
+      want + seenAtBoundary.size,
+    )
+    const sameHeat = rawSameHeat.filter((row) => !seenAtBoundary.has(row._id))
+    if (sameHeat.length >= want || cursor.maxHeat <= DEFAULT_FEED_MIN_HEAT) {
+      rows = sameHeat
+    } else {
+      const belowHeat = await takeFromIndex(
+        ctx,
+        place,
+        category,
+        { kind: 'belowHeat', maxHeat: cursor.maxHeat },
+        want - sameHeat.length,
+      )
+      rows = [...sameHeat, ...belowHeat]
+    }
+  }
+
+  const isDone = rows.length <= numItems
+  const page = isDone ? rows : rows.slice(0, numItems)
+  let continueCursor: KeysetCursor | null = null
+  if (!isDone && page.length > 0) {
+    const last = page[page.length - 1]
+    const samePointAsPrev =
+      cursor !== null &&
+      cursor.maxHeat === last.citizenHeatScore &&
+      cursor.beforeCreationTime === last._creationTime
+    const pageBoundaryIds = page
+      .filter(
+        (row) =>
+          row.citizenHeatScore === last.citizenHeatScore &&
+          row._creationTime === last._creationTime,
+      )
+      .map((row) => row._id)
+    continueCursor = {
+      maxHeat: last.citizenHeatScore,
+      beforeCreationTime: last._creationTime,
+      boundaryIds: samePointAsPrev
+        ? [...cursor.boundaryIds, ...pageBoundaryIds]
+        : pageBoundaryIds,
+    }
+  }
+  return { page, isDone, continueCursor }
+}
+
+type BucketState = {
+  category: Doc<'receipts'>['category'] | undefined
+  cursor: KeysetCursor | null
+  isDone: boolean
+}
+
+// Reads up to `budget` rows across one or more buckets using index keyset
+// cursors (zero `.paginate()` calls so multiple topics and rounds stay legal
+// in one Convex query), dynamically redistributing unused capacity from sparse
+// topics to fuller ones and rotating unserved buckets to the front when more
+// topics are active than `budget` allows.
+async function scanBuckets(
+  ctx: QueryCtx,
+  place: Doc<'receipts'>['jurisdictionSlug'] | undefined,
+  buckets: Array<BucketState>,
+  budget: number,
+  collected: Array<Doc<'receipts'>>,
+): Promise<void> {
+  let remaining = budget
+  let startIndex = 0
+  while (remaining > 0) {
+    const active: Array<{ bucket: BucketState; rawIndex: number }> = []
+    for (let i = 0; i < buckets.length; i += 1) {
+      const rawIndex = (startIndex + i) % buckets.length
+      const bucket = buckets[rawIndex]
+      if (!bucket.isDone) active.push({ bucket, rawIndex })
+    }
+    if (active.length === 0) break
+    const perBucket = Math.max(Math.floor(remaining / active.length), 1)
+    let fetchedThisRound = 0
+    let lastServedRawIndex = -1
+    for (const [index, { bucket, rawIndex }] of active.entries()) {
+      if (remaining <= 0) break
+      const share =
+        index === active.length - 1 ? remaining : Math.min(perBucket, remaining)
+      const page = await queryFeedBucket(
+        ctx,
+        place,
+        bucket.category,
+        share,
+        bucket.cursor,
+      )
+      collected.push(...page.page)
+      fetchedThisRound += page.page.length
+      remaining -= page.page.length
+      lastServedRawIndex = rawIndex
+      bucket.isDone = page.isDone
+      bucket.cursor = page.isDone ? null : page.continueCursor
+    }
+    if (lastServedRawIndex !== -1) {
+      startIndex = (lastServedRawIndex + 1) % buckets.length
+    }
+    if (fetchedThisRound === 0) break
+  }
+  // Rotate `buckets` in place so any topic skipped due to a small page budget
+  // (e.g. 8 selected topics on a 6-item tail page) goes first next time.
+  if (startIndex > 0 && buckets.length > 1) {
+    const rotated = [
+      ...buckets.slice(startIndex),
+      ...buckets.slice(0, startIndex),
+    ]
+    buckets.splice(0, buckets.length, ...rotated)
+  }
+}
+
+function collectTailCursors(
+  buckets: ReadonlyArray<BucketState>,
+): Array<TailCursor> {
+  const out: Array<TailCursor> = []
+  for (const bucket of buckets) {
+    if (!bucket.isDone && bucket.cursor !== null) {
+      out.push(
+        bucket.category === undefined
+          ? {
+              maxHeat: bucket.cursor.maxHeat,
+              beforeCreationTime: bucket.cursor.beforeCreationTime,
+              boundaryIds: bucket.cursor.boundaryIds,
+            }
+          : {
+              category: bucket.category,
+              maxHeat: bucket.cursor.maxHeat,
+              beforeCreationTime: bucket.cursor.beforeCreationTime,
+              boundaryIds: bucket.cursor.boundaryIds,
+            },
+      )
+    }
+  }
+  return out
+}
+
+function normalizeLimit(raw: number, max: number): number {
+  if (!Number.isFinite(raw)) return 1
+  return Math.min(Math.max(Math.floor(raw), 1), max)
+}
+
+function normalizeOffset(raw: number | undefined): number {
+  if (raw === undefined || !Number.isFinite(raw)) return 0
+  return Math.max(Math.floor(raw), 0)
+}
+
+// Deduplicated and ranked home feed. Reads a bounded head window (dynamically
+// redistributing capacity across uneven multi-topic selections), collapses
+// duplicate agenda/vote/budget records to their strongest canonical receipt,
+// decays stale past-date agendas, balances statewide vs. local parishes on the
+// unfiltered homepage, and returns continuation cursors whenever more verified
+// receipts remain beyond the ranked head.
+export const rankedFeed = query({
+  args: {
+    jurisdictionSlug: v.optional(jurisdictionSlug),
+    categories: v.optional(v.array(receiptCategory)),
+    today: v.string(),
+    offset: v.optional(v.number()),
+    limit: v.number(),
+  },
+  returns: v.object({
+    items: v.array(publicReceipt),
+    hasMore: v.boolean(),
+    nextOffset: v.optional(v.number()),
+    tailCursors: v.array(tailCursorValidator),
+  }),
+  handler: async (ctx, args) => {
+    const limit = normalizeLimit(args.limit, RANKED_FEED_MAX_LIMIT)
+    const offset = normalizeOffset(args.offset)
+    const today = ISO_DAY_RE.test(args.today) ? args.today : '2026-01-01'
+    const place = args.jurisdictionSlug
+    const uniqueCategories = args.categories
+      ? [...new Set(args.categories)]
+      : []
+
+    const buckets: Array<BucketState> =
+      uniqueCategories.length === 0
+        ? [{ category: undefined, cursor: null, isDone: false }]
+        : uniqueCategories.map((category) => ({
+            category,
+            cursor: null,
+            isDone: false,
+          }))
+
+    const candidates: Array<Doc<'receipts'>> = []
+    await scanBuckets(ctx, place, buckets, RANKED_FEED_SCAN_LIMIT, candidates)
+
+    const diversifyPlaces = place === undefined && uniqueCategories.length === 0
+    let ranked = rankAndDedupeReceipts(candidates.filter(isPublicReceipt), {
+      today,
+      diversifyPlaces,
+    })
+
+    // If heavy duplicates collapsed the initial scan window to very few unique
+    // stories while more verified records exist, pull a bounded extra window
+    // using a constant threshold so every offset sees the exact same ranked head.
+    while (
+      ranked.length < RANKED_FEED_MIN_UNIQUE &&
+      candidates.length < RANKED_FEED_EXTENDED_SCAN_LIMIT &&
+      buckets.some((b) => !b.isDone)
+    ) {
+      const before = candidates.length
+      await scanBuckets(
+        ctx,
+        place,
+        buckets,
+        Math.min(120, RANKED_FEED_EXTENDED_SCAN_LIMIT - candidates.length),
+        candidates,
+      )
+      if (candidates.length === before) break
+      ranked = rankAndDedupeReceipts(candidates.filter(isPublicReceipt), {
+        today,
+        diversifyPlaces,
+      })
+    }
+
+    const slice = ranked.slice(offset, offset + limit)
+    const nextOffset =
+      offset + slice.length < ranked.length ? offset + slice.length : undefined
+    const tailCursors = collectTailCursors(buckets)
+    const hasMore = nextOffset !== undefined || tailCursors.length > 0
+
+    return {
+      items: await toPublicList(ctx, slice),
+      hasMore,
+      ...(nextOffset === undefined ? {} : { nextOffset }),
+      tailCursors,
+    }
+  },
+})
+
+// Cursor-based continuation past the ranked head window so readers can reach
+// every verified receipt without hitting a silent cap.
+export const rankedFeedTail = query({
+  args: {
+    jurisdictionSlug: v.optional(jurisdictionSlug),
+    cursors: v.array(tailCursorValidator),
+    today: v.string(),
+    numItems: v.number(),
+  },
+  returns: v.object({
+    items: v.array(publicReceipt),
+    nextCursors: v.array(tailCursorValidator),
+    hasMore: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
+    const numItems = normalizeLimit(args.numItems, RANKED_TAIL_MAX_ITEMS)
+    const today = ISO_DAY_RE.test(args.today) ? args.today : '2026-01-01'
+    const place = args.jurisdictionSlug
+    const buckets: Array<BucketState> = args.cursors.map((entry) => ({
+      category: entry.category,
+      cursor: {
+        maxHeat: entry.maxHeat,
+        beforeCreationTime: entry.beforeCreationTime,
+        boundaryIds: entry.boundaryIds,
+      },
+      isDone: false,
+    }))
+
+    const collected: Array<Doc<'receipts'>> = []
+    let ranked: Array<Doc<'receipts'>> = []
+    for (let round = 0; round < RANKED_TAIL_MAX_ROUNDS; round += 1) {
+      if (!buckets.some((b) => !b.isDone)) break
+      const before = collected.length
+      await scanBuckets(ctx, place, buckets, numItems, collected)
+      if (collected.length === before) break
+      ranked = rankAndDedupeReceipts(collected.filter(isPublicReceipt), {
+        today,
+        diversifyPlaces: false,
+      })
+      if (ranked.length >= numItems) break
+    }
+
+    const nextCursors = collectTailCursors(buckets)
+    return {
+      items: await toPublicList(ctx, ranked),
+      nextCursors,
+      hasMore: nextCursors.length > 0,
+    }
   },
 })
 

@@ -64,3 +64,27 @@ for (const receipt of feed.page) {
 console.log(
   `passed: receipt feed (${feed.page.length} verified receipts checked)`,
 )
+
+const today = new Date().toISOString().slice(0, 10)
+const ranked = await client.query(
+  makeFunctionReference('receipts/public:rankedFeed'),
+  { today, offset: 0, limit: 6 },
+)
+if (!Array.isArray(ranked.items) || ranked.items.length === 0) {
+  throw new Error('The ranked receipt feed returned no items')
+}
+for (const receipt of ranked.items) {
+  if (
+    receipt.citations.length === 0 ||
+    receipt.citations.some(
+      (citation) => !citation.quote.trim() || !/^https:\/\//.test(citation.url),
+    )
+  ) {
+    throw new Error(
+      `Ranked receipt ${receipt.slug} is missing a usable citation`,
+    )
+  }
+}
+console.log(
+  `passed: ranked feed (${ranked.items.length} verified receipts checked)`,
+)

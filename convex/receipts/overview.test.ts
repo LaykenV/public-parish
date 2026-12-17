@@ -621,4 +621,513 @@ describe('receipt card queries', () => {
       2,
     )
   })
+
+  test('rankedFeed deduplicates stories, filters multi-topic, and keeps pages prefix-stable', async () => {
+    const t = convexTest(schema, modules)
+    await t.run(async (ctx) => {
+      const insertSource = (slug: string, place: JurisdictionSlug) =>
+        ctx.db.insert('sources', {
+          slug,
+          name: slug,
+          jurisdictionSlug: place,
+          category: place === 'louisiana' ? 'utility' : 'parish',
+          rootUrl: 'https://example.gov',
+          allowedHosts: ['example.gov'],
+          adapterType: 'html',
+          cadenceHours: 48,
+          status: 'active',
+        })
+      const rapids = await insertSource('rapides-parish', 'rapides-parish')
+      const lpsc = await insertSource('lpsc', 'louisiana')
+      const docId = await ctx.db.insert('sourceDocuments', {
+        sourceId: rapids,
+        url: 'https://example.gov/doc.pdf',
+        title: 'Doc',
+        contentHash: 'h',
+        extractedText: 'text',
+        extractedTextTruncated: false,
+        fetchedAt: 0,
+        status: 'extracted',
+      })
+
+      const base = {
+        documentId: docId,
+        tldrBullets: ['One.'],
+        heatSignals: ['infrastructure_project'] as const,
+        heatReason: 'r',
+        citations: [
+          {
+            quote: 'q',
+            pageOrSection: 'Page 1',
+            url: 'https://example.gov/doc.pdf',
+          },
+        ],
+        trackerIds: [],
+        videoBrief: { hook: 'Hook', beats: [] },
+        filmedStatus: 'unfilmed' as const,
+        reviewState: 'verified' as const,
+        extractionModel: 'google/gemini-4-neon',
+        promptVersions: { extraction: 'x', review: 'y' },
+      }
+
+      await ctx.db.insert('receipts', {
+        ...base,
+        heatSignals: ['infrastructure_project'],
+        slug: 'sunkhills-agenda',
+        sourceId: rapids,
+        jurisdictionSlug: 'rapides-parish',
+        category: 'coastal_infra',
+        headline:
+          '$730,225 Sunkhill and Lena-Flatwoods road contract on October 12 Rapides agenda',
+        status: 'upcoming_vote',
+        nextDeadline: { date: '2026-10-12' },
+        moneyImpact: { amountUsd: 730_225, summary: '$730,225 base bid.' },
+        citizenHeatScore: 68,
+        heatModelScore: 68,
+        publishedAt: 100,
+        searchText: 'sunkhills agenda',
+      })
+      await ctx.db.insert('receipts', {
+        ...base,
+        heatSignals: ['infrastructure_project'],
+        slug: 'sunkhills-approved',
+        sourceId: rapids,
+        jurisdictionSlug: 'rapides-parish',
+        category: 'coastal_infra',
+        headline:
+          '$730,225 contract awarded for Sunkhills and Lena-Flatwoods roads',
+        status: 'approved',
+        nextDeadline: {},
+        moneyImpact: { amountUsd: 730_225, summary: '$730,225 base bid.' },
+        citizenHeatScore: 68,
+        heatModelScore: 68,
+        publishedAt: 200,
+        searchText: 'sunkhills approved',
+      })
+      await ctx.db.insert('receipts', {
+        ...base,
+        heatSignals: ['utility_rate_hike'],
+        slug: 'swepco-rate',
+        sourceId: lpsc,
+        jurisdictionSlug: 'louisiana',
+        category: 'utilities',
+        headline:
+          'Louisiana utility regulators approve interim rate increase for SWEPCO',
+        status: 'approved',
+        nextDeadline: {},
+        moneyImpact: { summary: 'Interim rate increase.' },
+        citizenHeatScore: 86,
+        heatModelScore: 86,
+        publishedAt: 300,
+        searchText: 'swepco rate',
+      })
+      await ctx.db.insert('receipts', {
+        ...base,
+        heatSignals: ['tax_or_millage_increase'],
+        slug: 'parcel-fee',
+        sourceId: lpsc,
+        jurisdictionSlug: 'louisiana',
+        category: 'taxes_fees',
+        headline: 'State board approves $150 parcel fee in District 4',
+        status: 'approved',
+        nextDeadline: {},
+        moneyImpact: { amountUsd: 150, summary: '$150 fee.' },
+        citizenHeatScore: 70,
+        heatModelScore: 70,
+        publishedAt: 400,
+        searchText: 'parcel fee',
+      })
+    })
+
+    const rapidsOnly = await t.query(pub.rankedFeed, {
+      jurisdictionSlug: 'rapides-parish',
+      today: '2026-12-16',
+      offset: 0,
+      limit: 6,
+    })
+    expect(slugs(rapidsOnly.items)).toEqual(['sunkhills-approved'])
+    expect(rapidsOnly.hasMore).toBe(false)
+    expect(rapidsOnly.tailCursors).toEqual([])
+
+    const page1 = await t.query(pub.rankedFeed, {
+      today: '2026-12-16',
+      offset: 0,
+      limit: 2,
+    })
+    const page2 = await t.query(pub.rankedFeed, {
+      today: '2026-12-16',
+      offset: page1.nextOffset,
+      limit: 2,
+    })
+    expect(page1.hasMore).toBe(true)
+    expect(page1.nextOffset).toBe(2)
+    expect(page2.hasMore).toBe(false)
+    expect([...slugs(page1.items), ...slugs(page2.items)]).toHaveLength(3)
+
+    const multiTopic = await t.query(pub.rankedFeed, {
+      categories: ['utilities', 'taxes_fees'],
+      today: '2026-12-16',
+      offset: 0,
+      limit: 6,
+    })
+    expect(slugs(multiTopic.items)).toEqual(['swepco-rate', 'parcel-fee'])
+  })
+
+  test('rankedFeed continues past 240 rows via tailCursors, handles uneven topics, and surfaces distinct rows under heavy duplicates', async () => {
+    const t = convexTest(schema, modules)
+    await t.run(async (ctx) => {
+      const lpsc = await ctx.db.insert('sources', {
+        slug: 'lpsc',
+        name: 'LPSC',
+        jurisdictionSlug: 'louisiana',
+        category: 'utility',
+        rootUrl: 'https://example.gov',
+        allowedHosts: ['example.gov'],
+        adapterType: 'html',
+        cadenceHours: 48,
+        status: 'active',
+      })
+      const rapides = await ctx.db.insert('sources', {
+        slug: 'rapides-parish',
+        name: 'Rapides',
+        jurisdictionSlug: 'rapides-parish',
+        category: 'parish',
+        rootUrl: 'https://example.gov',
+        allowedHosts: ['example.gov'],
+        adapterType: 'html',
+        cadenceHours: 48,
+        status: 'active',
+      })
+      const docId = await ctx.db.insert('sourceDocuments', {
+        sourceId: lpsc,
+        url: 'https://example.gov/doc.pdf',
+        title: 'Doc',
+        contentHash: 'h',
+        extractedText: 'text',
+        extractedTextTruncated: false,
+        fetchedAt: 0,
+        status: 'extracted',
+      })
+      const base = {
+        documentId: docId,
+        tldrBullets: ['One.'],
+        heatSignals: ['utility_rate_hike'] as Array<'utility_rate_hike'>,
+        heatReason: 'r',
+        citations: [
+          {
+            quote: 'q',
+            pageOrSection: 'Page 1',
+            url: 'https://example.gov/doc.pdf',
+          },
+        ],
+        trackerIds: [],
+        videoBrief: { hook: 'Hook', beats: [] },
+        filmedStatus: 'unfilmed' as const,
+        reviewState: 'verified' as const,
+        extractionModel: 'google/gemini-4-neon',
+        promptVersions: { extraction: 'x', review: 'y' },
+      }
+
+      // 255 unique utility receipts + 1 taxes_fees receipt + 1 audit_waste receipt
+      for (let i = 0; i < 255; i += 1) {
+        await ctx.db.insert('receipts', {
+          ...base,
+          slug: `util-${i}`,
+          sourceId: lpsc,
+          jurisdictionSlug: 'louisiana',
+          category: 'utilities',
+          headline: `Docket ${1000 + i} approves Town${i} substation upgrade`,
+          status: 'approved',
+          nextDeadline: {},
+          moneyImpact: { amountUsd: 10_000 + i * 5_000, summary: 'Money.' },
+          citizenHeatScore: 50 + (i % 40),
+          heatModelScore: 50 + (i % 40),
+          publishedAt: 1000 + i,
+          searchText: `util ${i}`,
+        })
+      }
+      await ctx.db.insert('receipts', {
+        ...base,
+        slug: 'tax-only',
+        sourceId: rapides,
+        jurisdictionSlug: 'rapides-parish',
+        category: 'taxes_fees',
+        headline: 'Rapides adopts unique District 9 library millage',
+        status: 'approved',
+        nextDeadline: {},
+        moneyImpact: { summary: 'Millage.' },
+        citizenHeatScore: 60,
+        heatModelScore: 60,
+        publishedAt: 2000,
+        searchText: 'tax only',
+      })
+      await ctx.db.insert('receipts', {
+        ...base,
+        slug: 'audit-only',
+        sourceId: rapides,
+        jurisdictionSlug: 'rapides-parish',
+        category: 'audit_waste',
+        headline: 'State audit flags unique Harbor Authority card spending',
+        status: 'approved',
+        nextDeadline: {},
+        moneyImpact: { summary: 'Audit.' },
+        citizenHeatScore: 55,
+        heatModelScore: 55,
+        publishedAt: 2001,
+        searchText: 'audit only',
+      })
+    })
+
+    // 1) Uneven 3-topic query redistributes budget to hit the full 240 head
+    //    scan and returns tailCursors to reach all 257 receipts without stopping.
+    const seen = new Set<string>()
+    let offset: number | undefined = 0
+    let tailCursors: Array<{
+      category?: ReceiptCategory
+      maxHeat: number
+      beforeCreationTime: number
+      boundaryIds: Array<Id<'receipts'>>
+    }> = []
+    while (offset !== undefined) {
+      const currentOffset: number = offset
+      const page = await t.query(pub.rankedFeed, {
+        categories: ['utilities', 'taxes_fees', 'audit_waste'],
+        today: '2026-12-16',
+        offset: currentOffset,
+        limit: 60,
+      })
+      for (const item of page.items) seen.add(item.slug)
+      offset = page.nextOffset
+      tailCursors = page.tailCursors
+    }
+    expect(seen.size).toBe(240)
+    expect(tailCursors.length).toBeGreaterThan(0)
+
+    while (tailCursors.length > 0) {
+      const currentCursors = tailCursors
+      const tail = await t.query(pub.rankedFeedTail, {
+        cursors: currentCursors,
+        today: '2026-12-16',
+        numItems: 12,
+      })
+      for (const item of tail.items) seen.add(item.slug)
+      tailCursors = tail.nextCursors
+    }
+    expect(seen.size).toBe(257)
+    expect(seen.has('tax-only')).toBe(true)
+    expect(seen.has('audit-only')).toBe(true)
+
+    // 2) Duplicate-heavy window: 245 duplicates at heat 90 plus 2 distinct low-heat
+    //    parish receipts still surface the distinct receipts on page 1.
+    const dupTest = convexTest(schema, modules)
+    await dupTest.run(async (ctx) => {
+      const lpsc = await ctx.db.insert('sources', {
+        slug: 'lpsc',
+        name: 'LPSC',
+        jurisdictionSlug: 'louisiana',
+        category: 'utility',
+        rootUrl: 'https://example.gov',
+        allowedHosts: ['example.gov'],
+        adapterType: 'html',
+        cadenceHours: 48,
+        status: 'active',
+      })
+      const rapides = await ctx.db.insert('sources', {
+        slug: 'rapides-parish',
+        name: 'Rapides',
+        jurisdictionSlug: 'rapides-parish',
+        category: 'parish',
+        rootUrl: 'https://example.gov',
+        allowedHosts: ['example.gov'],
+        adapterType: 'html',
+        cadenceHours: 48,
+        status: 'active',
+      })
+      const docId = await ctx.db.insert('sourceDocuments', {
+        sourceId: lpsc,
+        url: 'https://example.gov/dup.pdf',
+        title: 'Dup',
+        contentHash: 'h',
+        extractedText: 'text',
+        extractedTextTruncated: false,
+        fetchedAt: 0,
+        status: 'extracted',
+      })
+      const base = {
+        documentId: docId,
+        tldrBullets: ['One.'],
+        heatSignals: ['utility_rate_hike'] as Array<'utility_rate_hike'>,
+        heatReason: 'r',
+        citations: [
+          {
+            quote: 'q',
+            pageOrSection: 'Page 1',
+            url: 'https://example.gov/dup.pdf',
+          },
+        ],
+        trackerIds: [],
+        videoBrief: { hook: 'Hook', beats: [] },
+        filmedStatus: 'unfilmed' as const,
+        reviewState: 'verified' as const,
+        extractionModel: 'google/gemini-4-neon',
+        promptVersions: { extraction: 'x', review: 'y' },
+      }
+      for (let i = 0; i < 245; i += 1) {
+        await ctx.db.insert('receipts', {
+          ...base,
+          slug: `dup-${i}`,
+          sourceId: lpsc,
+          jurisdictionSlug: 'louisiana',
+          category: 'utilities',
+          headline:
+            'SpaceX announces $100 billion Vermilion Parish launch site',
+          status: 'ongoing',
+          nextDeadline: {},
+          moneyImpact: { amountUsd: 100_000_000_000, summary: '$100B.' },
+          citizenHeatScore: 90,
+          heatModelScore: 90,
+          publishedAt: 1000 + i,
+          searchText: 'spacex',
+        })
+      }
+      await ctx.db.insert('receipts', {
+        ...base,
+        slug: 'distinct-rapides-1',
+        sourceId: rapides,
+        jurisdictionSlug: 'rapides-parish',
+        category: 'coastal_infra',
+        headline: 'Rapides awards $730,225 Sunkhills Road repair contract',
+        status: 'approved',
+        nextDeadline: {},
+        moneyImpact: { amountUsd: 730_225, summary: '$730,225.' },
+        citizenHeatScore: 40,
+        heatModelScore: 40,
+        publishedAt: 2000,
+        searchText: 'sunkhills',
+      })
+      await ctx.db.insert('receipts', {
+        ...base,
+        slug: 'distinct-rapides-2',
+        sourceId: rapides,
+        jurisdictionSlug: 'rapides-parish',
+        category: 'contracts_spending',
+        headline: 'Rapides buys $479,979 in Public Works dump trucks',
+        status: 'approved',
+        nextDeadline: {},
+        moneyImpact: { amountUsd: 479_979, summary: '$479,979.' },
+        citizenHeatScore: 35,
+        heatModelScore: 35,
+        publishedAt: 2001,
+        searchText: 'dump trucks',
+      })
+    })
+
+    const dupPage = await dupTest.query(pub.rankedFeed, {
+      today: '2026-12-16',
+      offset: 0,
+      limit: 6,
+    })
+    expect(slugs(dupPage.items)).toContain('distinct-rapides-1')
+    expect(slugs(dupPage.items)).toContain('distinct-rapides-2')
+    expect(dupPage.items).toHaveLength(3)
+    expect(dupPage.hasMore).toBe(false)
+
+    // 3) 8-topic tail rotation: all 8 categories receive turns instead of
+    //    starving categories 7 and 8 when numItems = 6.
+    const eightTest = convexTest(schema, modules)
+    const allCats: Array<ReceiptCategory> = [
+      'utilities',
+      'tax_breaks',
+      'taxes_fees',
+      'contracts_spending',
+      'audit_waste',
+      'industry_land',
+      'coastal_infra',
+      'other',
+    ]
+    await eightTest.run(async (ctx) => {
+      const lpsc = await ctx.db.insert('sources', {
+        slug: 'lpsc',
+        name: 'LPSC',
+        jurisdictionSlug: 'louisiana',
+        category: 'utility',
+        rootUrl: 'https://example.gov',
+        allowedHosts: ['example.gov'],
+        adapterType: 'html',
+        cadenceHours: 48,
+        status: 'active',
+      })
+      const docId = await ctx.db.insert('sourceDocuments', {
+        sourceId: lpsc,
+        url: 'https://example.gov/eight.pdf',
+        title: 'Eight',
+        contentHash: 'h',
+        extractedText: 'text',
+        extractedTextTruncated: false,
+        fetchedAt: 0,
+        status: 'extracted',
+      })
+      const base = {
+        documentId: docId,
+        tldrBullets: ['One.'],
+        heatSignals: ['utility_rate_hike'] as Array<'utility_rate_hike'>,
+        heatReason: 'r',
+        citations: [
+          {
+            quote: 'q',
+            pageOrSection: 'Page 1',
+            url: 'https://example.gov/eight.pdf',
+          },
+        ],
+        trackerIds: [],
+        videoBrief: { hook: 'Hook', beats: [] },
+        filmedStatus: 'unfilmed' as const,
+        reviewState: 'verified' as const,
+        extractionModel: 'google/gemini-4-neon',
+        promptVersions: { extraction: 'x', review: 'y' },
+      }
+      for (const [ci, cat] of allCats.entries()) {
+        for (let i = 0; i < 34; i += 1) {
+          await ctx.db.insert('receipts', {
+            ...base,
+            slug: `c${ci}-${i}`,
+            sourceId: lpsc,
+            jurisdictionSlug: 'louisiana',
+            category: cat,
+            headline: `Matter ${ci}-${i} for Agency${ci}Project${i}`,
+            status: 'approved',
+            nextDeadline: {},
+            moneyImpact: {
+              amountUsd: 50_000 + ci * 100_000 + i * 2_000,
+              summary: 'M.',
+            },
+            citizenHeatScore: 50 + (i % 30),
+            heatModelScore: 50 + (i % 30),
+            publishedAt: 1000 + ci * 100 + i,
+            searchText: `c${ci} ${i}`,
+          })
+        }
+      }
+    })
+
+    const eightHead = await eightTest.query(pub.rankedFeed, {
+      categories: allCats,
+      today: '2026-12-16',
+      offset: 0,
+      limit: 6,
+    })
+    const tailCats = new Set<ReceiptCategory>()
+    let cursors = eightHead.tailCursors
+    for (let pageIdx = 0; pageIdx < 2 && cursors.length > 0; pageIdx += 1) {
+      const tail = await eightTest.query(pub.rankedFeedTail, {
+        cursors,
+        today: '2026-12-16',
+        numItems: 6,
+      })
+      for (const item of tail.items) tailCats.add(item.category)
+      cursors = tail.nextCursors
+    }
+    // Across just 2 tail pages (12 items), all 8 categories must appear!
+    expect(tailCats.size).toBe(8)
+  })
 })
