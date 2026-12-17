@@ -12,6 +12,9 @@
   .ask-drawer[open] {
     visibility: visible;
   }
+  .ask-drawer[open][data-settled]::backdrop {
+    background: transparent;
+  }
 }
 html:has(.ask-page) {
   overflow: hidden;
@@ -19,25 +22,25 @@ html:has(.ask-page) {
 }
 .ask-page {
   position: fixed;
-  inset: var(--ask-top, 0px) 0 auto 0;
-  height: max(100lvh, 100dvh, var(--ask-height, 0px));
+  inset: 0 0 auto 0;
+  height: calc(max(100lvh, 100dvh) + var(--ask-top, 0px));
   overflow: hidden;
 }
 .ask-drawer {
   position: fixed;
-  inset: var(--ask-top, 0px) 0 auto auto;
+  inset: 0 0 auto auto;
   margin: 0;
-  /* Extend to the full physical screen height so the drawer covers behind
-     floating browser bars and keyboard chrome when visualViewport shrinks. */
-  height: max(100lvh, 100dvh, var(--ask-height, 0px));
+  /* Stay pinned at top: 0 and extend past visualViewport.offsetTop + 100lvh so
+     neither the top band nor floating bottom bars ever flash backdrop or page. */
+  height: calc(max(100lvh, 100dvh) + var(--ask-top, 0px));
   max-height: none;
   width: min(100%, 540px);
   max-width: none;
   border: 0;
   padding: 0;
   background: linear-gradient(
-    var(--paper-top) var(--safe),
-    var(--paper-bg) min(75dvh, 540px)
+    var(--paper-top) calc(var(--ask-top, 0px) + var(--safe)),
+    var(--paper-bg) calc(var(--ask-top, 0px) + min(75dvh, 540px))
   );
   color: var(--color-ink);
   box-shadow: -14px 0 56px #190c2a1f;
@@ -50,6 +53,7 @@ html:has(.ask-page) {
 .ask-chat {
   --pad: clamp(18px, 5vw, 32px);
   position: relative;
+  top: var(--ask-top, 0px);
   display: flex;
   flex-direction: column;
   margin-inline: auto;

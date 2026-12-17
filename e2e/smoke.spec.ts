@@ -822,13 +822,57 @@ test.describe('phone drawer controls', () => {
     })
     expect(geometry.askTop).toBe('320px')
     expect(geometry.askHeight).toBe('420px')
-    expect(geometry.dialogTop).toBe(320)
-    expect(geometry.dialogHeight).toBeGreaterThanOrEqual(740)
-    expect(geometry.chatTop).toBe(geometry.dialogTop)
+    expect(geometry.dialogTop).toBe(0)
+    expect(geometry.dialogHeight).toBeGreaterThanOrEqual(740 + 320)
+    expect(geometry.chatTop).toBe(320)
     expect(geometry.chatHeight).toBe(420)
     expect(geometry.logScrollTop).toBe(0)
     expect(geometry.headingInsideLog).toBe(true)
     expect(geometry.inputInsideChat).toBe(true)
+
+    // Dismissing the keyboard (Done) resets top immediately even while Safari's
+    // visualViewport still reports stale offsetTop/height for a few hundred ms.
+    await dialog.getByLabel('Your question').blur()
+    await page.evaluate(() => {
+      ;(
+        window as unknown as {
+          __setVisualViewport: (next: {
+            height: number
+            offsetTop: number
+          }) => void
+        }
+      ).__setVisualViewport({ height: 420, offsetTop: 320 })
+    })
+    await expect(chat).not.toHaveAttribute('data-keyboard')
+    const afterBlur = await dialog.evaluate((el) => ({
+      askTop: el.style.getPropertyValue('--ask-top'),
+      chatTop: Math.round(
+        el.querySelector('.ask-chat')!.getBoundingClientRect().top,
+      ),
+    }))
+    expect(afterBlur.askTop).toBe('0px')
+    expect(afterBlur.chatTop).toBe(0)
+
+    // Final visualViewport settle restores normal tracking cleanly.
+    await page.evaluate(() => {
+      ;(
+        window as unknown as {
+          __setVisualViewport: (next: {
+            height: number
+            offsetTop: number
+          }) => void
+        }
+      ).__setVisualViewport({ height: 740, offsetTop: 0 })
+    })
+    await expect
+      .poll(() =>
+        dialog.evaluate((el) =>
+          Math.round(
+            el.querySelector('.ask-chat')!.getBoundingClientRect().height,
+          ),
+        ),
+      )
+      .toBe(740)
 
     await dialog.getByRole('button', { name: 'Close Ask' }).tap()
     await expect(dialog).toBeHidden()
