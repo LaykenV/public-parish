@@ -1,7 +1,7 @@
 import { convexTest } from 'convex-test'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import { api } from './_generated/api'
+import { api, internal } from './_generated/api'
 import schema from './schema'
 import { modules } from './test.setup'
 
@@ -78,7 +78,88 @@ async function setup() {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllEnvs()
+})
+
+test('alert snapshot rejects dates that roll into the next month', async () => {
+  const t = convexTest(schema, modules)
+  await expect(
+    t.query(internal.studio.alertSnapshot, { beforeUtc: '2026-02-29' }),
+  ).rejects.toThrow('Use a UTC date')
+})
+
+test('alert snapshot returns only current subscriptions and a week of queued message counts', async () => {
+  vi.useFakeTimers()
+  const start = Date.parse('2026-12-07T00:00:00Z')
+  vi.setSystemTime(start - 1000)
+  const t = convexTest(schema, modules)
+  await t.run(async (ctx) => {
+    const accounts = [
+      ['verified', ['all', 'louisiana', 'acadia-parish']],
+      ['verified', ['acadia-parish']],
+      ['verified', []],
+      ['pending', ['bossier-parish']],
+      ['unsubscribed', ['allen-parish']],
+    ] as const
+    const subscribers = []
+    for (const [i, [state, targets]] of accounts.entries()) {
+      const subscriberId = await ctx.db.insert('emailSubscribers', {
+        addressHash: `hash-${i}`,
+        encryptedAddress: 'ciphertext',
+        encryptionVersion: 1,
+        state,
+        createdAt: 0,
+        updatedAt: 0,
+      })
+      for (const targetKey of targets) {
+        await ctx.db.insert('follows', {
+          subscriberId,
+          targetType: 'jurisdiction',
+          targetKey,
+          cadence: 'both',
+          createdAt: 0,
+          updatedAt: 0,
+        })
+      }
+      subscribers.push(subscriberId)
+    }
+    const emails = [
+      [start - 1, 'weekly_roundup', 'early', 'queued'],
+      [start, 'instant_alert', 'batch', 'queued'],
+      [start, 'instant_alert', 'batch', 'queued'],
+      [start, 'weekly_roundup', 'roundup', 'sent'],
+      [start, 'ask_reply', 'reply', 'queued'],
+      [start, 'verification', 'code', 'queued'],
+      [start, 'weekly_roundup', 'failed', 'failed'],
+      [Date.parse('2026-12-14T00:00:00Z'), 'instant_alert', 'late', 'queued'],
+    ] as const
+    for (const [index, [at, kind, outboundId, status]] of emails.entries()) {
+      vi.setSystemTime(at)
+      await ctx.db.insert('emailDeliveries', {
+        subscriberId: subscribers[0],
+        kind,
+        outboundId,
+        status,
+        idempotencyKey: `key-${index}`,
+        receiptIds: [],
+        createdAt: at,
+        updatedAt: at,
+      })
+    }
+  })
+  const snapshot = await t.query(internal.studio.alertSnapshot, {
+    beforeUtc: '2026-12-14',
+  })
+  expect(snapshot).toEqual({
+    current: { subscribedAddresses: 2, follows: 4, parishesFollowed: 1 },
+    queued: {
+      fromUtc: '2026-12-07',
+      beforeUtc: '2026-12-14',
+      alerts: 2,
+      askReplies: 1,
+    },
+  })
 })
 
 describe('studio radar API', () => {

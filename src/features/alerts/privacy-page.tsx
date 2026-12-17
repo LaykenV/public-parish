@@ -21,6 +21,7 @@ const sections = [
     title: 'Email alerts',
     body: [
       'We store your email address in two forms. One is encrypted. The other is a code called a keyed hash, which lets us find your subscriptions. We also keep your alert choices and a record of the emails we send. AgentMail delivers the messages.',
+      'The owner can see totals for confirmed addresses with active alerts, current follows and parishes people follow. The report also counts alert emails and Ask replies we queued over seven days. It lists no individual addresses or messages. We don’t track email opens or link clicks.',
       'We delete unconfirmed addresses after 7 days. Unsubscribing stops all email and removes what you follow.',
     ],
   },
@@ -45,7 +46,7 @@ export function PrivacyPage() {
     <article>
       <PageTitle>Privacy</PageTitle>
       <p className="mt-2 text-[15px] text-ink-soft">
-        Last updated December 16, 2026
+        Last updated December 17, 2026
       </p>
       <p className="lede mt-5">
         You can read Public Parish without an account. We don’t use ad trackers

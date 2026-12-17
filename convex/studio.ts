@@ -6,12 +6,95 @@ import { requireOwner } from './auth/authorization'
 import { receiptUrl } from './email/alertEmails'
 import { sha256HexOfText } from './lib/hashing'
 import {
+  PARISH_SLUGS,
   filmedStatus,
   jurisdictionSlug,
   receiptCategory,
   storedMoneyImpact,
   storedVideoBrief,
 } from './validators'
+
+// See docs/alert-snapshot.md. Keep subscriber and message IDs inside this query.
+const SNAPSHOT_LIMIT = 4_000
+
+export const alertSnapshot = internalQuery({
+  args: { beforeUtc: v.string() },
+  returns: v.object({
+    current: v.object({
+      subscribedAddresses: v.number(),
+      follows: v.number(),
+      parishesFollowed: v.number(),
+    }),
+    queued: v.object({
+      fromUtc: v.string(),
+      beforeUtc: v.string(),
+      alerts: v.number(),
+      askReplies: v.number(),
+    }),
+  }),
+  handler: async (ctx, { beforeUtc }) => {
+    const end = Date.parse(`${beforeUtc}T00:00:00Z`)
+    if (
+      !Number.isFinite(end) ||
+      new Date(end).toISOString().slice(0, 10) !== beforeUtc
+    ) {
+      throw new Error('Use a UTC date in YYYY-MM-DD format.')
+    }
+    const start = end - 7 * 24 * 60 * 60 * 1000
+    const verified = await ctx.db
+      .query('emailSubscribers')
+      .withIndex('by_state_and_createdAt', (q) => q.eq('state', 'verified'))
+      .take(SNAPSHOT_LIMIT + 1)
+    const follows = await ctx.db.query('follows').take(SNAPSHOT_LIMIT + 1)
+    const deliveries = await ctx.db
+      .query('emailDeliveries')
+      .withIndex('by_creation_time', (q) =>
+        q.gte('_creationTime', start).lt('_creationTime', end),
+      )
+      .take(SNAPSHOT_LIMIT + 1)
+    if (
+      Math.max(verified.length, follows.length, deliveries.length) >
+      SNAPSHOT_LIMIT
+    ) {
+      throw new Error(
+        'Alert snapshot exceeds its row limit. No totals reported.',
+      )
+    }
+
+    const eligible = new Set(verified.map((row) => row._id))
+    const active = follows.filter((row) => eligible.has(row.subscriberId))
+    const places = new Set(
+      active
+        .filter((row) => row.targetType === 'jurisdiction')
+        .map((row) => row.targetKey),
+    )
+    // An instant alert has one delivery row per receipt in the same email.
+    const alerts = new Set<string>()
+    const replies = new Set<string>()
+    for (const { kind, outboundId, status } of deliveries) {
+      if (!outboundId || status === 'failed') continue
+      if (kind === 'instant_alert' || kind === 'weekly_roundup') {
+        alerts.add(outboundId)
+      }
+      if (kind === 'ask_reply') replies.add(outboundId)
+    }
+    return {
+      current: {
+        subscribedAddresses: new Set(active.map((row) => row.subscriberId))
+          .size,
+        follows: active.length,
+        parishesFollowed: PARISH_SLUGS.filter((slug) => places.has(slug))
+          .length,
+      },
+      queued: {
+        fromUtc: new Date(start).toISOString().slice(0, 10),
+        beforeUtc,
+        alerts: alerts.size,
+        askReplies: replies.size,
+      },
+    }
+  },
+})
 
 // The owner's content engine. The Video Radar list is
 // receipts/public:videoRadar, and the AI budget gauge and 90-day renewal are
