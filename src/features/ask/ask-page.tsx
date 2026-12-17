@@ -248,9 +248,17 @@ export function AskChat({
     const frame = chat.current!
     const host = frame.closest<HTMLElement>('.ask-drawer, .ask-page') ?? frame
     let raf = 0
+    let dismissTimer: number | undefined
+    let dismissing = false
     let wasShort = false
     let baselineWidth = window.innerWidth
     let baselineHeight = window.innerHeight
+
+    function clearDismissing() {
+      dismissing = false
+      clearTimeout(dismissTimer)
+      dismissTimer = undefined
+    }
 
     function syncViewport() {
       const width = window.innerWidth
@@ -268,6 +276,10 @@ export function AskChat({
         ? Math.max(window.innerHeight, baselineHeight)
         : window.innerHeight
       const state = readAskViewport(v, referenceHeight)
+      if (dismissing) {
+        if (state && (state.keyboard || state.top > 1)) return
+        clearDismissing()
+      }
       let short = false
       let keyboard = false
       if (state) {
@@ -296,6 +308,42 @@ export function AskChat({
       raf = requestAnimationFrame(syncViewport)
     }
 
+    function onFocusIn() {
+      clearDismissing()
+      scheduleSync()
+    }
+
+    function onFocusOut(event: FocusEvent) {
+      const next = event.relatedTarget
+      if (
+        next instanceof HTMLElement &&
+        frame.contains(next) &&
+        next.matches('textarea, input')
+      ) {
+        return
+      }
+      const top =
+        Number.parseFloat(host.style.getPropertyValue('--ask-top')) || 0
+      if (!frame.hasAttribute('data-keyboard') && top <= 0) return
+      // iOS Safari can animate the visual viewport back to y=0 several hundred ms
+      // before visualViewport reports offsetTop: 0. Reset immediately so the chat
+      // never hangs halfway down the screen after tapping Done.
+      dismissing = true
+      clearTimeout(dismissTimer)
+      dismissTimer = window.setTimeout(() => {
+        clearDismissing()
+        syncViewport()
+      }, 450)
+      host.style.setProperty('--ask-top', '0px')
+      host.style.removeProperty('--ask-height')
+      const short = window.innerHeight < 540
+      frame.toggleAttribute('data-short', short)
+      frame.removeAttribute('data-keyboard')
+      wasShort = short
+      sizeEditor()
+      measure()
+    }
+
     syncViewport()
     const observer = new ResizeObserver(measure)
     observer.observe(list)
@@ -303,16 +351,17 @@ export function AskChat({
     v?.addEventListener('resize', scheduleSync)
     v?.addEventListener('scroll', scheduleSync)
     window.addEventListener('resize', scheduleSync)
-    frame.addEventListener('focusin', scheduleSync)
-    frame.addEventListener('focusout', scheduleSync)
+    frame.addEventListener('focusin', onFocusIn)
+    frame.addEventListener('focusout', onFocusOut)
     return () => {
       cancelAnimationFrame(raf)
+      clearDismissing()
       observer.disconnect()
       v?.removeEventListener('resize', scheduleSync)
       v?.removeEventListener('scroll', scheduleSync)
       window.removeEventListener('resize', scheduleSync)
-      frame.removeEventListener('focusin', scheduleSync)
-      frame.removeEventListener('focusout', scheduleSync)
+      frame.removeEventListener('focusin', onFocusIn)
+      frame.removeEventListener('focusout', onFocusOut)
     }
   }, [open])
   useLayoutEffect(() => {
