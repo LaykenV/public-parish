@@ -85,7 +85,7 @@ afterEach(() => {
 test('alert snapshot rejects dates that roll into the next month', async () => {
   const t = convexTest(schema, modules)
   await expect(
-    t.query(internal.studio.alertSnapshot, { beforeUtc: '2026-02-29' }),
+    t.action(internal.studio.alertSnapshot, { beforeUtc: '2026-02-29' }),
   ).rejects.toThrow('Use a UTC date')
 })
 
@@ -148,7 +148,7 @@ test('alert snapshot returns only current subscriptions and a week of queued mes
       })
     }
   })
-  const snapshot = await t.query(internal.studio.alertSnapshot, {
+  const snapshot = await t.action(internal.studio.alertSnapshot, {
     beforeUtc: '2026-12-14',
   })
   expect(snapshot).toEqual({
@@ -159,6 +159,59 @@ test('alert snapshot returns only current subscriptions and a week of queued mes
       alerts: 2,
       askReplies: 1,
     },
+  })
+})
+
+test('a busy week counts each message once across pages and ignores unrelated mail', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(Date.parse('2026-12-08T00:00:00Z'))
+  const t = convexTest(schema, modules)
+  await t.run(async (ctx) => {
+    for (let i = 0; i < 105; i++) {
+      const subscriberId = await ctx.db.insert('emailSubscribers', {
+        addressHash: `hash-${i}`,
+        encryptedAddress: 'private',
+        encryptionVersion: 1,
+        state: 'verified',
+        createdAt: 0,
+        updatedAt: 0,
+      })
+      await ctx.db.insert('follows', {
+        subscriberId,
+        targetType: 'jurisdiction',
+        targetKey: i === 104 ? 'rapides-parish' : 'acadia-parish',
+        cadence: 'instant',
+        createdAt: 0,
+        updatedAt: 0,
+      })
+      if (i !== 0) continue
+      for (let row = 0; row < 4002; row++) {
+        await ctx.db.insert('emailDeliveries', {
+          subscriberId,
+          kind: row === 0 ? 'verification' : 'instant_alert',
+          outboundId: row === 0 ? 'code' : `mail-${Math.floor((row - 1) / 10)}`,
+          status: 'queued',
+          idempotencyKey: `key-${row}`,
+          receiptIds: [],
+          createdAt: 0,
+          updatedAt: 0,
+        })
+      }
+    }
+  })
+  const result = await t.action(internal.studio.alertSnapshot, {
+    beforeUtc: '2026-12-14',
+  })
+  expect(result.current).toEqual({
+    subscribedAddresses: 105,
+    follows: 105,
+    parishesFollowed: 2,
+  })
+  expect(result.queued).toEqual({
+    fromUtc: '2026-12-07',
+    beforeUtc: '2026-12-14',
+    alerts: 401,
+    askReplies: 0,
   })
 })
 
