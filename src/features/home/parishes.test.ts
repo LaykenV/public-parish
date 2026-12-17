@@ -15,8 +15,9 @@ test.each(['saint tammany', 'St. Tammany Parish', 'sttammany', ' Tammany '])(
   },
 )
 
-test('all Louisiana and state records are separate choices', () => {
-  expect(matchingPlaces('All Louisiana')).toEqual([undefined])
+test('the full feed and state records are separate choices', () => {
+  expect(matchingPlaces('All receipts')).toEqual([undefined])
+  expect(matchingPlaces('State government')).toEqual(['louisiana'])
   expect(matchingPlaces('Statewide')).toEqual(['louisiana'])
   expect(matchingPlaces('zzz')).toEqual([])
 })

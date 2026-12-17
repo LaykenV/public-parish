@@ -8,9 +8,16 @@ const normalize = (s: string) =>
     .replace(/[^a-z]/g, '')
 const choices: Array<JurisdictionSlug | undefined> = [undefined, ...PLACES]
 export const placeName = (p?: JurisdictionSlug) =>
-  p ? PLACE_LABELS[p] : 'All Louisiana'
+  p ? PLACE_LABELS[p] : 'All receipts'
 
 export function matchingPlaces(query: string) {
   const needle = normalize(query)
-  return choices.filter((p) => normalize(placeName(p)).includes(needle))
+  return choices.filter((p) => {
+    const alias =
+      p === 'louisiana' ? 'statewide louisiana' : !p ? 'all louisiana' : ''
+    return (
+      normalize(placeName(p)).includes(needle) ||
+      normalize(alias).includes(needle)
+    )
+  })
 }

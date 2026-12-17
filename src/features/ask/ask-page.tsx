@@ -299,7 +299,9 @@ export function AskChat({
     <div className="ask-chat" ref={chat}>
       <div className="ask-head">
         <img alt="" src="/brand/pelican-320.webp" width="30" height="30" />
-        <strong>Ask Public Parish</strong>
+        <strong tabIndex={-1} className="outline-none">
+          Ask Public Parish
+        </strong>
         {turns.length > 0 && (
           <button
             disabled={pending}

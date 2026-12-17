@@ -85,13 +85,12 @@ export function FollowingPage({
   const places: Array<Choice> = [
     {
       target: { targetType: 'jurisdiction', targetKey: ALL_JURISDICTIONS_KEY },
-      label: 'All Louisiana',
+      label: 'All receipts',
       note: 'State records and every parish',
     },
     {
       target: { targetType: 'jurisdiction', targetKey: 'louisiana' },
-      label: 'Statewide only',
-      note: 'Records from state agencies',
+      label: PLACE_LABELS.louisiana,
     },
   ]
   const parishes: Array<Choice> = PLACES.filter(
@@ -123,7 +122,7 @@ export function FollowingPage({
     setPicks(picks.filter((pick) => keyOf(pick) !== keyOf(target)))
   function add(target: FollowTarget) {
     if (selected.length >= MAX_PICKS) return
-    // "All Louisiana" covers every place. Switching to a single place
+    // "All receipts" covers every place. Switching to a single place
     // replaces that choice without disturbing the selected trackers.
     const keep = picks.filter(
       (pick) =>
@@ -253,69 +252,72 @@ function AlertPicker({
 
   return (
     <Sheet title="Places and trackers" close={close}>
-      <label className="mt-2 mb-3 flex shrink-0 items-center gap-3 rounded-xl border border-line bg-canvas px-3 py-3 focus-within:ring-2 focus-within:ring-violet">
-        <Icon name="ask" />
-        <input
-          aria-label="Search places and trackers"
-          autoComplete="off"
-          className="w-full min-w-0 text-[17px] outline-none"
-          onChange={(event) => {
-            setSearch(event.target.value)
-            if (list.current) list.current.scrollTop = 0
-          }}
-          placeholder="Search by name"
-          type="search"
-          value={search}
-        />
-      </label>
-      <div
-        className="h-[min(44dvh,360px)] overflow-y-auto overscroll-contain px-1"
-        ref={list}
-      >
-        {results.map((group) => (
-          <fieldset className="mb-4 min-w-0" key={group.title}>
-            <legend className="pb-1 text-sm font-semibold text-ink-soft">
-              {group.title}
-            </legend>
-            {group.entries.map((choice) => {
-              const checked = selected.includes(choice)
-              return (
-                <label
-                  className="flex min-h-12 cursor-pointer items-center gap-3 border-t border-line py-2 has-disabled:cursor-default has-disabled:opacity-60"
-                  key={keyOf(choice.target)}
-                >
-                  <ChoiceLabel
-                    choice={choice}
-                    showNote={group.title === 'Louisiana'}
-                  />
-                  <input
-                    checked={checked}
-                    className="size-5 shrink-0 accent-violet"
-                    disabled={atLimit && !checked}
-                    onChange={(e) => toggle(choice.target, e.target.checked)}
-                    type="checkbox"
-                  />
-                </label>
-              )
-            })}
-          </fieldset>
-        ))}
-        {loading ? (
-          <p aria-busy="true">Loading trackers…</p>
-        ) : !results.length ? (
-          <p role="status">No matches. Try fewer letters.</p>
-        ) : null}
-      </div>
-      <div className="flex shrink-0 items-center justify-between gap-4 border-t border-line pt-3">
-        <p className="text-sm text-ink-soft" role="status">
-          {atLimit
-            ? `You’ve picked ${MAX_PICKS}. Remove one to add another.`
-            : selected.length + ' selected'}
-        </p>
-        <button className="btn btn-primary" onClick={close} type="button">
-          Done
-        </button>
-      </div>
+      {(dismiss) => (
+        <>
+          <label className="mt-2 mb-3 flex shrink-0 items-center gap-3 rounded-xl border border-line bg-canvas px-3 py-3 focus-within:ring-2 focus-within:ring-violet">
+            <Icon name="ask" />
+            <input
+              aria-label="Search places and trackers"
+              autoComplete="off"
+              className="w-full min-w-0 text-[17px] outline-none"
+              onChange={(event) => {
+                setSearch(event.target.value)
+                if (list.current) list.current.scrollTop = 0
+              }}
+              placeholder="Search by name"
+              type="search"
+              value={search}
+            />
+          </label>
+          <div className="sheet-scroll sheet-results" ref={list}>
+            {results.map((group) => (
+              <fieldset className="mb-4 min-w-0" key={group.title}>
+                <legend className="pb-1 text-sm font-semibold text-ink-soft">
+                  {group.title}
+                </legend>
+                {group.entries.map((choice) => {
+                  const checked = selected.includes(choice)
+                  return (
+                    <label
+                      className="flex min-h-12 cursor-pointer items-center gap-3 border-t border-line py-2 has-disabled:cursor-default has-disabled:opacity-60"
+                      key={keyOf(choice.target)}
+                    >
+                      <ChoiceLabel
+                        choice={choice}
+                        showNote={group.title === 'Louisiana'}
+                      />
+                      <input
+                        checked={checked}
+                        className="size-5 shrink-0 accent-violet"
+                        disabled={atLimit && !checked}
+                        onChange={(e) =>
+                          toggle(choice.target, e.target.checked)
+                        }
+                        type="checkbox"
+                      />
+                    </label>
+                  )
+                })}
+              </fieldset>
+            ))}
+            {loading ? (
+              <p aria-busy="true">Loading trackers…</p>
+            ) : !results.length ? (
+              <p role="status">No matches. Try fewer letters.</p>
+            ) : null}
+          </div>
+          <div className="sheet-footer">
+            <p className="text-sm text-ink-soft" role="status">
+              {atLimit
+                ? `You’ve picked ${MAX_PICKS}. Remove one to add another.`
+                : selected.length + ' selected'}
+            </p>
+            <button className="btn btn-primary" onClick={dismiss} type="button">
+              Done
+            </button>
+          </div>
+        </>
+      )}
     </Sheet>
   )
 }

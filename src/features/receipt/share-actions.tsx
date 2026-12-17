@@ -70,7 +70,7 @@ export function ShareActions({ receipt }: { receipt: PublicReceipt }) {
 
   return (
     <div className="mt-14 border-t border-line pt-8">
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3 max-[851px]:justify-center">
         <button
           className="btn btn-secondary"
           disabled={busy}
@@ -90,7 +90,7 @@ export function ShareActions({ receipt }: { receipt: PublicReceipt }) {
         ) : null}
         <span
           aria-live="polite"
-          className="text-[15px] font-[550] text-ink-soft"
+          className="text-[15px] font-[550] text-ink-soft empty:sr-only"
           role="status"
         >
           {note}

@@ -8,7 +8,7 @@ import { Bookmark } from '../../components/bookmarks'
 import { Icon } from '../../components/icon'
 import { useAsk } from '../ask/ask-provider'
 import { Headline, Stamp } from '../../components/receipt-entry'
-import { PageTitle, Section } from '../../components/section'
+import { PageTitle } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
 import { contextNoteFor } from '../../lib/context-notes'
 import type { ContextNote } from '../../lib/context-notes'
@@ -68,7 +68,11 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
       : receipt.tldrBullets,
   )
   const evidence = (
-    <Proof citations={receipt.citations} sourceName={receipt.sourceName} />
+    <Proof
+      citations={receipt.citations}
+      sourceName={receipt.sourceName}
+      itemized={!!items?.length}
+    />
   )
   return (
     <article className="paper-receipt">
@@ -123,7 +127,8 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
         {paragraphs.map((p, j) => (
           <p key={j}>{p}</p>
         ))}
-        {bullets.length > 0 && (
+        {bullets.length === 1 && <p>{bullets[0]}</p>}
+        {bullets.length > 1 && (
           <ul className="dot-list">
             {bullets.map((b) => (
               <li key={b}>{b}</li>
@@ -197,8 +202,9 @@ function PartOf({ trackerIds }: { trackerIds: PublicReceipt['trackerIds'] }) {
   const linked = trackers ?? []
   if (linked.length === 0) return null
   return (
-    <Section className="mt-12" title="Part of">
-      <ul>
+    <section className="mt-12">
+      <h2 className="title-section">Part of</h2>
+      <ul className="mt-5">
         {linked.map((tracker) => (
           <li className="border-t border-line" key={tracker._id}>
             <Link
@@ -223,7 +229,7 @@ function PartOf({ trackerIds }: { trackerIds: PublicReceipt['trackerIds'] }) {
           </li>
         ))}
       </ul>
-    </Section>
+    </section>
   )
 }
 

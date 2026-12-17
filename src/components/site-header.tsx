@@ -1,12 +1,12 @@
-import { trackerName } from '../features/tracker/tracker-name'
 import { Link, useLocation } from '@tanstack/react-router'
 import { useQuery } from 'convex/react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api } from '../../convex/_generated/api'
 import type { JurisdictionSlug } from '../../convex/validators'
 import { useAsk } from '../features/ask/ask-provider'
 import { SEEDED_FEATURED } from '../features/home/featured-trackers'
 import { ParishPicker, useChoosePlace } from '../features/home/parish-picker'
+import { trackerName } from '../features/tracker/tracker-name'
 import { PLACE_SHORT } from '../lib/labels'
 import { rememberedPlace, rememberPlace } from '../lib/remembered-place'
 import { Icon } from './icon'
@@ -87,14 +87,17 @@ export function SiteHeader({
       scheme.removeEventListener('change', sync)
     }
   }, [])
-  useEffect(() => {
-    document.documentElement.classList.toggle('dark', dark)
-    document
-      .querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')
-      .forEach((tag) => {
-        tag.content = dark ? '#331e44' : '#e8dbf9'
-      })
-  }, [dark, path])
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    root.classList.toggle('dark', dark)
+    const themeColor = document.querySelector<HTMLMetaElement>(
+      'meta[name="theme-color"]',
+    )
+    if (themeColor)
+      themeColor.content = getComputedStyle(root)
+        .getPropertyValue('--paper-top')
+        .trim()
+  }, [dark])
   function toggle() {
     try {
       localStorage.setItem('pp-theme', dark ? 'light' : 'dark')
@@ -124,25 +127,24 @@ export function SiteHeader({
     setPanel(null)
     next?.()
   }
-  const brand = (
-    <Link
-      className={'paper-brand' + (place ? ' desktop-only' : '')}
-      to="/"
-      onClick={() => {
-        rememberPlace()
-        void fold()
-      }}
-    >
-      <img src="/brand/pelican-320.webp" alt="" />
-      Public Parish
-    </Link>
-  )
   const identity = (
-    <>
-      {brand}
+    <div className="site-identity">
+      <Link
+        className="paper-brand"
+        aria-label="Public Parish home"
+        to="/"
+        onClick={() => {
+          rememberPlace()
+          void fold()
+        }}
+      >
+        <img src="/brand/pelican-320.webp" alt="" />
+        {!place && 'Public Parish'}
+      </Link>
       {place && (
         <button
-          className="paper-brand phone-only"
+          className="paper-brand"
+          aria-haspopup="dialog"
           aria-label={PLACE_SHORT[place] + ', change parish'}
           onClick={() => {
             if (menu.current?.open) void fold(() => setPanel('places'))
@@ -153,7 +155,7 @@ export function SiteHeader({
           <Icon name="down" />
         </button>
       )}
-    </>
+    </div>
   )
   const theme = dark ? 'Use light paper' : 'Use dark paper'
   return (
@@ -196,7 +198,8 @@ export function SiteHeader({
                 setPanel('menu')
                 menu.current?.toggleAttribute(
                   'data-pointer-open',
-                  event.detail > 0,
+                  event.detail > 0 ||
+                    !event.currentTarget.matches(':focus-visible'),
                 )
                 menu.current?.showModal()
               }}
@@ -224,17 +227,28 @@ export function SiteHeader({
         <div>
           <div className="site-bar">
             {identity}
-            <button
-              className="paper-icon -mr-2"
-              aria-label="Close menu"
-              onClick={() => void fold()}
-            >
-              <Icon name="close" />
-            </button>
+            <div className="menu-actions">
+              <button
+                className="paper-icon"
+                aria-label={
+                  dark ? 'Switch to light theme' : 'Switch to dark theme'
+                }
+                onClick={toggle}
+              >
+                <Icon name={dark ? 'sun' : 'moon'} />
+              </button>
+              <button
+                className="paper-icon"
+                aria-label="Close menu"
+                onClick={() => void fold()}
+              >
+                <Icon name="close" />
+              </button>
+            </div>
           </div>
           <nav>
             <button onClick={() => void fold(() => choose())}>
-              All Louisiana
+              All receipts
             </button>
             <button onClick={() => void fold(() => setPanel('places'))}>
               Find your parish
@@ -252,10 +266,6 @@ export function SiteHeader({
             >
               Alerts
             </Link>
-            <button className="theme-item" onClick={toggle}>
-              <Icon name={dark ? 'sun' : 'moon'} />
-              {theme}
-            </button>
           </nav>
         </div>
       </dialog>

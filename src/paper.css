@@ -115,8 +115,23 @@ body:not(:has(.parish-hero)):after {
   min-width: 0;
   text-align: left;
 }
+.site-identity {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+.site-identity a {
+  flex: none;
+}
+.site-identity a:not(:only-child) {
+  width: 44px;
+  margin-left: -4px;
+  justify-content: center;
+}
 .paper-brand span {
-  line-height: 1.04;
+  line-height: 1.08;
+  text-wrap: balance;
 }
 .paper-brand img {
   width: 36px;
@@ -179,31 +194,96 @@ html:has(dialog[open]) {
   text-decoration: none;
   color: inherit;
 }
-.site-menu .theme-item {
-  gap: 9px;
-  margin-top: 18px;
-  font-size: 16px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
+.menu-actions {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  margin-right: -10px;
 }
 .paper-sheet {
+  --sheet-pad: 26px;
+  --sheet-limit: min(700px, calc(var(--visible-height, 100dvh) - 60px));
+  --away: translateY(12px) scale(0.98);
   margin: auto;
   border-radius: 24px;
-  width: min(460px, 92%);
-  max-height: 90dvh;
+  width: min(484px, 92%);
+  max-height: var(--sheet-limit);
+  padding: 0;
+  overflow: hidden;
   background: var(--color-surface);
+  box-shadow:
+    0 24px 72px -18px #18072752,
+    0 2px 10px #1807270f;
 }
 .sheet-interior {
-  padding: 18px 24px 25px;
   display: flex;
   flex-direction: column;
-  max-height: 88dvh;
+  padding: 12px var(--sheet-pad) 22px;
+  max-height: var(--sheet-limit);
+  overflow-y: auto;
 }
-.sheet-list {
+.sheet-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-block: 6px;
+  flex: none;
+}
+.sheet-title .paper-icon {
+  border-radius: 50%;
+}
+.sheet-interior > label {
+  flex: none;
+}
+.sheet-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex: none;
+  padding-top: 14px;
+  border-top: 1px solid var(--color-line);
+}
+.sheet-list,
+.sheet-scroll {
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 0 4px;
-  margin: 0 -4px;
+  /* Keep the thumb outside the rows, including on overlay-scrollbar devices. */
+  margin-inline: calc(8px - var(--sheet-pad));
+  padding-inline: calc(var(--sheet-pad) - 8px);
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line-strong) transparent;
+  scroll-padding-block: 5px;
+}
+@media (forced-colors: none) {
+  .paper-sheet input[type='checkbox'] {
+    appearance: none;
+    display: grid;
+    place-content: center;
+    border: 1.5px solid
+      color-mix(in srgb, var(--color-line-strong), var(--color-ink-soft) 25%);
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .paper-sheet input[type='checkbox']:checked {
+    border-color: var(--color-violet);
+    background: var(--color-violet);
+  }
+  .paper-sheet input[type='checkbox']:checked::after {
+    content: '';
+    width: 6px;
+    height: 11px;
+    border: solid var(--color-on-violet);
+    border-width: 0 2px 2px 0;
+    transform: translateY(-1px) rotate(45deg);
+  }
+}
+.sheet-results {
+  height: min(52dvh, 428px);
+  min-height: 96px;
+  scrollbar-gutter: stable;
 }
 .sheet-list > * {
   width: 100%;
@@ -219,13 +299,13 @@ html:has(dialog[open]) {
 .sheet-list > :last-child {
   border-bottom: 0;
 }
-.sheet-list > :focus-visible {
-  outline-offset: -3px;
-}
 .sheet-list > [aria-pressed='true'] {
   color: var(--color-violet);
 }
 @media (hover: hover) {
+  .sheet-title .paper-icon:hover {
+    background: var(--color-violet-tint);
+  }
   .site-bar :is(a, button):hover,
   .sheet-list :is(a, button):hover,
   .paper-icon:hover,
@@ -233,9 +313,41 @@ html:has(dialog[open]) {
     color: var(--color-violet);
   }
 }
+/* The paper fades in below the bar so the status area, sticky header
+   and menu share the same color even while scrolling. */
+@media (max-width: 850px), (pointer: coarse) {
+  html {
+    background: var(--paper-top);
+  }
+  body {
+    min-height: 100dvh;
+    background:
+      linear-gradient(var(--paper-top) var(--head), transparent 620px),
+      var(--paper-bg);
+  }
+  body:before {
+    mask-image: linear-gradient(
+      transparent var(--head),
+      black calc(var(--head) + 52px)
+    );
+  }
+  body:after {
+    mask-image: linear-gradient(
+      transparent var(--head),
+      black calc(var(--head) + 52px),
+      black 50%,
+      transparent
+    );
+  }
+  .site-head,
+  .site-head.is-scrolled {
+    background: var(--paper-top);
+    backdrop-filter: none;
+  }
+}
 @media (max-width: 850px) {
   :root {
-    --gutter: 5vw;
+    --gutter: max(5vw, env(safe-area-inset-left), env(safe-area-inset-right));
     --bar-height: 54px;
   }
   .site-bar .desktop-only {
@@ -248,6 +360,9 @@ html:has(dialog[open]) {
   .paper-brand {
     font-size: 19px;
     gap: 6px;
+  }
+  .site-identity a:not(:only-child) {
+    margin-left: -7.5px;
   }
   .paper-brand img {
     width: 29px;
@@ -262,12 +377,65 @@ html:has(dialog[open]) {
 }
 @media (max-width: 600px) {
   .paper-sheet {
+    --sheet-pad: 21px;
+    --sheet-limit: calc(var(--visible-height, 100dvh) - var(--safe) - 12px);
+    --away: translateY(100%);
     margin: auto 0 0;
+    bottom: max(0px, 100dvh - var(--visible-bottom, 100dvh));
     width: 100%;
-    border-radius: 22px 22px 0 0;
+    border-radius: 24px 24px 0 0;
   }
   .sheet-interior {
-    padding: 14px 21px calc(20px + env(safe-area-inset-bottom));
+    padding-block: 0 max(20px, env(safe-area-inset-bottom));
+  }
+  .sheet-title {
+    position: relative;
+    padding-top: 18px;
+    touch-action: none;
+    user-select: none;
+  }
+  .sheet-title::before {
+    content: '';
+    position: absolute;
+    inset: 9px 0 auto;
+    width: 36px;
+    height: 4px;
+    margin: auto;
+    border-radius: 2px;
+    background: var(--color-line-strong);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .paper-sheet[open] {
+    transition:
+      transform 260ms cubic-bezier(0.2, 0.8, 0.25, 1),
+      opacity 160ms;
+  }
+  .paper-sheet[open]::backdrop {
+    transition: opacity 180ms;
+  }
+  .paper-sheet[open][data-dragging] {
+    transition: none;
+  }
+  .paper-sheet[open].closing {
+    pointer-events: none;
+    transform: var(--away);
+    opacity: 0;
+    transition:
+      transform 180ms cubic-bezier(0.4, 0, 0.8, 0.6),
+      opacity 180ms;
+  }
+  .paper-sheet[open].closing::backdrop {
+    opacity: 0;
+  }
+  @starting-style {
+    .paper-sheet[open] {
+      transform: var(--away);
+      opacity: 0;
+    }
+    .paper-sheet[open]::backdrop {
+      opacity: 0;
+    }
   }
 }
 @media (max-width: 360px) {
@@ -316,20 +484,11 @@ html:has(dialog[open]) {
     }
   }
 }
-.feed-head,
-.local-heading {
+.feed-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-}
-.local-heading {
-  align-items: start;
-  flex-direction: column;
-  padding: 26px 0 28px;
-  gap: 0;
-}
-.feed-head {
   padding-bottom: 12px;
   border-bottom: 1px solid var(--color-line);
 }
@@ -358,8 +517,7 @@ html:has(dialog[open]) {
 .paper-link:hover {
   text-decoration: underline;
 }
-.feed-head button,
-.local-heading .paper-link {
+.feed-head button {
   font-size: 16px;
   color: var(--color-ink-soft);
   text-align: right;
@@ -447,6 +605,8 @@ html:has(dialog[open]) {
     serif;
 }
 .record-quote mark {
+  display: inline-block;
+  max-width: 100%;
   color: inherit;
   background: var(--color-violet-tint);
   border-radius: 3px;
@@ -460,6 +620,31 @@ html:has(dialog[open]) {
 }
 .excerpt .record-quote {
   margin-top: 0;
+}
+.receipt-evidence {
+  margin-top: 32px;
+  padding: 24px 28px;
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--color-canvas) 75%, transparent);
+}
+.evidence-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+.receipt-evidence .record-quote {
+  margin-top: 18px;
+}
+.receipt-evidence .record-quote + .record-quote {
+  padding-top: 18px;
+  border-top: 1px solid var(--color-line);
+}
+.receipt-evidence details[open] summary svg {
+  transform: rotate(180deg);
+}
+.receipt-evidence summary::-webkit-details-marker {
+  display: none;
 }
 .receipt-title {
   font-size: clamp(34px, 4vw, 50px);
@@ -508,21 +693,6 @@ html:has(dialog[open]) {
   text-decoration: underline;
 }
 @media (max-width: 850px) {
-  .local-heading {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    padding: 0;
-  }
-  .local-heading .paper-link,
-  .local-heading h1 button {
-    display: none;
-  }
-  .local-heading + #receipts {
-    padding-top: 12px;
-  }
   .feed-head {
     padding-bottom: 8px;
     gap: 8px;
@@ -557,8 +727,39 @@ html:has(dialog[open]) {
   .record-quote blockquote {
     font-size: 18px;
   }
+  .paper-receipt {
+    text-align: center;
+  }
+  .paper-receipt
+    :is(.dot-list, .record-quote, .spending-list, .row-link, dialog) {
+    text-align: left;
+  }
+  .paper-receipt aside {
+    border-left: 0;
+    border-top: 1px solid var(--color-line);
+    padding: 24px 0 0;
+  }
+  .evidence-heading {
+    flex-direction: column;
+    gap: 0;
+  }
+  .receipt-evidence {
+    padding: 22px var(--gutter);
+    margin-inline: calc(-1 * var(--gutter));
+    border-radius: 0;
+  }
+  .receipt-evidence .record-quote:first-of-type {
+    margin-top: 10px;
+  }
   .receipt-title {
     font-size: clamp(30px, 8.3vw, 43px);
+    text-wrap: balance;
+  }
+  .receipt-title span {
+    display: inline-block;
+    max-width: 100%;
+  }
+  .paper-receipt :is(.receipt-prose p, .receipt-stamp, .reading) {
     text-wrap: balance;
   }
   .receipt-prose > * {

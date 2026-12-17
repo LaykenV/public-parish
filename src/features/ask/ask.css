@@ -1,3 +1,8 @@
+@media (max-width: 600px) {
+  html:has(.ask-page, .ask-drawer[open]) {
+    background: linear-gradient(var(--paper-top) 40%, var(--paper-bg) 60%) fixed;
+  }
+}
 html:has(.ask-page) {
   overflow: hidden;
 }
@@ -11,7 +16,10 @@ html:has(.ask-page) {
   max-width: none;
   border: 0;
   padding: 0;
-  background: var(--color-canvas);
+  background: linear-gradient(
+    var(--paper-top) var(--safe),
+    var(--paper-bg) min(75dvh, 540px)
+  );
   color: var(--color-ink);
   box-shadow: -14px 0 56px #190c2a1f;
   overflow: hidden;
@@ -34,7 +42,6 @@ html:has(.ask-page) {
 }
 .ask-drawer .ask-chat {
   isolation: isolate;
-  background: linear-gradient(var(--color-violet-tint), transparent 320px);
 }
 .ask-drawer .ask-chat::before {
   content: '';
@@ -44,6 +51,12 @@ html:has(.ask-page) {
   pointer-events: none;
   background: url('/brand/paper.webp') center top/880px auto;
   opacity: 0.22;
+  mask-image: linear-gradient(
+    transparent var(--safe),
+    black 30%,
+    black 70%,
+    transparent calc(100% - env(safe-area-inset-bottom))
+  );
   mix-blend-mode: multiply;
 }
 .dark .ask-drawer .ask-chat::before {
@@ -72,7 +85,6 @@ html:has(.ask-page) {
   padding: calc(8px + env(safe-area-inset-top)) calc(var(--pad) - 10px) 8px
     var(--pad);
   gap: 6px;
-  border-bottom: 1px solid var(--color-line);
 }
 .ask-head strong {
   font-size: 19px;

@@ -7,15 +7,18 @@ export const BOOT_ROUTE_SCRIPT = `
     if (setting) dark = setting === 'dark'
   } catch {}
   document.documentElement.classList.toggle('dark', dark)
+  if (dark) document.querySelector('meta[name="theme-color"]').content = '#331e44'
 })()`
 
 export function BootShell() {
   return (
-    <div aria-busy="true" className="site-bar">
-      <span className="paper-brand">
-        <img alt="" src="/brand/pelican-320.webp" />
-        Public Parish
-      </span>
+    <div className="site-head" aria-busy="true">
+      <div className="site-bar">
+        <span className="paper-brand">
+          <img alt="" src="/brand/pelican-320.webp" />
+          Public Parish
+        </span>
+      </div>
     </div>
   )
 }

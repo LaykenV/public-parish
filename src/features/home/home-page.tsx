@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { usePaginatedQuery, useQuery } from 'convex/react'
+import { useQuery } from 'convex/react'
 import { useState } from 'react'
 import { api } from '../../../convex/_generated/api'
 import type {
@@ -10,47 +10,28 @@ import { AlertSignup } from '../../components/alert-signup'
 import { Bookmark, useBookmarks } from '../../components/bookmarks'
 import { EntryPlaceholders, ReceiptEntry } from '../../components/receipt-entry'
 import { Icon } from '../../components/icon'
-import { Sheet } from '../../components/sheet'
+import { TopicFilter } from './topic-filter'
 import { CATEGORY_LABELS, PLACE_LABELS } from '../../lib/labels'
-import { ChooseButton, useChoosePlace } from './parish-picker'
+import { useTopicFeed, PAGE_SIZE } from './use-topic-feed'
 import { useHomeFilters } from './use-home-filters'
 
-const PAGE_SIZE = 6
-type Filters = { place?: JurisdictionSlug; topic?: ReceiptCategory }
+type Filters = { place?: JurisdictionSlug; topics: Array<ReceiptCategory> }
 export function HomePage({
   place,
-  topic,
+  topics,
   saved,
 }: Filters & { saved?: boolean }) {
-  const choose = useChoosePlace()
+  if (saved)
+    return (
+      <>
+        <h1 className="title-page mt-6 mb-3">Saved receipts</h1>
+        <Saved />
+      </>
+    )
   return (
     <>
-      {(saved || place) && (
-        <div className={saved ? 'mb-6' : 'local-heading'}>
-          <button className="paper-link" onClick={() => choose()}>
-            <span className="rotate-180">
-              <Icon name="go" />
-            </span>
-            All Louisiana
-          </button>
-          <h1
-            className="title-page mt-2"
-            aria-label={!saved && place ? PLACE_LABELS[place] : undefined}
-          >
-            {saved
-              ? 'Saved receipts'
-              : place && (
-                  <ChooseButton
-                    className="flex items-center gap-2 text-left"
-                    place={place}
-                  >
-                    {PLACE_LABELS[place]}
-                  </ChooseButton>
-                )}
-          </h1>
-        </div>
-      )}
-      {saved ? <Saved /> : <Feed place={place} topic={topic} />}
+      {place && <h1 className="sr-only">{PLACE_LABELS[place]}</h1>}
+      <Feed key={[place, ...topics].join(',')} place={place} topics={topics} />
     </>
   )
 }
@@ -90,17 +71,19 @@ function SavedRow({ slug }: { slug: string }) {
     </div>
   )
 }
-function Feed({ place, topic }: Filters) {
-  const { summary, activeTopic, show } = useHomeFilters(place, topic)
+function Feed({ place, topics }: Filters) {
+  const { available, apply } = useHomeFilters(place)
   const [filter, setFilter] = useState(false)
-  const { results, status, loadMore } = usePaginatedQuery(
-    api.receipts.public.feed,
-    { jurisdictionSlug: place, category: activeTopic },
-    { initialNumItems: PAGE_SIZE },
-  )
-  if (place && !activeTopic && status === 'Exhausted' && !results.length) {
+  const label =
+    topics.length > 1
+      ? topics.length + ' topics'
+      : topics.length
+        ? CATEGORY_LABELS[topics[0]]
+        : 'All topics'
+  const { results, status, loadMore } = useTopicFeed(place, topics)
+  if (place && !topics.length && status === 'Exhausted' && !results.length) {
     return (
-      <section id="receipts" className="pt-5" key={place}>
+      <div className="pt-5" key={place}>
         <h2 className="title-section">
           No receipts from {PLACE_LABELS[place]} yet
         </h2>
@@ -112,53 +95,34 @@ function Feed({ place, topic }: Filters) {
           buttonLabel="Send code"
           targets={[{ targetType: 'jurisdiction', targetKey: place }]}
         />
-      </section>
+      </div>
     )
   }
   return (
-    <section id="receipts">
+    <section id="receipts" className={place ? 'pt-3 sm:pt-7' : undefined}>
       <div className="feed-head">
         <h2>Receipts</h2>
-        <button onClick={() => setFilter(true)}>
-          {activeTopic ? CATEGORY_LABELS[activeTopic] : 'All topics'}
+        <button aria-haspopup="dialog" onClick={() => setFilter(true)}>
+          {label}
           <Icon name="down" />
         </button>
       </div>
       {filter && (
-        <Sheet title="Filter by topic" close={() => setFilter(false)}>
-          <div className="sheet-list">
-            {[
-              undefined,
-              ...(summary?.categories.map((c) => c.category) ?? []),
-            ].map((t) => (
-              <button
-                key={t ?? 'all'}
-                aria-pressed={t === activeTopic}
-                onClick={() => {
-                  setFilter(false)
-                  show({ place, topic: t })
-                }}
-              >
-                {t ? CATEGORY_LABELS[t] : 'All topics'}
-                {t === activeTopic && <Icon name="check" />}
-              </button>
-            ))}
-          </div>
-        </Sheet>
+        <TopicFilter
+          topics={topics}
+          available={available}
+          apply={apply}
+          close={() => setFilter(false)}
+        />
       )}
       {status === 'LoadingFirstPage' ? (
         <EntryPlaceholders />
       ) : results.length === 0 ? (
         <p className="py-6 text-lg">
-          No receipts {place ? 'from ' + PLACE_LABELS[place] + ' ' : ''}yet.{' '}
-          {activeTopic && (
-            <button
-              className="paper-link"
-              onClick={() => show({ place, topic: undefined })}
-            >
-              Clear topic
-            </button>
-          )}
+          No receipts match these topics.{' '}
+          <button className="paper-link" onClick={() => apply([])}>
+            Clear filters
+          </button>
         </p>
       ) : (
         results.map((r) => <ReceiptEntry key={r._id} receipt={r} />)
@@ -168,7 +132,7 @@ function Feed({ place, topic }: Filters) {
           <button
             className="btn btn-secondary"
             disabled={status === 'LoadingMore'}
-            onClick={() => loadMore(PAGE_SIZE)}
+            onClick={loadMore}
           >
             {status === 'LoadingMore' ? 'Loading…' : 'Show more receipts'}
           </button>

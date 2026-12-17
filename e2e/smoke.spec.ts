@@ -184,7 +184,7 @@ test('search all 64 parishes, close with Escape or outside the sheet, and rememb
   await expect(page).toHaveURL(/place=st-tammany-parish/)
   await page.goto('/')
   await expect(page).toHaveURL(/place=st-tammany-parish/)
-  await page.getByRole('button', { name: 'All Louisiana', exact: true }).click()
+  await page.getByRole('link', { name: 'Public Parish home' }).click()
   await expect(page).toHaveURL(/\/$/)
 })
 
@@ -247,8 +247,9 @@ test('paper theme, topic filter, evidence, and saved receipts', async ({
   await page.getByText('All topics').click()
   await page
     .getByRole('dialog')
-    .getByRole('button', { name: 'Utility bills' })
-    .click()
+    .getByRole('checkbox', { name: 'Utility bills' })
+    .check()
+  await page.getByRole('button', { name: 'Show receipts' }).click()
   await expect(page).toHaveURL(/topic=utilities/)
   const first = page.locator('.receipt-row').first()
   await first.getByText('See evidence').click()
@@ -410,6 +411,7 @@ test('/following can include parishes with no receipts and limits each signup to
   await parishes.getByRole('checkbox').first().uncheck()
   await expect(parishes.getByRole('checkbox').nth(11)).toBeEnabled()
   await picker.getByRole('button', { name: /^Done/ }).click()
+  await expect(picker).toBeHidden()
   await expect(
     page.getByRole('button', { name: 'Remove Winn Parish' }),
   ).toBeVisible()
@@ -429,13 +431,14 @@ test('/following keeps the tracker when switching to all Louisiana and offers th
   await often.getByText('Weekly', { exact: true }).click()
   await page.getByRole('button', { name: 'Edit places and trackers' }).click()
   const picker = page.getByRole('dialog', { name: 'Places and trackers' })
-  await picker.getByRole('checkbox', { name: /^All Louisiana/ }).check()
+  await picker.getByRole('checkbox', { name: /^All receipts/ }).check()
   await picker.getByRole('button', { name: /^Done/ }).click()
+  await expect(picker).toBeHidden()
   await expect(
     page.getByRole('button', { name: 'Remove Lafayette Parish' }),
   ).toHaveCount(0)
   await expect(
-    page.getByRole('button', { name: 'Remove All Louisiana' }),
+    page.getByRole('button', { name: 'Remove All receipts' }),
   ).toBeVisible()
   await expect(
     page.getByRole('button', { name: 'Remove Utility bills' }),
@@ -483,4 +486,106 @@ test('tracker artwork falls back from responsive width to full-size original to 
   )
   await page.goto(trackerPath)
   await expect(page.getByTestId('drawn-cover')).toBeVisible({ timeout: 20_000 })
+})
+
+test('desktop parish selection moves to header and pelican returns home', async ({
+  page,
+}) => {
+  await page.goto('/?place=lafayette-parish')
+  const header = page.getByRole('banner')
+  await header.getByRole('button', { name: 'Lafayette, change parish' }).click()
+  const picker = page.getByRole('dialog')
+  await expect(
+    picker.getByRole('button', { name: 'All receipts' }),
+  ).toBeVisible()
+  await picker.getByRole('button', { name: 'State government' }).click()
+  await expect(
+    header.getByRole('button', { name: 'State government, change parish' }),
+  ).toBeVisible()
+  await header.getByRole('link', { name: 'Public Parish home' }).click()
+  await expect(
+    page.getByRole('button', { name: 'Find your parish' }),
+  ).toBeVisible()
+})
+test('topic selections survive refresh and cancel, page together and clear', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await page.getByText('All topics').click()
+  const dialog = page.getByRole('dialog')
+  for (const name of ['Utility bills', 'Taxes and fees'])
+    await dialog.getByRole('checkbox', { name }).check()
+  await dialog.getByRole('button', { name: 'Show receipts' }).click()
+  await expect(page.getByText('2 topics')).toBeVisible()
+  await page.reload()
+  await expect(page.locator('.receipt-row')).toHaveCount(6)
+  const first = await page
+    .locator('.receipt-row h3 a')
+    .evaluateAll((links) => links.map((a) => a.getAttribute('href')))
+  await page.getByText('Show more receipts').click()
+  await expect(page.locator('.receipt-row')).toHaveCount(12)
+  const all = await page
+    .locator('.receipt-row h3 a')
+    .evaluateAll((links) => links.map((a) => a.getAttribute('href')))
+  expect(new Set(all).size).toBe(12)
+  expect(all.slice(0, 6)).toEqual(first)
+  await page.getByText('2 topics').click()
+  await expect(dialog.getByRole('checkbox', { checked: true })).toHaveCount(2)
+  await dialog.getByText('Clear all').click()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await page.getByText('2 topics').click()
+  await expect(dialog.getByRole('checkbox', { checked: true })).toHaveCount(2)
+  await dialog.getByText('Clear all').click()
+  await dialog.getByText('Show receipts').click()
+  await expect(page.getByText('All topics')).toBeVisible()
+})
+
+test.describe('phone drawer controls', () => {
+  test.use({ viewport: { width: 360, height: 740 }, hasTouch: true })
+  test('touch opens sheets and Ask without a close focus ring', async ({
+    page,
+  }) => {
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Find your parish' }).tap()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.locator('h2')).toBeFocused()
+    await expect(
+      dialog.getByRole('button', { name: 'Close' }),
+    ).not.toBeFocused()
+    await dialog
+      .getByRole('button', { name: 'St. John the Baptist Parish' })
+      .tap()
+    await expect(
+      page.getByRole('button', { name: /St. John the Baptist, change parish/ }),
+    ).toBeVisible()
+    await page.getByRole('button', { name: 'Ask', exact: true }).tap()
+    await expect(dialog.locator('.ask-head strong')).toBeFocused()
+    await expect(
+      dialog.getByRole('button', { name: 'Close Ask' }),
+    ).not.toBeFocused()
+    await dialog.getByRole('button', { name: 'Close Ask' }).tap()
+    await page.getByRole('link', { name: 'Public Parish home' }).tap()
+    await expect(
+      page.getByRole('button', { name: 'Find your parish' }),
+    ).toBeVisible()
+  })
+  test('a short screen can scroll to the last parish and reach Done', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 340, height: 428 })
+    await page.goto('/following')
+    await page.getByRole('button', { name: 'Choose places and trackers' }).tap()
+    const picker = page.getByRole('dialog')
+    const last = picker.getByRole('checkbox', { name: /Winn Parish/ })
+    await last.scrollIntoViewIfNeeded()
+    await expect(last).toBeInViewport()
+    await last.check()
+    await expect(picker.getByRole('button', { name: 'Done' })).toBeInViewport()
+    await picker.getByRole('button', { name: 'Done' }).tap()
+    await expect(picker).toBeHidden()
+    await expect(
+      page.getByRole('button', { name: 'Remove Winn Parish' }),
+    ).toBeVisible()
+  })
 })

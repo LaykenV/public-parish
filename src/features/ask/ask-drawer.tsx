@@ -22,10 +22,14 @@ export default function AskDrawer({
   useLayoutEffect(() => {
     const element = dialog.current
     if (!open || !element) return
+    const target = matchMedia('(pointer:fine)').matches
+      ? 'textarea'
+      : '.ask-head strong'
+    const initial = element.querySelector<HTMLElement>(target)
+    initial?.setAttribute('autofocus', '')
     element.showModal()
-    if (matchMedia('(pointer:fine)').matches) {
-      element.querySelector('textarea')?.focus({ preventScroll: true })
-    }
+    initial?.focus({ preventScroll: true })
+    initial?.removeAttribute('autofocus')
     return () => element.close()
   }, [open])
   return (

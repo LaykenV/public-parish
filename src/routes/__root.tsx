@@ -45,10 +45,6 @@ export const Route = createRootRoute({
           'Plain English. Every claim linked to the official PDF. Built by Layken Varholdt.',
       },
       {
-        name: 'theme-color',
-        content: '#e8dbf9',
-      },
-      {
         property: 'og:type',
         content: 'website',
       },
@@ -168,10 +164,11 @@ function RootDocument({ children }: { children: React.ReactNode }) {
   const [mounted, setMounted] = useState(false)
   useLayoutEffect(() => setMounted(true), [])
   return (
-    // The boot script adds .pp-inner to <html> before hydration.
+    // The boot script sets dark paper and the browser color before hydration.
     <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
+        <meta name="theme-color" content="#e8dbf9" suppressHydrationWarning />
         <script dangerouslySetInnerHTML={{ __html: BOOT_ROUTE_SCRIPT }} />
       </head>
       <body>
