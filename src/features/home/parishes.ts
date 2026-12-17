@@ -10,14 +10,17 @@ const choices: Array<JurisdictionSlug | undefined> = [undefined, ...PLACES]
 export const placeName = (p?: JurisdictionSlug) =>
   p ? PLACE_LABELS[p] : 'All receipts'
 
+export function placeAlias(key: string) {
+  if (key === 'louisiana') return 'statewide louisiana'
+  return key === 'all' ? 'all louisiana' : ''
+}
+
 export function matchingPlaces(query: string) {
   const needle = normalize(query)
   return choices.filter((p) => {
-    const alias =
-      p === 'louisiana' ? 'statewide louisiana' : !p ? 'all louisiana' : ''
     return (
       normalize(placeName(p)).includes(needle) ||
-      normalize(alias).includes(needle)
+      normalize(placeAlias(p ?? 'all')).includes(needle)
     )
   })
 }

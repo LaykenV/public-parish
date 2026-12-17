@@ -22,7 +22,7 @@ export function SiteShell({
   return (
     <div className="flex min-h-dvh flex-col">
       <a
-        className="sr-only z-10 rounded-full bg-ink px-4 py-3 font-semibold text-white focus:not-sr-only focus:absolute focus:top-2 focus:left-2"
+        className="sr-only z-10 rounded-full bg-ink px-4 py-3 font-semibold text-canvas focus:not-sr-only focus:absolute focus:top-2 focus:left-2"
         href="#main"
       >
         Skip to content

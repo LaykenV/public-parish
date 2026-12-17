@@ -14,6 +14,7 @@ import { PageTitle } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
 import { ALL_JURISDICTIONS_KEY, PLACES, PLACE_LABELS } from '../../lib/labels'
 import type { FollowTarget, Tracker } from '../../lib/types'
+import { placeAlias } from '../home/parishes'
 import { trackerName } from '../tracker/tracker-name'
 
 // Email verification saves one pick. The next call can save 12 more.
@@ -245,7 +246,9 @@ function AlertPicker({
       entries: group.entries.filter(
         (choice) =>
           normalize(choice.label).includes(needle) ||
-          (choice.tracker && normalize(choice.tracker.title).includes(needle)),
+          normalize(
+            choice.tracker?.title ?? placeAlias(choice.target.targetKey),
+          ).includes(needle),
       ),
     }))
     .filter((group) => group.entries.length > 0)

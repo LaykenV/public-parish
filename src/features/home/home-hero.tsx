@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useQuery } from 'convex/react'
 import { api } from '../../../convex/_generated/api'
 import { Icon } from '../../components/icon'
@@ -60,11 +60,35 @@ export function HomeHero() {
   const choose = useChoosePlace()
   const overview = useQuery(api.receipts.public.overview)
   const [big, expand] = useState(false)
+  const toggle = useRef<HTMLButtonElement>(null)
+  const wasBig = useRef(false)
+  useLayoutEffect(() => {
+    if (big !== wasBig.current) toggle.current?.focus({ preventScroll: true })
+    wasBig.current = big
+  }, [big])
   const [pending, select] = useState<Parish>()
   const [hover, setHover] = useState<{ parish: Parish; rect: DOMRect }>()
   const raised = hover?.parish ?? pending
   const count =
     hover && overview ? summarize(overview, hover.parish).receipts : undefined
+  function navigateMap(event: React.KeyboardEvent) {
+    const index = pending ? parishes.indexOf(pending) : -1
+    const last = parishes.length - 1
+    const keys: Record<string, number> = {
+      Home: 0,
+      End: last,
+      ArrowUp: index <= 0 ? last : index - 1,
+      ArrowDown: index === last ? 0 : index + 1,
+    }
+    if (pending && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault()
+      choose(pending)
+    } else if (Object.hasOwn(keys, event.key)) {
+      event.preventDefault()
+      setHover(undefined)
+      select(parishes[keys[event.key]])
+    }
+  }
   function reset() {
     select(undefined)
     expand(false)
@@ -97,7 +121,12 @@ export function HomeHero() {
       </h1>
       {big && (
         <div className="flex items-center justify-between gap-2">
-          <button className="paper-icon" onClick={reset} aria-label="Close map">
+          <button
+            ref={toggle}
+            className="paper-icon"
+            onClick={reset}
+            aria-label="Close map"
+          >
             <Icon name="close" />
           </button>
           <strong className="text-lg tracking-tight">Choose a parish</strong>
@@ -106,7 +135,10 @@ export function HomeHero() {
       )}
       <div className="parish-map">
         <svg
-          role="img"
+          role={big ? 'listbox' : 'img'}
+          tabIndex={big ? 0 : undefined}
+          onKeyDown={big ? navigateMap : undefined}
+          aria-activedescendant={big && pending ? 'map-' + pending : undefined}
           aria-label="Louisiana parish map"
           viewBox="-5 -7 530 482"
           className="atlas"
@@ -119,6 +151,10 @@ export function HomeHero() {
               className="hit"
               key={p}
               data-parish={p}
+              id={'map-' + p}
+              role={big ? 'option' : undefined}
+              aria-label={big ? PLACE_LABELS[p] : undefined}
+              aria-selected={big ? p === pending : undefined}
               d={boundaries[p]}
               onPointerEnter={(e) => {
                 if (e.pointerType === 'mouse')
@@ -129,12 +165,16 @@ export function HomeHero() {
               }}
               onPointerLeave={() => setHover(undefined)}
               onClick={(e) => {
+                const pointer =
+                  'pointerType' in e.nativeEvent
+                    ? e.nativeEvent.pointerType
+                    : ''
+                const mouse = pointer
+                  ? pointer === 'mouse'
+                  : matchMedia('(hover:hover) and (pointer:fine)').matches
                 if (
                   pending === p ||
-                  (!matchMedia('(max-width:850px)').matches &&
-                    ((e.nativeEvent instanceof PointerEvent &&
-                      e.nativeEvent.pointerType === 'mouse') ||
-                      matchMedia('(hover:hover) and (pointer:fine)').matches))
+                  (mouse && !matchMedia('(max-width:850px)').matches)
                 )
                   choose(p)
                 else {
@@ -147,6 +187,7 @@ export function HomeHero() {
         </svg>
         {!big && (
           <button
+            ref={toggle}
             aria-label="Enlarge parish map"
             className="paper-icon enlarge"
             onClick={() => {

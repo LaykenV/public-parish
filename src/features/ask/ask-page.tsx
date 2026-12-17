@@ -21,10 +21,12 @@ import './ask.css'
 
 function Answer({
   result,
+  onToggle,
   follow,
   close,
 }: {
   result: AskResult
+  onToggle: () => void
   follow?: (focus: Focus) => void
   close?: () => void
 }) {
@@ -37,7 +39,7 @@ function Answer({
       {result.citations.length > 0 && (
         <div className="ask-proof">
           {result.citations.map(({ slug, headline, quote, pdfUrl }, index) => (
-            <details key={(slug || pdfUrl) + index}>
+            <details onToggle={onToggle} key={(slug || pdfUrl) + index}>
               <summary>
                 <Icon name="file" />
                 <span>{headline}</span>
@@ -333,7 +335,6 @@ export function AskChat({
         className="ask-log"
         ref={viewport}
         onScroll={measure}
-        onToggle={measure}
         role="log"
         aria-label="Conversation"
         aria-live="polite"
@@ -369,6 +370,7 @@ export function AskChat({
             {turn.result ? (
               <Answer
                 result={turn.result}
+                onToggle={measure}
                 follow={scope.receiptSlug ? undefined : follow}
                 close={clearPlace ? undefined : close}
               />

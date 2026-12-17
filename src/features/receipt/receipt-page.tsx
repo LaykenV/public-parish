@@ -14,6 +14,7 @@ import { contextNoteFor } from '../../lib/context-notes'
 import type { ContextNote } from '../../lib/context-notes'
 import { describeDeadline, localToday } from '../../lib/labels'
 import type { PublicReceipt } from '../../lib/types'
+import { summaryParagraphs } from './summary-paragraphs'
 import { distinctBullets } from './distinct-bullets'
 import { Proof } from './proof'
 import { ShareActions } from './share-actions'
@@ -47,17 +48,7 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
   const deadline = describeDeadline(receipt.nextDeadline, localToday())
   const note = contextNoteFor(receipt)
   const { items, summary } = receipt.moneyImpact
-  const paragraphs =
-    receipt.plainEnglishSummary
-      ?.replace(/([.!?]) (?=[A-Z])/g, '$1\n')
-      .split('\n')
-      .reduce<Array<string>>((a, sentence) => {
-        const last = a.length - 1
-        if (last >= 0 && a[last].length + sentence.length < 235)
-          a[last] += ' ' + sentence
-        else a.push(sentence)
-        return a
-      }, []) ?? []
+  const paragraphs = summaryParagraphs(receipt.plainEnglishSummary)
   const bullets = distinctBullets(
     [
       receipt.plainEnglishSummary,

@@ -171,6 +171,49 @@ async function holdActions(
   return actions
 }
 
+test('dark skip link and keyboard map keep focus visible', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('pp-theme', 'dark'))
+  await page.goto('/')
+  const skip = page.getByRole('link', { name: 'Skip to content' })
+  await expect(page.getByRole('banner')).toBeVisible()
+  await page.keyboard.press('Tab')
+  await expect(skip).toBeFocused()
+  await expect(skip).toHaveCSS('color', 'rgb(48, 32, 63)')
+  await expect(skip).toHaveCSS('background-color', 'rgb(249, 242, 252)')
+  const enlarge = page.getByRole('button', { name: 'Enlarge parish map' })
+  await enlarge.press('Enter')
+  await expect(page.getByRole('button', { name: 'Close map' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(enlarge).toBeFocused()
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+  const map = page.getByRole('listbox', { name: 'Louisiana parish map' })
+  await expect(map).toBeFocused()
+  await page.keyboard.press('ArrowDown')
+  await expect(
+    map.getByRole('option', { selected: true }),
+  ).toHaveAccessibleName('Acadia Parish')
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/place=acadia-parish/)
+})
+
+test('touch on a wide map still needs confirmation with a mouse attached', async ({
+  page,
+}) => {
+  await page.goto('/')
+  await page
+    .locator('[data-parish="evangeline-parish"]')
+    .evaluate((el) =>
+      el.dispatchEvent(
+        new PointerEvent('click', { pointerType: 'touch', bubbles: true }),
+      ),
+    )
+  await expect(
+    page.getByRole('button', { name: 'View Evangeline Parish' }),
+  ).toBeVisible()
+})
+
 test('the map hovers and selects the same parish in both sizes', async ({
   page,
 }) => {
@@ -437,6 +480,19 @@ test('a tracker opens Ask with its own records in scope', async ({ page }) => {
   await expect(page).toHaveURL(/tracker\/louisiana-utility-bill-hikes$/)
 })
 
+test('a shared alerts link sets the header and Ask scope', async ({ page }) => {
+  await page.addInitScript(() =>
+    localStorage.setItem('pp-parish', 'rapides-parish'),
+  )
+  await page.goto('/following?place=lafayette-parish')
+  const banner = page.getByRole('banner')
+  await expect(
+    banner.getByRole('button', { name: 'Lafayette, change parish' }),
+  ).toBeVisible()
+  await banner.getByText('Ask').click()
+  await expect(page.locator('.ask-scope')).toContainText('Lafayette Parish')
+})
+
 test('/following can include parishes with no receipts and limits each signup to 13 picks', async ({
   page,
 }) => {
@@ -445,6 +501,17 @@ test('/following can include parishes with no receipts and limits each signup to
   await page.getByRole('button', { name: 'Edit places and trackers' }).click()
   const picker = page.getByRole('dialog', { name: 'Places and trackers' })
   const search = picker.getByRole('searchbox')
+  await search.fill('statewide')
+  await expect(
+    picker.getByRole('checkbox', { name: 'State government' }),
+  ).toBeVisible()
+  await search.fill('louisiana')
+  await expect(
+    picker.getByRole('checkbox', { name: /^All receipts/ }),
+  ).toBeVisible()
+  await expect(
+    picker.getByRole('checkbox', { name: 'State government' }),
+  ).toBeVisible()
   await search.fill('saint tammany')
   await expect(
     picker.getByRole('checkbox', { name: /^St\. Tammany Parish/ }),
@@ -599,6 +666,17 @@ test('topic selections survive refresh and cancel, page together and clear', asy
   await later.click()
   await page.getByRole('link', { name: 'Back' }).click()
   await expect(later).toBeInViewport()
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await page
+    .getByRole('banner')
+    .getByRole('link', { name: 'Alerts', exact: true })
+    .click()
+  await expect(
+    page.getByRole('button', { name: 'Choose places and trackers' }),
+  ).toBeVisible()
+  await page.goBack()
+  await expect(page.locator('.receipt-row')).toHaveCount(6)
+  await expect(page.locator('.parish-hero')).toBeInViewport()
   await page.getByText('2 topics').click()
   await expect(dialog.getByRole('checkbox', { checked: true })).toHaveCount(2)
   await dialog.getByText('Clear all').click()
@@ -666,7 +744,7 @@ test('Ask can follow a cited receipt and retry without changing its source', asy
   const citation = {
     slug: 'example-budget',
     headline: 'Example budget',
-    quote: 'A budget hearing',
+    quote: 'A budget hearing. '.repeat(150),
     pdfUrl: 'https://example.org/record.pdf',
   }
   const actions = await holdActions(page, [
@@ -686,6 +764,12 @@ test('Ask can follow a cited receipt and retry without changing its source', asy
   await page.getByRole('banner').getByText('Ask').click()
   await page.locator('.ask-starters button').first().click()
   await page.locator('.ask-proof summary').click()
+  const jump = page.getByRole('button', { name: 'Jump to latest' })
+  await expect(jump).toBeVisible()
+  await page.locator('.ask-proof summary').click()
+  await expect(jump).toBeHidden()
+  await page.locator('.ask-proof summary').click()
+  await jump.click()
   await expect(
     page.getByRole('link', { name: 'Official record' }),
   ).toHaveAttribute('href', citation.pdfUrl)

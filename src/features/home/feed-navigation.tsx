@@ -12,7 +12,8 @@ export function FeedNavigation({ children }: { children: React.ReactNode }) {
   const location = useLocation()
   const [last, setLast] = useState(rememberedPlace)
   const onFeed = location.pathname === '/' && !location.search.saved
-  const place = onFeed ? parsePlace(location.search.place) : last
+  const linked = parsePlace(location.search.place)
+  const place = onFeed ? linked : (linked ?? last)
   useLayoutEffect(() => setLast(place), [place])
   return <Place.Provider value={place}>{children}</Place.Provider>
 }
@@ -34,6 +35,7 @@ export function useFeedReturn(
     position?.key === key ? position : undefined,
   )
   useLayoutEffect(() => {
+    if (position === target) position = undefined
     if (!target || loading) return
     if (count < target.count && loadMore) {
       loadMore()
