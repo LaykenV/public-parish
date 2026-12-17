@@ -44,6 +44,7 @@ import type * as receipts_money from "../receipts/money.js";
 import type * as receipts_pipeline from "../receipts/pipeline.js";
 import type * as receipts_public from "../receipts/public.js";
 import type * as receipts_quotes from "../receipts/quotes.js";
+import type * as receipts_ranking from "../receipts/ranking.js";
 import type * as receipts_reviewPrompt from "../receipts/reviewPrompt.js";
 import type * as receipts_smoke from "../receipts/smoke.js";
 import type * as receipts_smokeFixture from "../receipts/smokeFixture.js";
@@ -112,6 +113,7 @@ declare const fullApi: ApiFromModules<{
   "receipts/pipeline": typeof receipts_pipeline;
   "receipts/public": typeof receipts_public;
   "receipts/quotes": typeof receipts_quotes;
+  "receipts/ranking": typeof receipts_ranking;
   "receipts/reviewPrompt": typeof receipts_reviewPrompt;
   "receipts/smoke": typeof receipts_smoke;
   "receipts/smokeFixture": typeof receipts_smokeFixture;
