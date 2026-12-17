@@ -30,7 +30,28 @@ export default function AskDrawer({
     element.showModal()
     initial?.focus({ preventScroll: true })
     initial?.removeAttribute('autofocus')
-    return () => element.close()
+    const settle = () => {
+      if (element.open) element.setAttribute('data-settled', '')
+    }
+    let timer: number | undefined
+    const onTransitionEnd = (event: TransitionEvent) => {
+      if (event.target === element && event.propertyName === 'transform') {
+        clearTimeout(timer)
+        settle()
+      }
+    }
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      settle()
+    } else {
+      element.addEventListener('transitionend', onTransitionEnd)
+      timer = window.setTimeout(settle, 260)
+    }
+    return () => {
+      clearTimeout(timer)
+      element.removeEventListener('transitionend', onTransitionEnd)
+      element.removeAttribute('data-settled')
+      element.close()
+    }
   }, [open])
   return (
     <dialog

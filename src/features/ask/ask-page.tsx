@@ -17,6 +17,7 @@ import type { Conversation, Focus, Turn } from './conversation'
 import type { AskOptions } from './ask-provider'
 import { BACKGROUND_NOTE, MAX_QUESTION, canAsk } from './prefill'
 import { STARTERS } from './starters'
+import { readAskViewport } from './viewport'
 import './ask.css'
 
 function Answer({
@@ -150,6 +151,8 @@ export function AskChat({
   const input = useRef<HTMLTextAreaElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
   const chat = useRef<HTMLDivElement>(null)
+  const hasTurns = useRef(false)
+  hasTurns.current = turns.length > 0
   const [showJump, setShowJump] = useState(false)
   const busy = useRef(new Set<string>())
   const ask = useAction(api.ask.ask)
@@ -243,25 +246,73 @@ export function AskChat({
     if (!open) return
     const list = viewport.current!
     const frame = chat.current!
-    function resize() {
-      const v = window.visualViewport
-      if (v && v.scale === 1) {
-        frame.style.height = v.height + 'px'
-        frame.style.top = v.offsetTop + 'px'
+    const host = frame.closest<HTMLElement>('.ask-drawer, .ask-page') ?? frame
+    let raf = 0
+    let wasShort = false
+    let baselineWidth = window.innerWidth
+    let baselineHeight = window.innerHeight
+
+    function syncViewport() {
+      const width = window.innerWidth
+      if (width !== baselineWidth) {
+        baselineWidth = width
+        baselineHeight = window.innerHeight
+      } else if (window.innerHeight > baselineHeight) {
+        baselineHeight = window.innerHeight
       }
+      const v = window.visualViewport
+      if (v && Math.abs(v.scale - 1) < 0.02 && v.height > baselineHeight) {
+        baselineHeight = v.height
+      }
+      const referenceHeight = matchMedia('(pointer:coarse)').matches
+        ? Math.max(window.innerHeight, baselineHeight)
+        : window.innerHeight
+      const state = readAskViewport(v, referenceHeight)
+      let short = false
+      let keyboard = false
+      if (state) {
+        host.style.setProperty('--ask-height', state.height + 'px')
+        host.style.setProperty('--ask-top', state.top + 'px')
+        short = state.short
+        keyboard = state.keyboard
+      } else if (!v) {
+        host.style.removeProperty('--ask-height')
+        host.style.removeProperty('--ask-top')
+        short = window.innerHeight < 540
+      } else {
+        short = frame.hasAttribute('data-short')
+        keyboard = frame.hasAttribute('data-keyboard')
+      }
+      frame.toggleAttribute('data-short', short)
+      frame.toggleAttribute('data-keyboard', keyboard)
+      if (short && !wasShort && !hasTurns.current) list.scrollTop = 0
+      wasShort = short
       sizeEditor()
       measure()
     }
-    resize()
-    const observer = new ResizeObserver(resize)
+
+    function scheduleSync() {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(syncViewport)
+    }
+
+    syncViewport()
+    const observer = new ResizeObserver(measure)
     observer.observe(list)
     const v = window.visualViewport
-    v?.addEventListener('resize', resize)
-    v?.addEventListener('scroll', resize)
+    v?.addEventListener('resize', scheduleSync)
+    v?.addEventListener('scroll', scheduleSync)
+    window.addEventListener('resize', scheduleSync)
+    frame.addEventListener('focusin', scheduleSync)
+    frame.addEventListener('focusout', scheduleSync)
     return () => {
+      cancelAnimationFrame(raf)
       observer.disconnect()
-      v?.removeEventListener('resize', resize)
-      v?.removeEventListener('scroll', resize)
+      v?.removeEventListener('resize', scheduleSync)
+      v?.removeEventListener('scroll', scheduleSync)
+      window.removeEventListener('resize', scheduleSync)
+      frame.removeEventListener('focusin', scheduleSync)
+      frame.removeEventListener('focusout', scheduleSync)
     }
   }, [open])
   useLayoutEffect(() => {
@@ -316,7 +367,7 @@ export function AskChat({
             type="button"
             onClick={() => {
               update(() => empty)
-              input.current?.focus()
+              input.current?.focus({ preventScroll: true })
             }}
           >
             <Icon name="plus" />

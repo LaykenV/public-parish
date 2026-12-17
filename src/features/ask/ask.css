@@ -3,14 +3,33 @@
     background: linear-gradient(var(--paper-top) 40%, var(--paper-bg) 60%) fixed;
   }
 }
+@media (max-width: 540px) {
+  /* Full-screen mobile drawer: keep the underlying page from bleeding through
+     behind iOS Safari's translucent floating URL pill and keyboard bar. */
+  body:has(.ask-drawer[open][data-settled]) > :not(.ask-drawer) {
+    visibility: hidden;
+  }
+  .ask-drawer[open] {
+    visibility: visible;
+  }
+}
 html:has(.ask-page) {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+.ask-page {
+  position: fixed;
+  inset: var(--ask-top, 0px) 0 auto 0;
+  height: max(100lvh, 100dvh, var(--ask-height, 0px));
   overflow: hidden;
 }
 .ask-drawer {
   position: fixed;
-  inset: 0 0 auto auto;
+  inset: var(--ask-top, 0px) 0 auto auto;
   margin: 0;
-  height: 100dvh;
+  /* Extend to the full physical screen height so the drawer covers behind
+     floating browser bars and keyboard chrome when visualViewport shrinks. */
+  height: max(100lvh, 100dvh, var(--ask-height, 0px));
   max-height: none;
   width: min(100%, 540px);
   max-width: none;
@@ -35,7 +54,7 @@ html:has(.ask-page) {
   flex-direction: column;
   margin-inline: auto;
   max-width: 748px;
-  height: 100dvh;
+  height: var(--ask-height, 100dvh);
   overflow: hidden;
   overflow-wrap: anywhere;
   color: var(--color-ink);
@@ -300,7 +319,7 @@ html:has(.ask-page) {
   flex: 1;
   min-width: 0;
   min-height: 44px;
-  max-height: min(164px, 24dvh);
+  max-height: min(164px, calc(var(--ask-height, 100dvh) * 0.24));
   overflow-y: auto;
   font-size: 17px;
   line-height: 24px;
@@ -338,6 +357,41 @@ html:has(.ask-page) {
 }
 .ask-jump svg {
   transform: rotate(90deg);
+}
+.ask-chat[data-short] .ask-welcome {
+  margin-block: 0;
+  padding: 8px 0 12px;
+}
+.ask-chat[data-short] .ask-welcome h1 {
+  font-size: 22px;
+  line-height: 1.15;
+}
+.ask-chat[data-short] .ask-welcome p {
+  font-size: 15px;
+  line-height: 1.35;
+  margin-top: 4px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ask-chat[data-short] .ask-starters {
+  margin-top: 12px;
+}
+.ask-chat[data-short] .ask-starters button {
+  min-height: 44px;
+  padding: 10px 0;
+  font-size: 15px;
+}
+.ask-chat[data-short] .ask-dock {
+  padding-top: 8px;
+  padding-bottom: calc(10px + env(safe-area-inset-bottom));
+}
+.ask-chat[data-keyboard] .ask-dock {
+  padding-bottom: 10px;
+}
+.ask-chat[data-short] .ask-compose textarea {
+  max-height: min(120px, calc(var(--ask-height, 100dvh) * 0.24));
 }
 @media (hover: hover) {
   .ask-icon:enabled:hover {
