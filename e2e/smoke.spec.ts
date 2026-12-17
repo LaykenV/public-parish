@@ -244,6 +244,8 @@ test('search all 64 parishes, close with Escape or outside the sheet, and rememb
   const picker = page.getByRole('dialog', { name: 'Find your parish' })
   await button.click()
   await expect(picker.locator('.sheet-list button')).toHaveCount(66)
+  await expect(picker.getByText(/With receipts/)).toBeVisible()
+  await expect(page.locator('.atlas .tile.covered').first()).toBeAttached()
   await page.keyboard.press('Escape')
   await expect(picker).toBeHidden()
   await button.click()

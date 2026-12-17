@@ -59,3 +59,38 @@ export function summarize(
     categories,
   }
 }
+
+export type CoverageCounts = {
+  total: number
+  byPlace: Map<JurisdictionSlug, number>
+  coveredPlaces: Set<JurisdictionSlug>
+  coveredParishes: number
+}
+
+// Receipt counts and parish coverage from the cached overview rollup.
+// Uses both `cells` and `places` so a parish discovered by the backend's
+// capped-overview existence check is still treated as covered even when its
+// cell count was omitted.
+export function coverageCounts(overview: Overview | undefined): CoverageCounts {
+  const byPlace = new Map<JurisdictionSlug, number>()
+  const coveredPlaces = new Set<JurisdictionSlug>()
+  let total = 0
+  if (!overview) return { total, byPlace, coveredPlaces, coveredParishes: 0 }
+  for (const cell of overview.cells) {
+    if (cell.receipts <= 0) continue
+    total += cell.receipts
+    byPlace.set(
+      cell.jurisdictionSlug,
+      (byPlace.get(cell.jurisdictionSlug) ?? 0) + cell.receipts,
+    )
+    coveredPlaces.add(cell.jurisdictionSlug)
+  }
+  for (const entry of overview.places) {
+    if (entry.sources > 0) coveredPlaces.add(entry.jurisdictionSlug)
+  }
+  let coveredParishes = 0
+  for (const slug of coveredPlaces) {
+    if (slug !== 'louisiana') coveredParishes += 1
+  }
+  return { total, byPlace, coveredPlaces, coveredParishes }
+}

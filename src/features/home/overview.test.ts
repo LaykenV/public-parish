@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 
-import { summarize } from './overview'
+import { coverageCounts, summarize } from './overview'
 import type { Overview } from './overview'
 
 const OVERVIEW: Overview = {
@@ -71,5 +71,42 @@ describe('summarize', () => {
       sources: 0,
       categories: [],
     })
+  })
+})
+
+describe('coverageCounts', () => {
+  test('counts receipts per place and counts only covered parishes', () => {
+    const counts = coverageCounts(OVERVIEW)
+    expect(counts.total).toBe(19)
+    expect(counts.coveredParishes).toBe(1)
+    expect(counts.coveredPlaces.has('louisiana')).toBe(true)
+    expect(counts.coveredPlaces.has('lafayette-parish')).toBe(true)
+    expect(counts.coveredPlaces.has('rapides-parish')).toBe(false)
+    expect(counts.byPlace.get('louisiana')).toBe(14)
+    expect(counts.byPlace.get('lafayette-parish')).toBe(5)
+    expect(counts.byPlace.get('rapides-parish')).toBeUndefined()
+  })
+
+  test('treats parishes present only in overview.places as covered when cells are capped', () => {
+    const capped: Overview = {
+      ...OVERVIEW,
+      capped: true,
+      places: [
+        ...OVERVIEW.places,
+        { jurisdictionSlug: 'vermilion-parish', sources: 1 },
+      ],
+    }
+    const counts = coverageCounts(capped)
+    expect(counts.coveredParishes).toBe(2)
+    expect(counts.coveredPlaces.has('vermilion-parish')).toBe(true)
+    expect(counts.byPlace.get('vermilion-parish')).toBeUndefined()
+  })
+
+  test('returns empty counts before overview loads', () => {
+    const counts = coverageCounts(undefined)
+    expect(counts.total).toBe(0)
+    expect(counts.coveredParishes).toBe(0)
+    expect(counts.coveredPlaces.size).toBe(0)
+    expect(counts.byPlace.size).toBe(0)
   })
 })

@@ -1,3 +1,49 @@
+:root {
+  --map-base: #75549e;
+  --map-muted-top-0: #dfd4f2;
+  --map-muted-bot-0: #ccbbe8;
+  --map-muted-top-1: #e8dff8;
+  --map-muted-bot-1: #d7c9ef;
+  --map-muted-top-2: #d8cce9;
+  --map-muted-bot-2: #c5b5df;
+  --map-muted-top-3: #e3d9f4;
+  --map-muted-bot-3: #d1c2ea;
+  --map-muted-top-4: #ede6fa;
+  --map-muted-bot-4: #dcd0f2;
+  --map-muted-top-5: #dcd0ee;
+  --map-muted-bot-5: #cabae3;
+  --map-covered-top-0: #8a57cb;
+  --map-covered-bot-0: #6939aa;
+  --map-covered-top-1: #9664d6;
+  --map-covered-bot-1: #7444b7;
+  --map-covered-top-2: #804dc2;
+  --map-covered-bot-2: #6131a2;
+  --map-covered-top-3: #905dd1;
+  --map-covered-bot-3: #6e3daf;
+}
+:root.dark {
+  --map-base: #1b0d26;
+  --map-muted-top-0: #422c56;
+  --map-muted-bot-0: #352147;
+  --map-muted-top-1: #4a3260;
+  --map-muted-bot-1: #3b264f;
+  --map-muted-top-2: #3d2850;
+  --map-muted-bot-2: #301d41;
+  --map-muted-top-3: #462f5b;
+  --map-muted-bot-3: #38234b;
+  --map-muted-top-4: #4e3665;
+  --map-muted-bot-4: #402a55;
+  --map-muted-top-5: #402a53;
+  --map-muted-bot-5: #331f44;
+  --map-covered-top-0: #9d6be0;
+  --map-covered-bot-0: #7744bc;
+  --map-covered-top-1: #aa78ea;
+  --map-covered-bot-1: #824ec7;
+  --map-covered-top-2: #9260d5;
+  --map-covered-bot-2: #6d3ab2;
+  --map-covered-top-3: #a371e5;
+  --map-covered-bot-3: #7c49c2;
+}
 .parish-hero {
   display: grid;
   grid-template-columns: 53% 43%;
@@ -62,6 +108,9 @@
   position: relative;
   justify-self: center;
 }
+.parish-map-frame {
+  position: relative;
+}
 .atlas {
   display: block;
   overflow: visible;
@@ -73,11 +122,25 @@
 .dark .atlas {
   filter: drop-shadow(0 5px 2px #0d011686) drop-shadow(5px 16px 14px #12011fb3);
 }
+.atlas .map-base {
+  fill: var(--map-base);
+}
 .atlas .tile {
   stroke: #faf2ff;
   stroke-width: 1.6;
   stroke-linejoin: round;
   filter: drop-shadow(1px 3px 1.35px #401b7294);
+}
+.atlas .tile.covered {
+  stroke: #fff7ff;
+  stroke-width: 1.85;
+  filter: drop-shadow(1px 3px 2px #361169ba);
+}
+.dark .atlas .tile {
+  stroke: #654a7d;
+}
+.dark .atlas .tile.covered {
+  stroke: #f3e5ff;
 }
 .atlas .hit {
   cursor: pointer;
@@ -86,11 +149,39 @@
 }
 .atlas .raised {
   pointer-events: none;
-  fill: #6533a5;
+  fill: #3b1278;
   stroke: #fff7ff;
-  stroke-width: 2;
+  stroke-width: 2.4;
   transform: translateY(-7px);
-  filter: drop-shadow(0 4px 0 #46236e) drop-shadow(0 4px 4px #300d5c88);
+  filter: drop-shadow(0 4px 0 #260a52) drop-shadow(0 4px 6px #300d5c99);
+}
+.dark .atlas .raised {
+  fill: #d8b8ff;
+  stroke: #261334;
+  filter: drop-shadow(0 4px 0 #7b4bbf) drop-shadow(0 4px 6px #0f021acc);
+}
+.map-legend {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin-top: 10px;
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--color-ink-soft);
+  white-space: nowrap;
+}
+.map-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex: none;
+  background: linear-gradient(
+    155deg,
+    var(--map-covered-top-1),
+    var(--map-covered-bot-0)
+  );
+  box-shadow: 0 1px 2px #36116955;
 }
 .parish-hint {
   position: fixed;
@@ -158,6 +249,10 @@
   .enlarge svg {
     width: 16px;
     height: 16px;
+  }
+  .parish-hero:not(.expanded) .map-legend {
+    font-size: 12px;
+    margin-top: 6px;
   }
   .find-parish {
     grid-column: 1/-1;
