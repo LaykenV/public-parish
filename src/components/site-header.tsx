@@ -256,6 +256,9 @@ export function SiteHeader() {
             >
               Alerts
             </Link>
+            <Link to="/about" search={{ place }} onClick={() => void fold()}>
+              How it works
+            </Link>
           </nav>
         </div>
       </dialog>
