@@ -12,11 +12,18 @@ import { PageTitle } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
 import { contextNoteFor } from '../../lib/context-notes'
 import type { ContextNote } from '../../lib/context-notes'
-import { describeDeadline, localToday } from '../../lib/labels'
+import { noticeHeadline, receiptDisplay } from '../../lib/receipt-display'
+import { useChicagoDay } from '../../lib/use-chicago-day'
 import type { PublicReceipt } from '../../lib/types'
 import { missingAmount } from './receipt-amount'
 import { summaryParagraphs } from './summary-paragraphs'
 import { distinctBullets } from './distinct-bullets'
+import { QuestionFollow } from './question-follow'
+import {
+  ArchiveNotice,
+  DecisionHistory,
+  RecordStatus,
+} from './decision-history'
 import { Proof } from './proof'
 import { ShareActions } from './share-actions'
 
@@ -46,7 +53,13 @@ export function ReceiptPage({
 
 function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
   const { openAsk } = useAsk()
-  const deadline = describeDeadline(receipt.nextDeadline, localToday())
+  const today = useChicagoDay()
+  const display = receiptDisplay(receipt, today)
+  const archived = receipt.decision?.archived || !!receipt.archive
+  const reviewing =
+    receipt.archive?.state === 'review' ||
+    receipt.archive?.state === 'revoked' ||
+    !!receipt.archive?.notices.length
   const note = contextNoteFor(receipt)
   const { items, summary } = receipt.moneyImpact
   const paragraphs = summaryParagraphs(receipt.plainEnglishSummary)
@@ -73,33 +86,65 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
         <BackLink />
         <Bookmark slug={receipt.slug} />
       </div>
+      {receipt.archive && <ArchiveNotice archive={receipt.archive} />}
+      {reviewing && <p className="receipt-stamp mb-2">Original report</p>}
       <Stamp
         receipt={receipt}
-        showStatus
-        amount={missingAmount(
-          receipt.moneyImpact.amountUsd,
-          receipt.headline,
-          ...paragraphs,
-          ...bullets,
-          ...(items?.map((item) => item.amount) ?? []),
-          items?.length || (!paragraphs.length && !bullets.length)
-            ? summary
-            : '',
-        )}
+        status={archived ? 'Archived' : display.status}
+        amount={
+          reviewing
+            ? undefined
+            : missingAmount(
+                receipt.moneyImpact.amountUsd,
+                receipt.headline,
+                ...paragraphs,
+                ...bullets,
+                ...(items?.map((item) => item.amount) ?? []),
+                items?.length || (!paragraphs.length && !bullets.length)
+                  ? summary
+                  : '',
+              )
+        }
       />
       <h1 className="receipt-title">
-        <Headline text={receipt.headline} />
+        <Headline text={noticeHeadline(receipt.headline, display)} />
       </h1>
-      {deadline && (
+      {receipt.decision && <RecordStatus receipt={receipt} today={today} />}
+      {!archived && display.deadline && (
         <p
           className={
-            deadline.kind === 'upcoming'
+            display.deadline.kind === 'upcoming'
               ? 'my-4 font-semibold text-amber'
               : 'my-4 text-ink-soft'
           }
         >
-          {deadline.text}
+          {display.note}
+          {display.inactive && (
+            <>
+              {' '}
+              <Link
+                className="paper-link"
+                to="/receipt/$slug"
+                params={{ slug: receipt.slug }}
+                hash="proof-title"
+              >
+                See evidence
+              </Link>
+              {' · '}
+              <Link
+                className="paper-link"
+                to="/receipt/$slug"
+                params={{ slug: receipt.slug }}
+                hash="correction"
+              >
+                Report an error
+              </Link>
+            </>
+          )}
         </p>
+      )}
+      {!archived && display.inactive && (
+        <h2 className="title-section mt-7">From the original record</h2>
       )}
       {items?.length ? (
         <>
@@ -168,14 +213,27 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
           <p className="reading mt-2">{receipt.whoIsAffected}</p>
         </section>
       )}
+      {receipt.decision && !archived && (
+        <QuestionFollow
+          matterKey={receipt.decision.matterKey}
+          question={
+            receipt.decision.question === receipt.headline
+              ? 'Get updates on this record'
+              : receipt.decision.question
+          }
+        />
+      )}
+      {receipt.history && <DecisionHistory history={receipt.history} />}
       {!items?.length && evidence}
-      <button
-        className="paper-link mt-3"
-        onClick={() => openAsk({ receiptSlug: receipt.slug })}
-      >
-        <Icon name="chat" />
-        Ask about this record
-      </button>
+      {!archived && (
+        <button
+          className="paper-link mt-3"
+          onClick={() => openAsk({ receiptSlug: receipt.slug })}
+        >
+          <Icon name="chat" />
+          Ask about this record
+        </button>
+      )}
       {note && <HowItWorks note={note} />}
       <PartOf trackerIds={receipt.trackerIds} />
       <ShareActions receipt={receipt} />

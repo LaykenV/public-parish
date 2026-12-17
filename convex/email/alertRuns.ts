@@ -3,8 +3,8 @@ import { v } from 'convex/values'
 
 import { internal } from '../_generated/api'
 import type { ActionCtx } from '../_generated/server'
-import { env, internalAction } from '../_generated/server'
-import { instantBatchEmail, weeklyEmail } from './alertEmails'
+import { internalAction } from '../_generated/server'
+import { chicagoDay } from '../../src/lib/chicago-day'
 import type { PlanPage, PlanPhase } from './alerts'
 import { planPhase } from './alerts'
 import { createOpaqueToken, decryptAddress, hashAccessToken } from './secrets'
@@ -45,11 +45,13 @@ async function runAlerts(
       kind === 'instant_alert'
         ? await ctx.runQuery(internal.email.alerts.instantPlan, {
             now,
+            asOf: Date.now(),
             phase,
             cursor,
           })
         : await ctx.runQuery(internal.email.alerts.weeklyPlan, {
             now,
+            asOf: Date.now(),
             weekKey,
             phase,
             cursor,
@@ -59,12 +61,8 @@ async function runAlerts(
     for (const item of plan.jobs) {
       try {
         const token = createOpaqueToken()
-        const email =
-          kind === 'instant_alert'
-            ? instantBatchEmail(env.CONVEX_SITE_URL, item.receipts, token)
-            : weeklyEmail(env.CONVEX_SITE_URL, item.receipts, token)
         const ok = await ctx.runMutation(internal.email.alerts.deliver, {
-          ...email,
+          managementToken: token,
           kind,
           deliveries: item.deliveries,
           subscriberId: item.subscriberId,
@@ -73,11 +71,8 @@ async function runAlerts(
         })
         if (ok) sentThisBatch += 1
         else total.skipped += 1
-      } catch (error) {
-        // Never log the address. The subscriber ID is enough to look into it.
-        console.error(
-          `Alert to ${item.subscriberId} failed: ${error instanceof Error ? error.message : String(error)}`,
-        )
+      } catch {
+        console.error(`Could not queue ${kind}.`)
         total.skipped += 1
       }
     }
@@ -115,9 +110,9 @@ async function runAlerts(
   return total
 }
 
-// The Monday of this week (UTC date), so a rerun on the same day reuses it.
+// The Monday of this Chicago week, so a rerun on the same day reuses it.
 export function weekKeyFor(now: number): string {
-  const date = new Date(now)
+  const date = new Date(chicagoDay(now))
   const daysSinceMonday = (date.getUTCDay() + 6) % 7
   date.setUTCDate(date.getUTCDate() - daysSinceMonday)
   return date.toISOString().slice(0, 10)

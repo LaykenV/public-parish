@@ -2,6 +2,7 @@ import type { Id } from '../_generated/dataModel'
 import type { ActionCtx } from '../_generated/server'
 import { completeDecision } from '../ai/provider'
 import type { DecisionAnswer, DecisionQuestion } from '../ai/types'
+import { hasPaymentDetails, PAYMENT_HOLD } from '../pipeline/modelPrivacy'
 
 export type GateLane = 'archive_only' | 'standard' | 'high_heat'
 
@@ -100,6 +101,8 @@ export async function triageDocument(
     text: string
   },
 ): Promise<TriageResult> {
+  // Check the entire stored record, including text beyond the triage slice.
+  if (hasPaymentDetails(document)) throw new Error(PAYMENT_HOLD)
   const input = `Source: ${document.sourceName}\nTitle: ${document.title}\n\n${document.text.slice(0, MAX_TRIAGE_CHARS)}`
   const outcome = await completeDecision({
     ctx,

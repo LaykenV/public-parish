@@ -1,5 +1,8 @@
 import { formatAmountShort, formatTimestamp } from '../../lib/format'
-import { CATEGORY_LABELS, PLACE_SHORT, STATUS_LABELS } from '../../lib/labels'
+import { CATEGORY_LABELS, PLACE_SHORT } from '../../lib/labels'
+import { chicagoDay, formatCalendarDay } from '../../lib/chicago-day'
+import { noticeHeadline, receiptDisplay } from '../../lib/receipt-display'
+import { trackerDisplay } from '../../../convex/trackerStats'
 import type { PublicReceipt, Tracker } from '../../lib/types'
 import { clampLines, fitText, wrapText } from './wrap-text'
 
@@ -13,6 +16,7 @@ export type ShareCardData = {
   figure: string | null
   moneyText: string
   status: string
+  path: string
   // Only a receipt was checked against a source PDF. A tracker was not.
   verified: boolean
 }
@@ -36,28 +40,61 @@ const LAYOUT = {
   '9:16': { height: 1920, top: 250, bottom: 1570 },
 } as const
 
-export function cardFromReceipt(receipt: PublicReceipt): ShareCardData {
+function cardStatus(display: ReturnType<typeof receiptDisplay>) {
+  const { deadline, status } = display
+  if (!deadline) return status
+  if (deadline.kind === 'upcoming') {
+    return `${status} · ${display.notice ? '' : 'Next step '}${formatCalendarDay(deadline.date)}`
+  }
+  return `${status} · ${display.note}`
+}
+
+export function cardFromReceipt(
+  receipt: PublicReceipt,
+  today = chicagoDay(),
+): ShareCardData {
   const amount = receipt.moneyImpact.amountUsd
+  const display = receiptDisplay(receipt, today)
   return {
-    kicker: [PLACE_SHORT[receipt.jurisdictionSlug], receipt.sourceName]
+    kicker: [
+      formatTimestamp(receipt.publishedAt),
+      PLACE_SHORT[receipt.jurisdictionSlug],
+      receipt.sourceName,
+    ]
       .filter(Boolean)
       .join(' · '),
-    headline: receipt.headline,
+    headline: noticeHeadline(receipt.headline, display),
     figure: amount === undefined ? null : formatAmountShort(amount),
-    moneyText: receipt.moneyImpact.summary,
-    status: `${STATUS_LABELS[receipt.status]} · Checked ${formatTimestamp(receipt.publishedAt)}`,
-    verified: true,
+    moneyText: display.inactive
+      ? (display.result ?? 'See the original record.')
+      : receipt.moneyImpact.summary,
+    status:
+      display.inactive && display.deadline && amount === undefined
+        ? `${display.status} · ${display.deadline.text}`
+        : cardStatus(display),
+    path: `/receipt/${receipt.slug}`,
+    verified: !display.notice,
   }
 }
 
-export function cardFromTracker(tracker: Tracker): ShareCardData {
-  const total = tracker.totalDollarsLabel
+export function cardFromTracker(
+  tracker: Tracker,
+  receipts: readonly PublicReceipt[] = [],
+  today = chicagoDay(),
+): ShareCardData {
+  const { latest } = trackerDisplay(receipts, today)
   return {
     kicker: `${PLACE_SHORT[tracker.jurisdictionSlug]} · ${CATEGORY_LABELS[tracker.category]}`,
     headline: tracker.title,
-    figure: total.startsWith('$') ? total : null,
+    figure: null,
     moneyText: tracker.summaryPlainEnglish,
-    status: tracker.statusLabel,
+    status:
+      tracker.archivedAt !== undefined
+        ? 'Archived'
+        : latest
+          ? `Receipt · ${cardStatus(latest.display)}`
+          : 'Tracker',
+    path: `/tracker/${tracker.slug}`,
     verified: false,
   }
 }
@@ -158,24 +195,37 @@ export async function drawShareCard(
   ctx.fillStyle = LINE
   ctx.fillRect(PAD, footerRule, INNER, 2)
   ctx.fillStyle = VIOLET
-  font(`600 34px ${SANS}`, '-0.3px')
-  ctx.fillText('publicparish.com', PAD, footerRule + 76)
+  // A PNG cannot carry a clickable link. Keep the record and correction
+  // address readable even for a long receipt slug.
+  const address = fitText({
+    text: `Records and corrections · publicparish.com${data.path}`,
+    maxWidth: INNER,
+    maxHeight: 106,
+    sizes: [30, 28, 26, 24, 22, 20, 18, 16],
+    lineHeight: 1.15,
+    measureAt: (size) => font(`600 ${size}px ${SANS}`),
+  })
+  font(`600 ${address.size}px ${SANS}`)
+  address.lines.forEach((line, i) =>
+    ctx.fillText(line, PAD, footerRule + 12 + address.size * (1 + 1.15 * i)),
+  )
 
   const rowHeight = 68
-  const rowTop = footerRule - 48 - rowHeight
-  let statusLeft = PAD
-  if (data.verified)
-    statusLeft = drawVerified(ctx, rowTop, rowHeight, font) + 24
-  ctx.fillStyle = INK_SOFT
-  const measureStatus = font(`500 30px ${SANS}`, '-0.2px')
+  const statusLeft = data.verified ? verifiedRight(font) + 24 : PAD
   const statusWidth = WIDTH - PAD - statusLeft
-  const [statusLine] = clampLines(
-    wrapText(data.status, statusWidth, measureStatus),
-    1,
-    statusWidth,
-    measureStatus,
-  )
-  ctx.fillText(statusLine, statusLeft, rowTop + rowHeight / 2 + 11)
+  const measureStatus = font(`500 30px ${SANS}`, '-0.2px')
+  const statusLines = wrapText(data.status, statusWidth, measureStatus)
+  const rowTop = footerRule - 48 - Math.max(rowHeight, statusLines.length * 38)
+  if (data.verified) drawVerified(ctx, rowTop, rowHeight, font)
+  ctx.fillStyle = INK_SOFT
+  font(`500 30px ${SANS}`, '-0.2px')
+  statusLines.forEach((line, i) => {
+    ctx.fillText(
+      line,
+      statusLeft,
+      rowTop + (statusLines.length === 1 ? 45 : 30) + i * 38,
+    )
+  })
 
   const blockBottom = rowTop - 44
   const blockPad = 52
@@ -238,17 +288,24 @@ export async function drawShareCard(
   })
 }
 
-// A green "Verified" pill with a check. Returns its right edge.
+function verifiedRight(
+  font: (spec: string, spacing?: string) => (text: string) => number,
+) {
+  return (
+    PAD + 28 + 30 + 14 + font(`600 32px ${SANS}`, '-0.3px')('Verified') + 32
+  )
+}
+
+// A green "Verified" pill with a check.
 function drawVerified(
   ctx: CanvasRenderingContext2D,
   top: number,
   height: number,
   font: (spec: string, spacing?: string) => (text: string) => number,
-): number {
+) {
   const word = 'Verified'
-  const wordWidth = font(`600 32px ${SANS}`, '-0.3px')(word)
   const check = 30
-  const width = 28 + check + 14 + wordWidth + 32
+  const width = verifiedRight(font) - PAD
   ctx.fillStyle = VERIFIED_TINT
   roundRect(ctx, PAD, top, width, height, height / 2)
 
@@ -266,7 +323,6 @@ function drawVerified(
 
   ctx.fillStyle = VERIFIED
   ctx.fillText(word, cx + check + 14, cy + 11.5)
-  return PAD + width
 }
 
 export function canvasToPng(canvas: HTMLCanvasElement): Promise<Blob> {

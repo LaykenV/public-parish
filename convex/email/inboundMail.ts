@@ -1,3 +1,5 @@
+import { chicagoDay } from '../../src/lib/chicago-day'
+import { answerForDay } from '../../src/lib/receipt-display'
 import type { AskResult } from '../ask'
 import type { BuiltEmail } from './alertEmails'
 import { renderEmail, safeUrl } from './templates'
@@ -218,6 +220,7 @@ export function askReplyEmail(
   question: string,
   result: AskResult,
 ): BuiltEmail {
+  const answer = answerForDay(result, chicagoDay())
   const background =
     result.outcome === 'answered' && result.citations.length === 0
   // Archived documents have no receipt page. Link the official record once.
@@ -233,6 +236,7 @@ export function askReplyEmail(
       record.headline,
       record.receiptUrl && `Receipt: ${record.receiptUrl}`,
       record.sourceUrl && `Official record: ${record.sourceUrl}`,
+      record.receiptUrl && `Report an error: ${record.receiptUrl}#correction`,
     ]
       .filter(Boolean)
       .join('\n'),
@@ -248,7 +252,7 @@ export function askReplyEmail(
   return {
     subject: 'Your Public Parish answer',
     text: [
-      result.answer,
+      answer,
       '',
       ...sources.flatMap((item) => [item, '']),
       asked,
@@ -260,10 +264,8 @@ export function askReplyEmail(
       siteUrl: siteBase,
       edition: 'Ask Public Parish',
       title: question,
-      preview: result.answer,
-      paragraphs: background
-        ? [result.answer, BACKGROUND_NOTE]
-        : [result.answer],
+      preview: answer,
+      paragraphs: background ? [answer, BACKGROUND_NOTE] : [answer],
       recordsHeading: records.length ? 'Records cited' : undefined,
       records,
       reply: FOLLOW_UP_LINE,

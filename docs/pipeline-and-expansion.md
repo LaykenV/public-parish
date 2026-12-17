@@ -9,6 +9,10 @@ regularly use, trust and recommend Public Parish.
 [Check quality](#independent-20-decision-check) · [Find coverage gaps](#where-to-look-for-records) ·
 [Add a source](#add-a-source) · [See measured costs](#benchmarks-and-costs)
 
+December 17 review. Read the [production audit](pipeline-audit-2026-12-17.md),
+[20-action sample](pipeline-pilot-2026-12-17.md), [pipeline design](pipeline-plan.md)
+and [V2 launch plan](v2-launch.md). The new pipeline is still in planning.
+
 ## What a resident should be able to do
 
 A neighbor texts a link about a rezoning. Within a minute, a resident
@@ -49,12 +53,12 @@ decisions we missed entirely.
 3. On a real phone, start where a resident would look. Score each question
    separately. Save the receipt or tracker link and evidence for any gap.
 
-   | Question | What to check |
-   | --- | --- |
-   | Did we find it in time? | Compare when the record became public, when the receipt appeared and any deadline. |
-   | Did we get it right? | Check the place, body, dates, dollars, status and quote against the original. |
-   | Could a resident find it? | Check the expected parish, topic, tracker and feed position. Note what buried it. |
-   | Did we follow through? | Compare the latest available record with what the resident sees. Check for a changed date or a result. |
+   | Question                  | What to check                                                                                          |
+   | ------------------------- | ------------------------------------------------------------------------------------------------------ |
+   | Did we find it in time?   | Compare when the record became public, when the receipt appeared and any deadline.                     |
+   | Did we get it right?      | Check the place, body, dates, dollars, status and quote against the original.                          |
+   | Could a resident find it? | Check the expected parish, topic, tracker and feed position. Note what buried it.                      |
+   | Did we follow through?    | Compare the latest available record with what the resident sees. Check for a changed date or a result. |
 
 4. Keep all 20 decisions in the results. Report passes, misses and unknowns
    for each question. Separate a record the public body hasn't posted from
@@ -260,21 +264,21 @@ residents can actually find.
 
 #### Local sources and gaps to check
 
-| Parish | Bodies in the registry | Adapter notes | Gaps to check |
-| --- | --- | --- | --- |
-| **Orleans** | New Orleans City Council (incl. Utility/Entergy NOLA & Budget), Sewerage & Water Board of New Orleans (`orleans-swbno`) | `legistar_json` + `html` (Azure Blob PDFs) | NOLA Public Schools (Simbli `S=36031512`) |
-| **East Baton Rouge** | Metro Council & Planning Commission, EBR Parish School Board (`ebr-school-board`, compact vote minutes) | `html` (CivicPlus) + `diligent_json` | Baker, Central, Zachary city councils |
-| **Lafayette** | City-Parish Council (OnBase + budget), Lafayette Parish School Board (`lafayette-school-board`) | `lafayette_onbase` (on-prem, intermittent timeouts) + `html` (GovStack) + `diligent_json` | Check OnBase availability before claiming current meeting coverage |
-| **Calcasieu** | Calcasieu Parish Police Jury (`calcasieu-police-jury`), Lake Charles City Council, Sulphur City Council (`calcasieu-sulphur`) | `html` (Granicus S3 + CivicPlus) + `civicclerk_json` | Calcasieu Parish School Board (`cpsb.org`) |
-| **Bossier** | Bossier Parish Police Jury (`bossier-police-jury`), Bossier City Council minutes (`City-Council-7`), Bossier Parish School Board (`bossier-school-board`) | `html` (direct PDFs + CivicPlus) + `diligent_json` | Verify published City Council minutes |
-| **Tangipahoa** | Tangipahoa Parish Council, Tangipahoa Parish School Board (`tangipahoa-school-board`) | `civicclerk_json` + `diligent_json` | Hammond City Council (WordPress posts) |
-| **Ascension** | Ascension Parish Council, City of Gonzales Council (`ascension-gonzales`, 2-page scanned OCR) | `civicclerk_json` + `html` | Ascension Parish School Board (BoardDocs `apsb`) |
-| **Ouachita** | Ouachita Parish Police Jury (`ouachita-police-jury`), West Monroe Board of Aldermen | `html` (`<base href>` + Revize CDN + CivicPlus) | Monroe City Council (`monroela.us` returns 403), Ouachita School Board |
-| **Rapides** | Rapides Parish Police Jury, Alexandria City Council | `html` (WordPress PDFs) | Rapides Parish School Board (BoardDocs `rpsb`), Pineville (Municode 403) |
-| **Livingston** | Livingston Parish Council | `html` (CivicPlus) | Livingston Parish School Board (`lpsb.org`), Denham Springs |
-| **St. Bernard** | St. Bernard Parish Council | `html` (CivicPlus) | St. Bernard Parish School Board (Simbli) |
-| **Plaquemines** | Plaquemines Parish Council | `html` (CivicPlus) | Plaquemines Parish School Board (Simbli `S=36031623`) |
-| **Vermilion** | Vermilion Parish Police Jury (incl. SpaceX/local notices) | `html` (direct PDFs) | Vermilion Parish School Board (BoardDocs `vpsb`) |
+| Parish               | Bodies in the registry                                                                                                                                    | Adapter notes                                                                             | Gaps to check                                                            |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| **Orleans**          | New Orleans City Council (incl. Utility/Entergy NOLA & Budget), Sewerage & Water Board of New Orleans (`orleans-swbno`)                                   | `legistar_json` + `html` (Azure Blob PDFs)                                                | NOLA Public Schools (Simbli `S=36031512`)                                |
+| **East Baton Rouge** | Metro Council & Planning Commission, EBR Parish School Board (`ebr-school-board`, compact vote minutes)                                                   | `html` (CivicPlus) + `diligent_json`                                                      | Baker, Central, Zachary city councils                                    |
+| **Lafayette**        | City-Parish Council (OnBase + budget), Lafayette Parish School Board (`lafayette-school-board`)                                                           | `lafayette_onbase` (on-prem, intermittent timeouts) + `html` (GovStack) + `diligent_json` | Check OnBase availability before claiming current meeting coverage       |
+| **Calcasieu**        | Calcasieu Parish Police Jury (`calcasieu-police-jury`), Lake Charles City Council, Sulphur City Council (`calcasieu-sulphur`)                             | `html` (Granicus S3 + CivicPlus) + `civicclerk_json`                                      | Calcasieu Parish School Board (`cpsb.org`)                               |
+| **Bossier**          | Bossier Parish Police Jury (`bossier-police-jury`), Bossier City Council minutes (`City-Council-7`), Bossier Parish School Board (`bossier-school-board`) | `html` (direct PDFs + CivicPlus) + `diligent_json`                                        | Verify published City Council minutes                                    |
+| **Tangipahoa**       | Tangipahoa Parish Council, Tangipahoa Parish School Board (`tangipahoa-school-board`)                                                                     | `civicclerk_json` + `diligent_json`                                                       | Hammond City Council (WordPress posts)                                   |
+| **Ascension**        | Ascension Parish Council, City of Gonzales Council (`ascension-gonzales`, 2-page scanned OCR)                                                             | `civicclerk_json` + `html`                                                                | Ascension Parish School Board (BoardDocs `apsb`)                         |
+| **Ouachita**         | Ouachita Parish Police Jury (`ouachita-police-jury`), West Monroe Board of Aldermen                                                                       | `html` (`<base href>` + Revize CDN + CivicPlus)                                           | Monroe City Council (`monroela.us` returns 403), Ouachita School Board   |
+| **Rapides**          | Rapides Parish Police Jury, Alexandria City Council                                                                                                       | `html` (WordPress PDFs)                                                                   | Rapides Parish School Board (BoardDocs `rpsb`), Pineville (Municode 403) |
+| **Livingston**       | Livingston Parish Council                                                                                                                                 | `html` (CivicPlus)                                                                        | Livingston Parish School Board (`lpsb.org`), Denham Springs              |
+| **St. Bernard**      | St. Bernard Parish Council                                                                                                                                | `html` (CivicPlus)                                                                        | St. Bernard Parish School Board (Simbli)                                 |
+| **Plaquemines**      | Plaquemines Parish Council                                                                                                                                | `html` (CivicPlus)                                                                        | Plaquemines Parish School Board (Simbli `S=36031623`)                    |
+| **Vermilion**        | Vermilion Parish Police Jury (incl. SpaceX/local notices)                                                                                                 | `html` (direct PDFs)                                                                      | Vermilion Parish School Board (BoardDocs `vpsb`)                         |
 
 ### Direct PDF extraction and Firecrawl usage
 

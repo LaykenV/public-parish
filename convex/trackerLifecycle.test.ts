@@ -120,7 +120,7 @@ describe('trackerLabels', () => {
     nextDeadline: { ...(date ? { date } : {}), ...(action ? { action } : {}) },
   })
 
-  test('counts a repeated figure once and names the nearest deadline', () => {
+  test('omits mixed totals and names the nearest valid deadline', () => {
     const labels = trackerLabels(
       [
         receipt(57_000_000, 'upcoming_vote', '2027-01-20', 'Board vote'),
@@ -130,8 +130,8 @@ describe('trackerLabels', () => {
       '2026-12-06',
     )
     expect(labels).toMatchObject({
-      totalDollarsLabel: '$60M across 3 receipts',
-      statusLabel: 'Latest: Vote coming',
+      totalDollarsLabel: 'No running total yet',
+      statusLabel: 'Latest receipt: Vote coming',
       nextMilestone: 'Jan. 10, 2027: Comments due',
     })
   })
@@ -139,13 +139,13 @@ describe('trackerLabels', () => {
   test('no receipts and no dollars read plainly', () => {
     expect(trackerLabels([], '2026-12-06')).toMatchObject({
       totalDollarsLabel: 'No running total yet',
-      statusLabel: 'Watching for new records',
+      statusLabel: 'No receipts yet',
       nextMilestone: undefined,
     })
     expect(
       trackerLabels([receipt(57_000_000, 'approved')], '2026-12-06')
         .totalDollarsLabel,
-    ).toBe('$57M tracked')
+    ).toBe('No running total yet')
   })
 })
 
@@ -278,9 +278,9 @@ describe('maintainTrackers', () => {
     expect(tracker).toMatchObject({
       managedBy: 'auto',
       rules: [{ phrases: ['Port of Iberia'] }],
-      totalDollarsLabel: '$4M across 3 receipts',
-      statusLabel: 'Latest: Approved',
     })
+    expect(tracker).not.toHaveProperty('totalDollarsLabel')
+    expect(tracker).not.toHaveProperty('statusLabel')
     const onTracker = await t.query(api.receipts.public.byTracker, {
       trackerSlug: 'port-of-iberia-channel',
     })

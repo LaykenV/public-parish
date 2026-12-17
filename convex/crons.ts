@@ -73,4 +73,33 @@ crons.interval(
   {},
 )
 
+// Candidate work is private. Neither job can publish a receipt or send mail.
+crons.interval(
+  'sweep private processing jobs',
+  { minutes: 5 },
+  internal.pipeline.queue.tick,
+  {},
+)
+crons.interval(
+  'hold overdue private model charges',
+  { minutes: 10 },
+  internal.pipeline.modelLedger.holdExpired,
+  {},
+)
+
+// A separate, reviewed delivery permit is required in addition to the
+// public release. These checks return before subscriber lookup otherwise.
+crons.interval(
+  'check released instant alerts',
+  { minutes: 15 },
+  internal.email.released.dispatch,
+  { timing: 'instant' },
+)
+crons.cron(
+  'check released weekly roundups',
+  '0 14 * * 1',
+  internal.email.released.dispatch,
+  { timing: 'weekly' },
+)
+
 export default crons

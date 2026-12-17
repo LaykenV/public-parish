@@ -4,20 +4,31 @@ import type { FunctionReturnType } from 'convex/server'
 import { useCallback, useEffect, useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
-import { CadencePicker } from '../../components/cadence-picker'
+import {
+  CadencePicker,
+  QuestionPreferences,
+} from '../../components/cadence-picker'
+import type { QuestionChoices } from '../../components/cadence-picker'
 import { PageTitle } from '../../components/section'
 import { followPlaceLabel } from '../../lib/labels'
 import { trackerName } from '../tracker/tracker-name'
 
 type AlertsView = FunctionReturnType<typeof api.email.management.view>
 type Follow = NonNullable<AlertsView>['follows'][number]
+type Question = Extract<Follow, { targetType: 'matter' }>
+type Save = (
+  followId: Follow['followId'],
+  update?: Follow['cadence'] | QuestionChoices,
+) => Promise<boolean>
 
 export function ManageAlertsPage({ token }: { token: string }) {
   // The server checks expiry on its own clock on load and after each change.
   const openView = useMutation(api.email.management.view)
   const setCadence = useMutation(api.email.management.setCadence)
+  const setMatterPreferences = useMutation(
+    api.email.management.setMatterPreferences,
+  )
   const removeFollow = useMutation(api.email.management.removeFollow)
-  const trackers = useQuery(api.trackers.featured)
   const [view, setView] = useState<AlertsView | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState<Follow['followId'] | null>(null)
@@ -25,8 +36,10 @@ export function ManageAlertsPage({ token }: { token: string }) {
   const reload = useCallback(async () => {
     try {
       setView(await openView({ token }))
+      return true
     } catch {
       setError('Could not load your alerts. Reload this page to try again.')
+      return false
     }
   }, [openView, token])
 
@@ -34,30 +47,31 @@ export function ManageAlertsPage({ token }: { token: string }) {
     void reload()
   }, [reload])
 
-  async function save(
-    followId: Follow['followId'],
-    cadence?: Follow['cadence'],
-  ) {
+  const save: Save = async (followId, update) => {
+    if (saving !== null) return false
     setError(null)
     setSaving(followId)
+    let saved = false
     try {
-      if (cadence) await setCadence({ token, followId, cadence })
-      else await removeFollow({ token, followId })
+      if (!update) await removeFollow({ token, followId })
+      else if (typeof update === 'string')
+        await setCadence({ token, followId, cadence: update })
+      else
+        await setMatterPreferences({
+          token,
+          followId,
+          cadence: update.cadence,
+          changes: update.changes,
+        })
+      saved = true
     } catch {
       setError(
         'That did not save. Try again or use the link in your newest email.',
       )
     }
-    await reload()
+    const loaded = await reload()
     setSaving(null)
-  }
-
-  const nameOf = (follow: Follow) => {
-    if (follow.targetType === 'jurisdiction') {
-      return followPlaceLabel(follow.targetKey)
-    }
-    const tracker = trackers?.find((item) => item.slug === follow.targetKey)
-    return tracker ? trackerName(tracker) : follow.targetKey
+    return saved && loaded
   }
 
   if (view === null) {
@@ -93,53 +107,17 @@ export function ManageAlertsPage({ token }: { token: string }) {
         </p>
       ) : (
         <>
-          <p className="lede mt-3">
-            {view.follows.length
-              ? 'Choose how often to get each alert. Changes save automatically.'
-              : 'You aren’t following any places or trackers.'}
-          </p>
-          <ul className="mt-6 divide-y divide-line border-y border-line">
-            {view.follows.map((follow) => {
-              const name = nameOf(follow)
-              return (
-                <li
-                  className="pt-2 pb-5"
-                  key={follow.followId}
-                  aria-busy={saving === follow.followId}
-                >
-                  <div className="mb-2 flex items-center justify-between gap-3">
-                    <h2 className="text-lg leading-snug font-bold tracking-tight">
-                      {name}
-                    </h2>
-                    <button
-                      aria-label={`Remove ${name}`}
-                      className="min-h-11 text-[15px] font-semibold text-ink-soft hover:text-alert"
-                      disabled={saving !== null}
-                      onClick={() => void save(follow.followId)}
-                      type="button"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                  <CadencePicker
-                    disabled={saving !== null}
-                    legend={`How often for ${name}`}
-                    onChange={(cadence) => {
-                      if (cadence !== follow.cadence)
-                        void save(follow.followId, cadence)
-                    }}
-                    value={follow.cadence}
-                  />
-                </li>
-              )
-            })}
-          </ul>
+          <AlertPreferences
+            follows={view.follows}
+            save={save}
+            saving={saving}
+          />
           <div className="mt-4 flex flex-wrap justify-between gap-x-5">
             <Link
               className="inline-flex min-h-11 items-center font-semibold no-underline hover:underline"
               to="/following"
             >
-              Add alerts
+              Add places or trackers
             </Link>
             <Link
               className="link-quiet text-alert"
@@ -152,5 +130,170 @@ export function ManageAlertsPage({ token }: { token: string }) {
         </>
       )}
     </div>
+  )
+}
+
+export function AlertPreferences({
+  follows,
+  save,
+  saving,
+}: {
+  follows: Follow[]
+  save: Save
+  saving: Follow['followId'] | null
+}) {
+  const questions = follows.filter((follow) => follow.targetType === 'matter')
+  const live =
+    useQuery(
+      api.email.matterPublic.alertsEnabled,
+      questions.length ? {} : 'skip',
+    ) === true
+  const others = follows.filter((follow) => follow.targetType !== 'matter')
+  const trackers = useQuery(
+    api.trackers.featured,
+    others.some((follow) => follow.targetType === 'tracker') ? {} : 'skip',
+  )
+
+  function nameOf(follow: Follow) {
+    // A saved question can outlive the public page it came from.
+    if (follow.targetType === 'matter') return follow.question
+    if (follow.targetType === 'jurisdiction')
+      return followPlaceLabel(follow.targetKey)
+    const tracker = trackers?.find((item) => item.slug === follow.targetKey)
+    return tracker ? trackerName(tracker) : follow.targetKey
+  }
+
+  function row(follow: Follow) {
+    const name = nameOf(follow)
+    return (
+      <li
+        className="pt-3 pb-5"
+        key={follow.followId}
+        aria-busy={saving === follow.followId}
+      >
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3">
+          <h3 className="min-w-0 flex-[1_1_12rem] text-lg leading-snug font-bold tracking-tight">
+            {name}
+          </h3>
+          <button
+            aria-label={`Remove ${name}`}
+            className="min-h-11 text-[0.9375rem] font-semibold text-ink-soft hover:text-alert"
+            disabled={saving !== null}
+            onClick={() => void save(follow.followId)}
+            type="button"
+          >
+            Remove
+          </button>
+        </div>
+        {follow.targetType === 'matter' ? (
+          <QuestionEditor follow={follow} save={save} saving={saving} />
+        ) : (
+          <CadencePicker
+            disabled={saving !== null}
+            legend={`How often for ${name}`}
+            onChange={(cadence) => {
+              if (cadence !== follow.cadence)
+                void save(follow.followId, cadence)
+            }}
+            value={follow.cadence}
+          />
+        )}
+      </li>
+    )
+  }
+
+  if (!follows.length)
+    return (
+      <p className="lede mt-3">
+        You aren’t following any questions, places or trackers.
+      </p>
+    )
+
+  return (
+    <>
+      {questions.length > 0 && (
+        <section className="mt-8">
+          <h2 className="title-section">Questions you follow</h2>
+          <p className="mt-2 text-ink-soft">
+            {live
+              ? 'Choose when we send updates for each question.'
+              : 'Question alerts are paused. You can still change your choices.'}
+          </p>
+          <ul className="mt-4 divide-y divide-line border-y border-line">
+            {questions.map(row)}
+          </ul>
+        </section>
+      )}
+      {others.length > 0 && (
+        <section className="mt-8">
+          <h2 className="title-section">Places and trackers</h2>
+          <p className="mt-2 text-ink-soft">
+            Choose how often to get each alert. Changes save automatically.
+          </p>
+          <ul className="mt-4 divide-y divide-line border-y border-line">
+            {others.map(row)}
+          </ul>
+        </section>
+      )}
+    </>
+  )
+}
+
+function QuestionEditor({
+  follow,
+  save,
+  saving,
+}: {
+  follow: Question
+  save: Save
+  saving: Follow['followId'] | null
+}) {
+  const [draft, setDraft] = useState<QuestionChoices | null>(null)
+  const [saved, setSaved] = useState(false)
+
+  function edit(choices: QuestionChoices) {
+    const changed =
+      choices.cadence !== follow.cadence ||
+      choices.changes.length !== follow.changes.length ||
+      choices.changes.some((change) => !follow.changes.includes(change))
+    setDraft(changed ? choices : null)
+    setSaved(false)
+  }
+
+  async function submit() {
+    if (!draft?.changes.length) return
+    if (await save(follow.followId, draft)) {
+      setDraft(null)
+      setSaved(true)
+    }
+  }
+
+  return (
+    <fieldset className="min-w-0" disabled={saving !== null}>
+      <legend className="sr-only">{follow.question}</legend>
+      <QuestionPreferences value={draft ?? follow} onChange={edit} />
+      <div className="mt-4 flex flex-wrap items-center gap-x-4">
+        <button
+          className="btn btn-primary"
+          disabled={!draft?.changes.length}
+          onClick={() => void submit()}
+          type="button"
+        >
+          {saving === follow.followId ? 'Saving…' : 'Save changes'}
+        </button>
+        {draft && (
+          <button
+            className="paper-link"
+            onClick={() => setDraft(null)}
+            type="button"
+          >
+            Cancel
+          </button>
+        )}
+        <span className="text-sm text-ink-soft" role="status">
+          {saved ? 'Changes saved.' : null}
+        </span>
+      </div>
+    </fieldset>
   )
 }

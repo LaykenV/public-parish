@@ -14,6 +14,8 @@ import {
   jurisdictionSlug,
   reviewState,
 } from '../validators'
+import { activeGeneration } from '../pipeline/released'
+import { agency, publishedChecks } from '../pipeline/publicCoverage'
 import { SOURCES } from './registry'
 
 const HOUR_MS = 60 * 60 * 1000
@@ -69,6 +71,7 @@ export const publicChecks = query({
   returns: v.array(
     v.object({
       slug: v.string(),
+      released: v.optional(agency),
       lastSuccessAt: v.optional(v.number()),
       scheduled: v.boolean(),
       failed: v.boolean(),
@@ -76,6 +79,8 @@ export const publicChecks = query({
     }),
   ),
   handler: async (ctx, { place }) => {
+    const active = await activeGeneration(ctx)
+    if (active) return publishedChecks(ctx, active, place)
     const checks = []
     for (const config of SOURCES) {
       if (config.jurisdictionSlug !== place) continue
@@ -86,6 +91,7 @@ export const publicChecks = query({
       if (!source) {
         checks.push({
           slug: config.slug,
+          released: undefined,
           scheduled: false,
           partial: false,
           failed: false,
@@ -103,6 +109,7 @@ export const publicChecks = query({
         .first()
       checks.push({
         slug: config.slug,
+        released: undefined,
         lastSuccessAt: source.lastSuccessAt,
         scheduled:
           env.SOURCE_MONITORING_ENABLED === 'true' &&
@@ -472,11 +479,15 @@ export const storeDocumentAndProcess = internalMutation({
         ? {}
         : { publishedDate: doc.publishedDate }),
       ...(doc.storageId === undefined ? {} : { storageId: doc.storageId }),
-      ...(doc.fetchMethod === undefined ? {} : { fetchMethod: doc.fetchMethod }),
+      ...(doc.fetchMethod === undefined
+        ? {}
+        : { fetchMethod: doc.fetchMethod }),
       ...(doc.firecrawlCredits === undefined
         ? {}
         : { firecrawlCredits: doc.firecrawlCredits }),
-      ...(doc.parsedPages === undefined ? {} : { parsedPages: doc.parsedPages }),
+      ...(doc.parsedPages === undefined
+        ? {}
+        : { parsedPages: doc.parsedPages }),
       ...(doc.emptyPages === undefined ? {} : { emptyPages: doc.emptyPages }),
       fetchedAt: now,
       status: 'fetched',

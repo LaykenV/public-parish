@@ -9,8 +9,9 @@ campaign.
 - Public app: https://www.publicparish.com
 - Development host: https://woozy-wren-227.convex.site
 
-Version 2 is live. [AGENTS.md](AGENTS.md) describes what is built and the
-rules for working in this repo.
+The redesigned site is live. The [private backfill](docs/v2-backfill.md)
+uses a separate release switch. See [AGENTS.md](AGENTS.md) for the
+project rules.
 
 ## Run it
 

@@ -3,10 +3,10 @@ import { useAction, useMutation } from 'convex/react'
 import { useEffect, useId, useRef, useState } from 'react'
 
 import { api } from '../../convex/_generated/api'
+import type { FollowTarget } from '../../convex/email/subscriptions'
 import type { FollowCadence } from '../../convex/validators'
 import { errorMessage } from '../lib/browser'
-import type { FollowTarget } from '../lib/types'
-import { CadencePicker } from './cadence-picker'
+import { CadencePicker, questionUpdateNames } from './cadence-picker'
 import { Spinner } from './spinner'
 
 type Cadence = FollowCadence
@@ -108,8 +108,13 @@ export function AlertSignup({
   const active = allowCadenceChoice ? chosen : cadence
   const canChange = allowCadenceChoice || children !== undefined
   const id = useId()
+  const question = targets[0]?.targetType === 'matter' ? targets[0] : null
+  const summary = question
+    ? `${questionUpdateNames(question.changes)} · ${CADENCE_SHORT[active]}`
+    : null
   const emailInputRef = useRef<HTMLInputElement>(null)
   const codeInputRef = useRef<HTMLInputElement>(null)
+  const confirmationRef = useRef<HTMLParagraphElement>(null)
   const movedRef = useRef(false)
 
   useEffect(() => {
@@ -117,7 +122,8 @@ export function AlertSignup({
     if (!movedRef.current) return
     if (step.name === 'code') codeInputRef.current?.focus()
     if (step.name === 'email') emailInputRef.current?.focus()
-  }, [step.name])
+    if (step.name === 'done') confirmationRef.current?.focus()
+  }, [step])
 
   const goTo = (next: Step) => {
     movedRef.current = true
@@ -231,10 +237,14 @@ export function AlertSignup({
               </svg>
             </span>
             <div className="min-w-0 leading-snug">
-              <p className="text-[16px] font-[650] text-ink">
-                You are signed up.
+              <p
+                className="text-base font-[650] text-ink"
+                ref={confirmationRef}
+                tabIndex={-1}
+              >
+                {question ? 'Your choices are saved.' : 'You are signed up.'}
               </p>
-              <p className="truncate text-[15px] text-ink-soft">
+              <p className="text-[15px] text-ink-soft [overflow-wrap:anywhere]">
                 {email.trim()}
               </p>
             </div>
@@ -245,6 +255,8 @@ export function AlertSignup({
             <p className="font-[550] text-alert" role="alert">
               {error}
             </p>
+          ) : summary ? (
+            <span className="text-ink-soft">{summary}</span>
           ) : (
             <span className="text-ink-soft">
               Questions? Reply to any alert.
@@ -254,9 +266,10 @@ export function AlertSignup({
             aria-label="Manage alerts"
             className={QUIET_BUTTON}
             params={{ token: step.token }}
+            preload={false}
             to="/email/manage/$token"
           >
-            Manage
+            {question ? 'Manage alerts' : 'Manage'}
           </Link>
         </div>
       </div>
@@ -264,21 +277,33 @@ export function AlertSignup({
   }
 
   if (step.name === 'code') {
+    const describedBy = [
+      error && `${id}-code-error`,
+      summary && preferences && `${id}-choices`,
+      `${id}-code-note`,
+    ]
+      .filter(Boolean)
+      .join(' ')
     return (
       <form className="text-left" onSubmit={submitCode}>
         {preferences ? (
-          <p className="lede mt-4 mb-5">
-            Check your email for a six-digit code.
-          </p>
+          <div className="mt-4 mb-5">
+            <p className="lede">Check your email for a six-digit code.</p>
+            {summary && (
+              <p className="mt-1 text-base font-semibold" id={`${id}-choices`}>
+                {summary}
+              </p>
+            )}
+          </div>
         ) : null}
         <label className="sr-only" htmlFor={`${id}-code`}>
           6-digit code from your email
         </label>
         <div className={ROW}>
           <input
-            aria-describedby={`${error ? `${id}-code-error ` : ''}${id}-code-note`}
+            aria-describedby={describedBy}
             autoComplete="one-time-code"
-            className={`field ${code ? 'font-[600] tracking-[0.28em] tabular-nums' : ''}`}
+            className={`field min-w-0 ${code ? 'font-[600] tracking-[0.28em] tabular-nums' : ''}`}
             id={`${id}-code`}
             inputMode="numeric"
             maxLength={6}
@@ -286,6 +311,7 @@ export function AlertSignup({
             pattern="[0-9]{6}"
             placeholder="6-digit code"
             ref={codeInputRef}
+            readOnly={busy}
             required
             value={code}
           />
@@ -329,7 +355,7 @@ export function AlertSignup({
                 setNeedsNewCode(false)
                 goTo({ name: 'email' })
               }}
-              aria-label="Edit email"
+              aria-label={question ? 'Edit email and choices' : 'Edit email'}
               type="button"
             >
               Edit
@@ -349,14 +375,20 @@ export function AlertSignup({
         </fieldset>
       ) : null}
       <form className="text-left" noValidate onSubmit={submitEmail}>
-        <label className="sr-only" htmlFor={`${id}-email`}>
+        <label
+          className={
+            question ? 'mt-5 mb-2 block text-base font-semibold' : 'sr-only'
+          }
+          htmlFor={`${id}-email`}
+        >
           Email address
         </label>
         <div className={ROW}>
           <input
+            aria-describedby={error ? `${id}-email-error` : undefined}
             autoComplete="email"
             readOnly={busy}
-            className="field"
+            className="field min-w-0"
             id={`${id}-email`}
             inputMode="email"
             onChange={(event) => {
@@ -377,7 +409,11 @@ export function AlertSignup({
         </div>
         <div className={LINE}>
           {error ? (
-            <p className="font-[550] text-alert" role="alert">
+            <p
+              className="font-[550] text-alert"
+              id={`${id}-email-error`}
+              role="alert"
+            >
               {error}
             </p>
           ) : canChange ? (

@@ -11,20 +11,45 @@ import type { QueryCtx } from '../_generated/server'
 import { internalAction, query } from '../_generated/server'
 import { requireOwner } from '../auth/authorization'
 import schema from '../schema'
+import {
+  activeGeneration,
+  switchRow,
+  releasedBySlug,
+  releasedTracker,
+  releasedSearch,
+  releasedLatest,
+  releaseRow,
+  previousPublication,
+} from '../pipeline/released'
+import {
+  releasedCard,
+  releasedPage,
+  releasedReceipt,
+  rankedRelease,
+} from '../pipeline/releaseRead'
+import {
+  receiptFields,
+  releaseReceiptId,
+  decisionSummary,
+  eventLine,
+} from '../pipeline/releaseSchema'
+import {
+  legacyNotice,
+  legacyNoticeValidator,
+} from '../pipeline/historyLegacyReview'
 import { sourceNameForDocument } from '../sources/registry'
 import {
   filmedStatus,
-  heatSignal,
   jurisdictionSlug,
   PARISH_SLUGS,
   receiptCategory,
-  receiptStatus,
-  storedCitation,
   storedMoneyImpact,
   storedNextDeadline,
   storedVideoBrief,
 } from '../validators'
-import { ISO_DAY_RE, rankAndDedupeReceipts } from './ranking'
+import { withHistory } from '../pipeline/releaseHistory'
+import { rankAndDedupeReceipts } from './ranking'
+import { isCalendarDay } from '../../src/lib/chicago-day'
 
 // Every query here reads through an index that starts with
 // reviewState = 'verified'. Pending and flagged receipts are never public.
@@ -34,24 +59,11 @@ import { ISO_DAY_RE, rankAndDedupeReceipts } from './ranking'
 const DEFAULT_FEED_MIN_HEAT = 1
 
 export const publicReceipt = v.object({
-  _id: v.id('receipts'),
-  slug: v.string(),
-  jurisdictionSlug,
-  // The name of the agency whose record this is, for the source stamp.
-  sourceName: v.string(),
-  category: receiptCategory,
-  headline: v.string(),
-  plainEnglishSummary: v.optional(v.string()),
-  tldrBullets: v.array(v.string()),
-  moneyImpact: storedMoneyImpact,
-  whoIsAffected: v.optional(v.string()),
-  status: receiptStatus,
-  nextDeadline: storedNextDeadline,
-  citizenHeatScore: v.number(),
-  heatSignals: v.array(heatSignal),
-  citations: v.array(storedCitation),
-  trackerIds: v.array(v.id('trackers')),
-  publishedAt: v.number(),
+  _id: releaseReceiptId,
+  ...receiptFields,
+  decision: v.optional(decisionSummary),
+  history: v.optional(v.array(eventLine)),
+  archive: v.optional(legacyNoticeValidator),
 })
 
 export const publicReceiptCard = publicReceipt
@@ -213,14 +225,62 @@ async function paginateFeedReceipts(
   return await rows.order('desc').paginate(args.paginationOpts)
 }
 
+// A reactive list can be open during a release or a rollback. Both
+// continueCursor and endCursor belong to exactly one index and scope.
+// Never pass a previous table's keyset to the newly active reader.
+async function currentPosition(ctx: QueryCtx, args: Infer<typeof feedArgs>) {
+  const active = await switchRow(ctx)
+  const prefix = active
+    ? 'pp2/' +
+      active.epoch +
+      '/' +
+      (args.jurisdictionSlug ?? '*') +
+      '/' +
+      (args.category ?? '*') +
+      '/' +
+      (args.minHeat ?? 'default') +
+      '/'
+    : ''
+  const opts = args.paginationOpts
+  const matches = (c?: string | null) =>
+    c === null ||
+    c === undefined ||
+    (prefix ? c.startsWith(prefix) : !c.startsWith('pp2/'))
+  if (!matches(opts.cursor) || !matches(opts.endCursor)) return null
+  return {
+    args: {
+      ...args,
+      paginationOpts: {
+        ...opts,
+        cursor: opts.cursor === null ? null : opts.cursor.slice(prefix.length),
+        ...(opts.endCursor != null
+          ? { endCursor: opts.endCursor.slice(prefix.length) }
+          : {}),
+      },
+    },
+    wrap: (page: { continueCursor: string; splitCursor?: string | null }) => ({
+      continueCursor: prefix + page.continueCursor,
+      ...(page.splitCursor ? { splitCursor: prefix + page.splitCursor } : {}),
+    }),
+  }
+}
+
 // Home feed: hottest first, newest first on ties. Routine filings show too,
 // below the hot ones. A place, a category, or both narrow it.
 export const feed = query({
   args: feedArgs.fields,
   returns: paginationResultValidator(publicReceipt),
-  handler: async (ctx, args) => {
+  handler: async (ctx, original) => {
+    const position = await currentPosition(ctx, original)
+    if (!position) return { page: [], continueCursor: '', isDone: true }
+    const { args, wrap } = position
+    const generation = await activeGeneration(ctx)
+    if (generation) {
+      const page = await releasedPage(ctx, generation, args)
+      return { ...page, ...wrap(page), page: page.page.map(releasedReceipt) }
+    }
     const page = await paginateFeedReceipts(ctx, args)
-    return { ...page, page: await toPublicList(ctx, page.page) }
+    return { ...page, ...wrap(page), page: await toPublicList(ctx, page.page) }
   },
 })
 
@@ -229,9 +289,17 @@ export const feed = query({
 export const feedCards = query({
   args: feedArgs.fields,
   returns: paginationResultValidator(publicReceiptCard),
-  handler: async (ctx, args) => {
+  handler: async (ctx, original) => {
+    const position = await currentPosition(ctx, original)
+    if (!position) return { page: [], continueCursor: '', isDone: true }
+    const { args, wrap } = position
+    const generation = await activeGeneration(ctx)
+    if (generation) {
+      const page = await releasedPage(ctx, generation, args)
+      return { ...page, ...wrap(page), page: page.page.map(releasedCard) }
+    }
     const page = await paginateFeedReceipts(ctx, args)
-    return { ...page, page: toPublicCardList(page.page) }
+    return { ...page, ...wrap(page), page: toPublicCardList(page.page) }
   },
 })
 
@@ -247,6 +315,8 @@ const tailCursorValidator = v.object({
   maxHeat: v.number(),
   beforeCreationTime: v.number(),
   boundaryIds: v.array(v.id('receipts')),
+  releaseEpoch: v.optional(v.number()),
+  beforePriority: v.optional(v.number()),
 })
 
 type TailCursor = Infer<typeof tailCursorValidator>
@@ -555,11 +625,24 @@ export const rankedFeed = query({
   handler: async (ctx, args) => {
     const limit = normalizeLimit(args.limit, RANKED_FEED_MAX_LIMIT)
     const offset = normalizeOffset(args.offset)
-    const today = ISO_DAY_RE.test(args.today) ? args.today : '2026-01-01'
+    const { today } = args
+    if (!isCalendarDay(today))
+      throw new Error('Expected a Chicago calendar day.')
     const place = args.jurisdictionSlug
     const uniqueCategories = args.categories
       ? [...new Set(args.categories)]
       : []
+
+    const generation = await activeGeneration(ctx)
+    if (generation) {
+      const page = await rankedRelease(ctx, generation, {
+        place,
+        categories: uniqueCategories,
+        limit,
+        offset,
+      })
+      return { ...page, nextOffset: undefined }
+    }
 
     const buckets: Array<BucketState> =
       uniqueCategories.length === 0
@@ -633,8 +716,26 @@ export const rankedFeedTail = query({
   }),
   handler: async (ctx, args) => {
     const numItems = normalizeLimit(args.numItems, RANKED_TAIL_MAX_ITEMS)
-    const today = ISO_DAY_RE.test(args.today) ? args.today : '2026-01-01'
+    const { today } = args
+    if (!isCalendarDay(today))
+      throw new Error('Expected a Chicago calendar day.')
     const place = args.jurisdictionSlug
+    const generation = await activeGeneration(ctx)
+    if (generation) {
+      const next = await rankedRelease(ctx, generation, {
+        place,
+        cursors: args.cursors,
+        limit: numItems,
+      })
+      return {
+        items: next.items,
+        nextCursors: next.tailCursors,
+        hasMore: next.hasMore,
+      }
+    }
+    if (args.cursors.some((c) => c.releaseEpoch !== undefined))
+      return { items: [], nextCursors: [], hasMore: false }
+
     const buckets: Array<BucketState> = args.cursors.map((entry) => ({
       category: entry.category,
       cursor: {
@@ -705,10 +806,7 @@ function createOverviewAccumulator() {
       Set<Id<'sources'>>
     >(),
     allSources: new Set<Id<'sources'>>(),
-    trackers: new Map<
-      Id<'trackers'>,
-      { receipts: number; dollars: number; seen: Set<number> }
-    >(),
+    trackers: new Map<Id<'trackers'>, number>(),
     seenFigures: new Set<string>(),
     receiptCount: 0,
   }
@@ -751,16 +849,7 @@ function addReceiptToOverview(
     cell.dollars += figure
   }
   for (const trackerId of receipt.trackerIds) {
-    let tracker = acc.trackers.get(trackerId)
-    if (!tracker) {
-      tracker = { receipts: 0, dollars: 0, seen: new Set() }
-      acc.trackers.set(trackerId, tracker)
-    }
-    tracker.receipts += 1
-    if (figure > 0 && !tracker.seen.has(figure)) {
-      tracker.seen.add(figure)
-      tracker.dollars += figure
-    }
+    acc.trackers.set(trackerId, (acc.trackers.get(trackerId) ?? 0) + 1)
   }
 }
 
@@ -775,10 +864,12 @@ function finalizeOverview(
       sources: sources.size,
     })),
     sources: acc.allSources.size,
-    trackers: [...acc.trackers].map(([trackerId, tracker]) => ({
+    // The stored schema still requires a numeric placeholder. Public
+    // readers get counts only, even from snapshots built before this change.
+    trackers: [...acc.trackers].map(([trackerId, receipts]) => ({
       trackerId,
-      receipts: tracker.receipts,
-      dollars: tracker.dollars,
+      receipts,
+      dollars: 0,
     })),
     capped,
   }
@@ -786,7 +877,7 @@ function finalizeOverview(
 
 // Rebuilds the stored home overview rollup across bounded paginated pages of
 // verified receipts (hottest first), preserving exact figure deduplication per
-// place/tracker and exact parish availability well past 500 receipts.
+// place and exact parish availability well past 500 receipts.
 export const rebuildOverview = internalAction({
   args: {
     pageSize: v.optional(v.number()),
@@ -867,16 +958,28 @@ export const rebuildOverview = internalAction({
   },
 })
 
-// Counts and dollars behind the home picker, the money bar, and the tracker
-// cards. Reads the single precomputed overviewRollups snapshot when available;
-// falls back to a bounded 500-receipt scan only before the first rollup runs.
-// Several receipts often cite the same dollar figure (an agenda, the minutes,
-// a press release), so a figure counts once per place, and once per tracker.
-// It lands on the category of the hottest receipt that names it.
+const publicOverview = overviewResult.omit('trackers').extend({
+  hasQuestions: v.optional(v.boolean()),
+  trackers: v.array(
+    v.object({ trackerId: v.id('trackers'), receipts: v.number() }),
+  ),
+})
+
+function trackerCounts(rows: Infer<typeof overviewResult>['trackers']) {
+  return rows.map(({ trackerId, receipts }) => ({ trackerId, receipts }))
+}
+
+// Use the stored snapshot, or a bounded scan before the first rebuild.
 export const overview = query({
   args: {},
-  returns: overviewResult,
-  handler: async (ctx) => {
+  returns: publicOverview,
+  handler: async (ctx): Promise<Infer<typeof publicOverview>> => {
+    const generation = await activeGeneration(ctx)
+    if (generation)
+      return {
+        ...(await releaseRow(ctx, generation))!.overview,
+        hasQuestions: true,
+      }
     const stored = await ctx.db
       .query('overviewRollups')
       .withIndex('by_key', (q) => q.eq('key', 'home'))
@@ -886,7 +989,7 @@ export const overview = query({
         cells: stored.cells,
         places: stored.places,
         sources: stored.sources,
-        trackers: stored.trackers,
+        trackers: trackerCounts(stored.trackers),
         capped: stored.capped,
       }
     }
@@ -933,20 +1036,53 @@ export const overview = query({
         }
       }
     }
-    return finalizeOverview(acc, capped)
+    const snapshot = finalizeOverview(acc, capped)
+    return { ...snapshot, trackers: trackerCounts(snapshot.trackers) }
   },
 })
 
 export const bySlug = query({
   args: { slug: v.string() },
   returns: v.union(publicReceipt, v.null()),
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<Infer<typeof publicReceipt> | null> => {
+    const generation = await activeGeneration(ctx)
+    if (generation) {
+      const row = await releasedBySlug(ctx, generation, args.slug)
+      if (row) return await withHistory(ctx, row)
+    }
     const receipt = await ctx.db
       .query('receipts')
       .withIndex('by_slug', (q) => q.eq('slug', args.slug))
       .unique()
-    if (receipt === null) return null
-    return (await toPublicList(ctx, [receipt]))[0] ?? null
+    if (receipt === null) {
+      const prior = await previousPublication(ctx, args.slug)
+      return prior ? await withHistory(ctx, prior) : null
+    }
+    if (!isPublicReceipt(receipt)) return null
+    const archive = await legacyNotice(ctx, receipt)
+    if (archive?.redirectEventKey && generation) {
+      const match = await ctx.db
+        .query('pipelinePublications')
+        .withIndex('by_generation_and_eventKey', (q) =>
+          q
+            .eq('generation', generation)
+            .eq('eventKey', archive.redirectEventKey!),
+        )
+        .unique()
+      if (match) return await withHistory(ctx, match)
+    }
+    const original = (await toPublicList(ctx, [receipt]))[0]
+    if (archive) return { ...original, archive }
+    if (generation)
+      return {
+        ...original,
+        archive: {
+          state: 'review',
+          publishedAt: receipt.publishedAt,
+          notices: [],
+        },
+      }
+    return original
   },
 })
 
@@ -960,6 +1096,11 @@ export const search = query({
   handler: async (ctx, args) => {
     const text = args.text.trim().slice(0, 200)
     if (text.length === 0) return []
+    const generation = await activeGeneration(ctx)
+    if (generation)
+      return (await releasedSearch(ctx, generation, { ...args, text }, 10)).map(
+        releasedReceipt,
+      )
     const results = await ctx.db
       .query('receipts')
       .withSearchIndex('search_searchText', (q) => {
@@ -1010,15 +1151,37 @@ async function loadTrackerReceipts(
 export const byTracker = query({
   args: trackerReceiptsArgs.fields,
   returns: v.array(publicReceipt),
-  handler: async (ctx, args) =>
-    await toPublicList(ctx, await loadTrackerReceipts(ctx, args)),
+  handler: async (ctx, args): Promise<Infer<typeof publicReceipt>[]> => {
+    const generation = await activeGeneration(ctx)
+    if (generation)
+      return (
+        await releasedTracker(
+          ctx,
+          generation,
+          args.trackerSlug,
+          normalizeLimit(args.limit ?? 25, 50),
+        )
+      ).map(releasedReceipt)
+    return await toPublicList(ctx, await loadTrackerReceipts(ctx, args))
+  },
 })
 
 export const trackerCards = query({
   args: trackerReceiptsArgs.fields,
   returns: v.array(publicReceiptCard),
-  handler: async (ctx, args) =>
-    toPublicCardList(await loadTrackerReceipts(ctx, args)),
+  handler: async (ctx, args) => {
+    const generation = await activeGeneration(ctx)
+    if (generation)
+      return (
+        await releasedTracker(
+          ctx,
+          generation,
+          args.trackerSlug,
+          normalizeLimit(args.limit ?? 25, 50),
+        )
+      ).map(releasedCard)
+    return toPublicCardList(await loadTrackerReceipts(ctx, args))
+  },
 })
 
 // Owner-only Video Radar for /studio: verified receipts in one filmed
@@ -1075,6 +1238,17 @@ export const latestInJurisdiction = query({
   returns: v.array(publicReceipt),
   handler: async (ctx, args) => {
     const limit = Math.min(Math.max(Math.floor(args.limit ?? 20), 1), 50)
+    const generation = await activeGeneration(ctx)
+    if (generation)
+      return (
+        await releasedLatest(
+          ctx,
+          generation,
+          args.jurisdictionSlug,
+          limit,
+          args.publishedSince,
+        )
+      ).map(releasedReceipt)
     const rows = await ctx.db
       .query('receipts')
       .withIndex('by_reviewState_and_jurisdictionSlug_and_publishedAt', (q) =>

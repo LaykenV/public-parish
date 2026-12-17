@@ -61,11 +61,12 @@ function Saved() {
   )
   return (
     <section onClickCapture={onLeave}>
-      {saved.length ? (
-        <p className="text-ink-soft">Saved on this device</p>
-      ) : (
-        <p>Use the bookmark on a receipt to save it on this device.</p>
-      )}
+      <p className="text-ink-soft">
+        {saved.length
+          ? 'Saved on this device only.'
+          : 'Use the bookmark on a receipt to save it on this device.'}{' '}
+        Saving a receipt doesn’t sign you up for email.
+      </p>
       {saved.slice(0, limit).map((slug) => (
         <SavedRow key={slug} slug={slug} row={rows[slug]} />
       ))}

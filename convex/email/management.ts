@@ -1,11 +1,20 @@
 import { ConvexError, v } from 'convex/values'
 
-import type { Doc } from '../_generated/dataModel'
+import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx } from '../_generated/server'
 import { internalMutation, mutation } from '../_generated/server'
-import { followCadence, followTargetType } from '../validators'
+import { followCadence, matterChanges } from '../validators'
+import { checkedChanges } from './matterFollows'
 import { hashAccessToken } from './secrets'
-import { followView, requireFollowTarget, upsertFollow } from './subscriptions'
+import type { FollowTarget } from './subscriptions'
+import {
+  MAX_FOLLOWS_PER_SUBSCRIBER,
+  followTarget,
+  followView,
+  requireFollowTarget,
+  toFollowView,
+  upsertFollow,
+} from './subscriptions'
 
 const MAX_FOLLOWS_PER_CALL = 12
 
@@ -23,16 +32,65 @@ async function subscriberForToken(
 ): Promise<Doc<'emailSubscribers'> | null> {
   if (token.length < 20 || token.length > 100) return null
   const tokenHash = await hashAccessToken(token)
-  const subscriber = await ctx.db
+  const matches = await ctx.db
     .query('emailSubscribers')
     .withIndex('by_managementTokenHash', (q) =>
       q.eq('managementTokenHash', tokenHash),
     )
-    .unique()
-  if (!subscriber || subscriber.managementTokenExpiresAt === undefined) {
+    .take(2)
+  if (
+    matches.length !== 1 ||
+    matches[0].managementTokenExpiresAt === undefined
+  ) {
     return null
   }
+  return matches[0]
+}
+
+async function requireVerifiedSubscriber(ctx: MutationCtx, token: string) {
+  const subscriber = await requireSubscriber(ctx, token)
+  if (subscriber.state !== 'verified') {
+    throw new ConvexError({
+      code: 'NOT_VERIFIED',
+      message: 'Confirm your email first.',
+    })
+  }
   return subscriber
+}
+
+async function requireOwnedFollow(
+  ctx: MutationCtx,
+  token: string,
+  followId: Id<'follows'>,
+) {
+  const subscriber = await requireVerifiedSubscriber(ctx, token)
+  const follow = await ctx.db.get('follows', followId)
+  if (!follow || follow.subscriberId !== subscriber._id) {
+    throw new ConvexError({
+      code: 'NOT_FOUND',
+      message: 'That alert is gone.',
+    })
+  }
+  return { subscriber, follow }
+}
+
+// An older code for this question cannot undo a later edit or removal.
+async function cancelMatterRequest(
+  ctx: MutationCtx,
+  subscriber: Doc<'emailSubscribers'>,
+  target: FollowTarget,
+) {
+  const pending = subscriber.verification
+  if (
+    target.targetType === 'matter' &&
+    pending?.targetType === 'matter' &&
+    pending.targetKey === target.targetKey
+  ) {
+    await ctx.db.patch('emailSubscribers', subscriber._id, {
+      verification: undefined,
+      updatedAt: Date.now(),
+    })
+  }
 }
 
 async function requireSubscriber(ctx: MutationCtx, token: string) {
@@ -110,15 +168,10 @@ export const view = mutation({
       .withIndex('by_subscriberId_and_targetType_and_targetKey', (q) =>
         q.eq('subscriberId', subscriber._id),
       )
-      .take(50)
+      .take(MAX_FOLLOWS_PER_SUBSCRIBER)
     return {
       state: subscriber.state,
-      follows: follows.map((follow) => ({
-        followId: follow._id,
-        targetType: follow.targetType,
-        targetKey: follow.targetKey,
-        cadence: follow.cadence,
-      })),
+      follows: follows.map(toFollowView),
     }
   },
 })
@@ -131,16 +184,53 @@ export const setCadence = mutation({
   },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const subscriber = await requireSubscriber(ctx, args.token)
-    const follow = await ctx.db.get('follows', args.followId)
-    if (!follow || follow.subscriberId !== subscriber._id) {
-      throw new ConvexError({
-        code: 'NOT_FOUND',
-        message: 'That alert is gone.',
-      })
-    }
+    const { subscriber, follow } = await requireOwnedFollow(
+      ctx,
+      args.token,
+      args.followId,
+    )
+    await cancelMatterRequest(ctx, subscriber, follow)
+    if (follow.cadence === args.cadence) return null
     await ctx.db.patch('follows', follow._id, {
       cadence: args.cadence,
+      updatedAt: Date.now(),
+    })
+    return null
+  },
+})
+
+// Keep settings available when the public generation rolls back. Only a
+// new follow needs a public lookup. An edit cannot replace the matter key.
+export const setMatterPreferences = mutation({
+  args: {
+    token: v.string(),
+    followId: v.id('follows'),
+    cadence: followCadence,
+    changes: matterChanges,
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const { subscriber, follow } = await requireOwnedFollow(
+      ctx,
+      args.token,
+      args.followId,
+    )
+    if (follow.targetType !== 'matter') {
+      throw new ConvexError({
+        code: 'NOT_FOUND',
+        message: 'That question is gone.',
+      })
+    }
+    const changes = checkedChanges(args.changes)
+    await cancelMatterRequest(ctx, subscriber, follow)
+    if (
+      follow.cadence === args.cadence &&
+      follow.changes.join() === changes.join()
+    )
+      return null
+    await ctx.db.patch('follows', follow._id, {
+      cadence: args.cadence,
+      changes,
       updatedAt: Date.now(),
     })
     return null
@@ -152,30 +242,33 @@ export const setCadence = mutation({
 export const addFollows = mutation({
   args: {
     token: v.string(),
-    targets: v.array(
-      v.object({ targetType: followTargetType, targetKey: v.string() }),
-    ),
+    targets: v.array(followTarget),
     cadence: followCadence,
   },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const subscriber = await requireSubscriber(ctx, args.token)
-    if (subscriber.state !== 'verified') {
-      throw new ConvexError({
-        code: 'NOT_VERIFIED',
-        message: 'Confirm your email first.',
-      })
-    }
+    const subscriber = await requireVerifiedSubscriber(ctx, args.token)
     if (args.targets.length > MAX_FOLLOWS_PER_CALL) {
       throw new ConvexError({
         code: 'TOO_MANY_TARGETS',
         message: `Pick up to ${MAX_FOLLOWS_PER_CALL} things at a time.`,
       })
     }
+    const questions = new Set<string>()
     for (const target of args.targets) {
-      await requireFollowTarget(ctx, target)
+      if (target.targetType === 'matter') {
+        if (questions.has(target.targetKey)) {
+          throw new ConvexError({
+            code: 'DUPLICATE_TARGET',
+            message: 'Pick each question only once.',
+          })
+        }
+        questions.add(target.targetKey)
+      }
+      const approved = await requireFollowTarget(ctx, target)
+      await cancelMatterRequest(ctx, subscriber, target)
       await upsertFollow(ctx, subscriber._id, {
-        ...target,
+        ...approved,
         cadence: args.cadence,
       })
     }
@@ -190,6 +283,7 @@ export const removeFollow = mutation({
     const subscriber = await requireSubscriber(ctx, args.token)
     const follow = await ctx.db.get('follows', args.followId)
     if (follow && follow.subscriberId === subscriber._id) {
+      await cancelMatterRequest(ctx, subscriber, follow)
       await ctx.db.delete('follows', follow._id)
     }
     return null
@@ -241,7 +335,7 @@ export async function stopAllEmail(
     .withIndex('by_subscriberId_and_targetType_and_targetKey', (q) =>
       q.eq('subscriberId', subscriber._id),
     )
-    .take(50)
+    .take(MAX_FOLLOWS_PER_SUBSCRIBER)
   for (const follow of follows) await ctx.db.delete('follows', follow._id)
   await ctx.db.patch('emailSubscribers', subscriber._id, {
     state: 'unsubscribed',

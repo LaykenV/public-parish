@@ -1,0 +1,172 @@
+[
+  {
+    "parish": "ascension-parish",
+    "body": "Ascension Parish School Board",
+    "kind": "school",
+    "source": "https://lla.la.gov/go.nsf/get?OpenAgent&arlkey=72251865APPP-DSGQW7",
+    "llaId": "2614",
+    "issued": "2026-03-25",
+    "schoolSystem": "003",
+    "censusId": "179690"
+  },
+  {
+    "parish": "bossier-parish",
+    "body": "Bossier Parish School Board",
+    "kind": "school",
+    "source": "https://lla.la.gov/go.nsf/get?OpenAgent&arlkey=72251861APPP-DSWPKH",
+    "llaId": "2619",
+    "issued": "2026-04-08",
+    "schoolSystem": "008",
+    "censusId": "105814"
+  },
+  {
+    "parish": "calcasieu-parish",
+    "body": "Calcasieu Parish School Board",
+    "kind": "school",
+    "source": "https://lla.la.gov/go.nsf/get?OpenAgent&arlkey=72251859APPP-DTZRQR",
+    "llaId": "2621",
+    "issued": "2026-05-13",
+    "schoolSystem": "010",
+    "censusId": "105815"
+  },
+  {
+    "parish": "east-baton-rouge-parish",
+    "body": "City of Baker School Board",
+    "kind": "school",
+    "source": "https://lla.la.gov/go.nsf/get?OpenAgent&arlkey=72241039APPP-DHJGMD",
+    "llaId": "7177",
+    "issued": "2025-06-11",
+    "schoolSystem": "068",
+    "censusId": "213963"
+  },
+  {
+    "parish": "east-baton-rouge-parish",
+    "body": "City of Central School Board",
+    "kind": "school",
+    "source": "https://lla.la.gov/go.nsf/get?OpenAgent&arlkey=72251855APPP-DQ3M2Y",
+    "llaId": "7450",
+    "issued": "2026-01-07",
+    "schoolSystem": "069",
+    "censusId": "219484"
+  },
+  {
+    "parish": "east-baton-rouge-parish",
+    "body": "City of Zachary School Board",
+    "kind": "school",
+    "source": "https://lla.la.gov/go.nsf/get?OpenAgent&arlkey=72251804APPP-DQRLLM",
+    "llaId": "7133",
+    "issued": "2026-01-28",
+    "schoolSystem": "067",
+    "censusId": "213965"
+  },
+  {
+    "parish": "east-baton-rouge-parish",
+    "body": "East Baton Rouge Parish School Board",
+    "kind": "school",
+    "source": "https://lla.la.gov/go.nsf/get?OpenAgent&arlkey=72251848APPP-DQXQGF",
+    "llaId": "2630",
+    "issued": "2026-02-04",
+    "schoolSystem": "017",
+    "censusId": "127881"
+  },
+  {
+    "parish": "lafayette-parish",
+    "body": "Lafayette Parish School Board",
+    "kind": "school",
+    "source": "https://lla.la.gov/go.nsf/get?OpenAgent&arlkey=72251837APPP-DTLNEW",
+    "llaId": "2641",
+    "issued": "2026-04-29",
+    "schoolSystem": "028",
+    "censusId": "179698"
+  },
+  {
+    "parish": "livingston-parish",
+    "body": "Livingston Parish School Board",
+    "kind": "school",
+    "source": "https://lla.la.gov/go.nsf/get?OpenAgent&arlkey=72251834APPP-DTLNF4",
+    "llaId": "2645",
+    "issued": "2026-04-29",
+    "schoolSystem": "032",
+    "censusId": "116701"
+  },
+  {
+    "parish": "orleans-parish",
+    "body": "Orleans Parish School Board",
+    "kind": "school",
+    "source": "https://lla.la.gov/go.nsf/get?OpenAgent&arlkey=72251830APPP-DTZRQX",
+    "llaId": "2649",
+    "issued": "2026-05-13",
+    "schoolSystem": "R36",
+    "censusId": "212166"
+  },
+  {
+    "parish": "ouachita-parish",
+    "body": "City of Monroe School Board",
+    "kind": "school",
+    "source": "https://lla.la.gov/go.nsf/get?OpenAgent&arlkey=72251852APPP-DTTLF6",
+    "llaId": "2626",
+    "issued": "2026-05-06",
+    "schoolSystem": "065",
+    "censusId": "179701"
+  },
+  {
+    "parish": "ouachita-parish",
+    "body": "Ouachita Parish School Board",
+    "kind": "school",
+    "source": "https://lla.la.gov/go.nsf/get?OpenAgent&arlkey=72251829APPP-DS3RRU",
+    "llaId": "2650",
+    "issued": "2026-03-11",
+    "schoolSystem": "037",
+    "censusId": "203233"
+  },
+  {
+    "parish": "plaquemines-parish",
+    "body": "Plaquemines Parish School Board",
+    "kind": "school",
+    "source": "https://lla.la.gov/go.nsf/get?OpenAgent&arlkey=72251828APPP-DR6QF6",
+    "llaId": "2651",
+    "issued": "2026-02-11",
+    "schoolSystem": "038",
+    "censusId": "210392"
+  },
+  {
+    "parish": "rapides-parish",
+    "body": "Rapides Parish School Board",
+    "kind": "school",
+    "source": "https://lla.la.gov/go.nsf/get?OpenAgent&arlkey=72251826APPP-DSCHRT",
+    "llaId": "2653",
+    "issued": "2026-03-18",
+    "schoolSystem": "040",
+    "censusId": "210393"
+  },
+  {
+    "parish": "st-bernard-parish",
+    "body": "St. Bernard Parish School Board",
+    "kind": "school",
+    "source": "https://lla.la.gov/go.nsf/get?OpenAgent&arlkey=72251822APPP-DQJPNN",
+    "llaId": "2657",
+    "issued": "2026-01-21",
+    "schoolSystem": "044",
+    "censusId": "210394"
+  },
+  {
+    "parish": "tangipahoa-parish",
+    "body": "Tangipahoa Parish School Board",
+    "kind": "school",
+    "source": "https://lla.la.gov/go.nsf/get?OpenAgent&arlkey=72250065APPP-DS9JWJ",
+    "llaId": "2666",
+    "issued": "2026-03-18",
+    "schoolSystem": "053",
+    "censusId": "210396"
+  },
+  {
+    "parish": "vermilion-parish",
+    "body": "Vermilion Parish School Board",
+    "kind": "school",
+    "source": "https://lla.la.gov/go.nsf/get?OpenAgent&arlkey=72250046APPP-DQASVZ",
+    "llaId": "2670",
+    "issued": "2026-01-14",
+    "schoolSystem": "057",
+    "censusId": "105823"
+  }
+]

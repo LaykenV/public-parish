@@ -209,6 +209,7 @@ export async function fetchChatCompletion(
   route: 'direct_gemini' | 'openrouter',
   wireModelId: string,
   request: StructuredRequest,
+  signal?: AbortSignal,
 ): Promise<{ ok: true; response: NormalizedCompletion }> {
   const apiKey = requireApiKey(route)
   const endpointUrl =
@@ -227,6 +228,7 @@ export async function fetchChatCompletion(
   try {
     response = await fetch(endpointUrl, {
       method: 'POST',
+      ...(signal ? { signal } : {}),
       headers,
       body: JSON.stringify(buildRequestBody(wireModelId, request)),
     })
@@ -298,12 +300,14 @@ export async function fetchDecision(
   wireModelId: string,
   input: string,
   questions: Record<string, DecisionQuestion>,
+  signal?: AbortSignal,
 ): Promise<NormalizedDecision> {
   const apiKey = requireApiKey('direct_gemini')
   let response: Response
   try {
     response = await fetch(GEMINI_DECISIONS_URL, {
       method: 'POST',
+      ...(signal ? { signal } : {}),
       headers: {
         'Content-Type': 'application/json',
         'x-goog-api-key': apiKey,

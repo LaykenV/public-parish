@@ -1,13 +1,18 @@
+import { isDeliveryHeld } from '../pipeline/liveDelivery'
+import { legacySender } from '../pipeline/released'
 import type { Infer } from 'convex/values'
 import { v } from 'convex/values'
 
-import { PLACE_LABELS, STATUS_LABELS } from '../../src/lib/labels'
+import { PLACE_LABELS } from '../../src/lib/labels'
+import { chicagoDay, isCalendarDay } from '../../src/lib/chicago-day'
+import { receiptDisplay } from '../../src/lib/receipt-display'
 import { internal } from '../_generated/api'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
-import { internalMutation, internalQuery } from '../_generated/server'
+import { env, internalMutation, internalQuery } from '../_generated/server'
 import { ALL_JURISDICTIONS_KEY, JURISDICTION_SLUGS } from '../validators'
 import { agentmail, checkedRecipient, updatesInboxId } from './agentmail'
+import { instantBatchEmail, weeklyEmail } from './alertEmails'
 import { MANAGEMENT_TOKEN_TTL_MS } from './subscriptions'
 
 // Instant alerts for high-heat receipts and a Monday roundup. Both are
@@ -71,14 +76,37 @@ const planPage = v.object({
 })
 export type PlanPage = Infer<typeof planPage>
 
-function toAlertReceipt(receipt: Doc<'receipts'>): AlertReceipt {
+function eligible(receipt: Doc<'receipts'>, today: string) {
+  if (receipt.reviewState !== 'verified' || receipt.publishedAt === undefined)
+    return false
+  const display = receiptDisplay(receipt, today)
+  // Keep a verified decision even when a later step on that receipt expired.
+  return !(display.notice && display.inactive)
+}
+
+export function toAlertReceipt(
+  receipt: Pick<
+    Doc<'receipts'>,
+    | 'slug'
+    | 'headline'
+    | 'jurisdictionSlug'
+    | 'status'
+    | 'nextDeadline'
+    | 'publishedAt'
+    | 'moneyImpact'
+    | 'tldrBullets'
+    | 'citations'
+  >,
+  today: string,
+): AlertReceipt {
+  const display = receiptDisplay(receipt, today)
   return {
     slug: receipt.slug,
     headline: receipt.headline,
     place: PLACE_LABELS[receipt.jurisdictionSlug],
-    status: STATUS_LABELS[receipt.status],
-    moneySummary: receipt.moneyImpact.summary,
-    tldrBullets: receipt.tldrBullets,
+    status: [display.status, display.note].filter(Boolean).join(' · '),
+    moneySummary: display.inactive ? '' : receipt.moneyImpact.summary,
+    tldrBullets: display.inactive ? [] : receipt.tldrBullets,
     sourceUrl: receipt.citations[0]?.url ?? '',
   }
 }
@@ -162,7 +190,13 @@ async function openJob(
     if (await wasSent(ctx, key)) return null
   }
   const subscriber = await ctx.db.get('emailSubscribers', subscriberId)
-  return subscriber?.state === 'verified' ? subscriber : null
+  if (
+    subscriber?.state !== 'verified' ||
+    subscriber.unsubscribedAt !== undefined ||
+    (await isDeliveryHeld(ctx, subscriber))
+  )
+    return null
+  return subscriber
 }
 
 function byHeat(a: Doc<'receipts'>, b: Doc<'receipts'>) {
@@ -176,17 +210,14 @@ function isStaleDocumentDate(
   publishedDate: string | undefined,
   cutoffDay: string,
 ): boolean {
-  return (
-    publishedDate !== undefined &&
-    /^\d{4}-\d{2}-\d{2}$/.test(publishedDate) &&
-    publishedDate < cutoffDay
-  )
+  return isCalendarDay(publishedDate) && publishedDate < cutoffDay
 }
 
 async function buildInstantJob(
   ctx: QueryCtx,
   subscriberId: Id<'emailSubscribers'>,
   receipts: ReadonlyArray<Doc<'receipts'>>,
+  today: string,
 ): Promise<{ job: Job; hasMoreReceipts: boolean } | null> {
   const unsent: Array<{ receipt: Doc<'receipts'>; delivery: Delivery }> = []
   let hasMoreReceipts = false
@@ -203,34 +234,49 @@ async function buildInstantJob(
     })
   }
   if (unsent.length === 0) return null
-  const subscriber = await ctx.db.get('emailSubscribers', subscriberId)
-  if (subscriber?.state !== 'verified') return null
+  const subscriber = await openJob(ctx, subscriberId, [])
+  if (!subscriber) return null
   return {
     job: {
       deliveries: unsent.map((item) => item.delivery),
       subscriberId,
       encryptedAddress: subscriber.encryptedAddress,
-      receipts: unsent.map((item) => toAlertReceipt(item.receipt)),
+      receipts: unsent.map((item) => toAlertReceipt(item.receipt, today)),
     },
     hasMoreReceipts,
   }
 }
 
-async function collectFreshHotReceipts(ctx: QueryCtx, now: number) {
-  const since = now - INSTANT_WINDOW_MS
-  const staleCutoffDay = new Date(now - STALE_INSTANT_DAYS * DAY_MS)
+function instantCutoff(today: string) {
+  // Subtract calendar days, including weeks with a clock change.
+  return new Date(Date.parse(today) - STALE_INSTANT_DAYS * DAY_MS)
     .toISOString()
     .slice(0, 10)
+}
+
+async function collectFreshHotReceipts(
+  ctx: QueryCtx,
+  now: number,
+  today: string,
+) {
+  const since = now - INSTANT_WINDOW_MS
+  const staleCutoffDay = instantCutoff(today)
   const docDates = new Map<Id<'sourceDocuments'>, string | undefined>()
   const allHot: Doc<'receipts'>[] = []
   for (const jurisdiction of JURISDICTION_SLUGS) {
     for (const receipt of await recentVerified(ctx, jurisdiction, since)) {
-      if (receipt.citizenHeatScore < INSTANT_MIN_HEAT) continue
+      if (
+        receipt.citizenHeatScore < INSTANT_MIN_HEAT ||
+        !eligible(receipt, today)
+      )
+        continue
       if (!docDates.has(receipt.documentId)) {
         const doc = await ctx.db.get('sourceDocuments', receipt.documentId)
         docDates.set(receipt.documentId, doc?.publishedDate)
       }
-      if (isStaleDocumentDate(docDates.get(receipt.documentId), staleCutoffDay)) {
+      if (
+        isStaleDocumentDate(docDates.get(receipt.documentId), staleCutoffDay)
+      ) {
         continue
       }
       allHot.push(receipt)
@@ -249,13 +295,17 @@ async function collectFreshHotReceipts(ctx: QueryCtx, now: number) {
 export const instantPlan = internalQuery({
   args: {
     now: v.number(),
+    asOf: v.optional(v.number()),
     phase: v.optional(planPhase),
     cursor: v.optional(v.union(v.string(), v.null())),
   },
   returns: planPage,
   handler: async (ctx, args): Promise<PlanPage> => {
+    if (!(await legacySender(ctx)))
+      return { jobs: [], nextPhase: 'all_both', nextCursor: null, done: true }
     const phase: PlanPhase = args.phase ?? 'targeted'
-    const allHot = await collectFreshHotReceipts(ctx, args.now)
+    const today = chicagoDay(args.asOf ?? args.now)
+    const allHot = await collectFreshHotReceipts(ctx, args.now, today)
     if (allHot.length === 0) {
       return { jobs: [], nextPhase: 'all_both', nextCursor: null, done: true }
     }
@@ -290,10 +340,14 @@ export const instantPlan = internalQuery({
       let hasMoreTargeted = false
       let anyHasMoreReceipts = false
       for (const [subscriberId, receipts] of bySubscriber) {
-        const merged = (await subscriberFollowsAll(ctx, subscriberId, 'instant'))
+        const merged = (await subscriberFollowsAll(
+          ctx,
+          subscriberId,
+          'instant',
+        ))
           ? allHot
           : [...receipts.values()].sort(byHeat)
-        const built = await buildInstantJob(ctx, subscriberId, merged)
+        const built = await buildInstantJob(ctx, subscriberId, merged, today)
         if (!built) continue
         if (jobs.length >= PLAN_BATCH) {
           hasMoreTargeted = true
@@ -322,7 +376,12 @@ export const instantPlan = internalQuery({
     const jobs: Job[] = []
     let anyHasMoreReceipts = false
     for (const follow of page.page) {
-      const built = await buildInstantJob(ctx, follow.subscriberId, allHot)
+      const built = await buildInstantJob(
+        ctx,
+        follow.subscriberId,
+        allHot,
+        today,
+      )
       if (!built) continue
       if (built.hasMoreReceipts) anyHasMoreReceipts = true
       jobs.push(built.job)
@@ -358,13 +417,17 @@ export const instantPlan = internalQuery({
 export const weeklyPlan = internalQuery({
   args: {
     now: v.number(),
+    asOf: v.optional(v.number()),
     weekKey: v.string(),
     phase: v.optional(planPhase),
     cursor: v.optional(v.union(v.string(), v.null())),
   },
   returns: planPage,
   handler: async (ctx, args): Promise<PlanPage> => {
+    if (!(await legacySender(ctx)))
+      return { jobs: [], nextPhase: 'all_both', nextCursor: null, done: true }
     const phase: PlanPhase = args.phase ?? 'targeted'
+    const today = chicagoDay(args.asOf ?? args.now)
     const since = args.now - WEEK_MS
     const allWeek = new Map<Id<'receipts'>, Doc<'receipts'>>()
     const bySubscriber = new Map<Id<'emailSubscribers'>, Doc<'receipts'>[]>()
@@ -378,7 +441,9 @@ export const weeklyPlan = internalQuery({
     }
 
     for (const jurisdiction of JURISDICTION_SLUGS) {
-      const receipts = await recentVerified(ctx, jurisdiction, since)
+      const receipts = (await recentVerified(ctx, jurisdiction, since)).filter(
+        (receipt) => eligible(receipt, today),
+      )
       for (const receipt of receipts) allWeek.set(receipt._id, receipt)
       if (phase === 'targeted' && receipts.length > 0) {
         const follows = await followers(
@@ -405,7 +470,7 @@ export const weeklyPlan = internalQuery({
         const receipts = []
         for (const link of links) {
           const receipt = await ctx.db.get('receipts', link.receiptId)
-          if (receipt?.reviewState === 'verified') {
+          if (receipt && eligible(receipt, today)) {
             receipts.push(receipt)
             allWeek.set(receipt._id, receipt)
           }
@@ -433,7 +498,11 @@ export const weeklyPlan = internalQuery({
           hasMoreTargeted = true
           break
         }
-        const combined = (await subscriberFollowsAll(ctx, subscriberId, 'weekly'))
+        const combined = (await subscriberFollowsAll(
+          ctx,
+          subscriberId,
+          'weekly',
+        ))
           ? [...receipts, ...topAll]
           : receipts
         const unique = [...new Map(combined.map((r) => [r._id, r])).values()]
@@ -448,7 +517,7 @@ export const weeklyPlan = internalQuery({
           ],
           subscriberId,
           encryptedAddress: subscriber.encryptedAddress,
-          receipts: listed.map(toAlertReceipt),
+          receipts: listed.map((receipt) => toAlertReceipt(receipt, today)),
         })
       }
       if (hasMoreTargeted) {
@@ -484,7 +553,7 @@ export const weeklyPlan = internalQuery({
         ],
         subscriberId: follow.subscriberId,
         encryptedAddress: subscriber.encryptedAddress,
-        receipts: topAll.map(toAlertReceipt),
+        receipts: topAll.map((receipt) => toAlertReceipt(receipt, today)),
       })
     }
 
@@ -513,13 +582,11 @@ export const deliver = internalMutation({
     kind: v.union(v.literal('instant_alert'), v.literal('weekly_roundup')),
     recipient: v.string(),
     managementTokenHash: v.string(),
-    subject: v.string(),
-    text: v.string(),
-    html: v.string(),
+    managementToken: v.string(),
   },
   returns: v.boolean(),
   handler: async (ctx, args) => {
-    if (args.deliveries.length === 0) return false
+    if (args.deliveries.length === 0 || !(await legacySender(ctx))) return false
     const subscriber = await openJob(
       ctx,
       args.subscriberId,
@@ -527,7 +594,36 @@ export const deliver = internalMutation({
     )
     if (!subscriber) return false
     const now = Date.now()
-    const rows = args.deliveries.map((item) => ({
+    // The plan can be held over midnight or outlive a correction. Read the
+    // current records in the enqueue transaction. Never update a queued email.
+    const today = chicagoDay(now)
+    const receipts: AlertReceipt[] = []
+    const current: Delivery[] = []
+    for (const planned of args.deliveries) {
+      const receiptIds: Id<'receipts'>[] = []
+      for (const id of planned.receiptIds) {
+        const receipt = await ctx.db.get('receipts', id)
+        if (!receipt || !eligible(receipt, today)) continue
+        if (args.kind === 'instant_alert') {
+          if (receipt.citizenHeatScore < INSTANT_MIN_HEAT) continue
+          const doc = await ctx.db.get('sourceDocuments', receipt.documentId)
+          if (isStaleDocumentDate(doc?.publishedDate, instantCutoff(today)))
+            continue
+        }
+        receiptIds.push(id)
+        receipts.push(toAlertReceipt(receipt, today))
+      }
+      if (receiptIds.length) current.push({ ...planned, receiptIds })
+    }
+    if (!receipts.length) return false
+    const buildEmail =
+      args.kind === 'instant_alert' ? instantBatchEmail : weeklyEmail
+    const email = buildEmail(
+      env.CONVEX_SITE_URL,
+      receipts,
+      args.managementToken,
+    )
+    const rows = current.map((item) => ({
       idempotencyKey: item.idempotencyKey,
       subscriberId: subscriber._id,
       kind: args.kind,
@@ -551,9 +647,7 @@ export const deliver = internalMutation({
     }
     const outboundId = await agentmail.sendMessage(ctx, updatesInboxId(), {
       to,
-      subject: args.subject,
-      text: args.text,
-      html: args.html,
+      ...email,
       labels: ['public-parish', args.kind],
     })
     // Rotate the manage token only after AgentMail accepts the message so a

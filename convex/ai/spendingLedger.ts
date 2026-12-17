@@ -3,6 +3,11 @@ import { ConvexError, v } from 'convex/values'
 import type { MutationCtx } from '../_generated/server'
 import { env, internalMutation, mutation, query } from '../_generated/server'
 import { requireOwner } from '../auth/authorization'
+import {
+  recordModelIntent,
+  recordModelSettlement,
+} from '../pipeline/modelCharges'
+import { modelIntent } from '../pipeline/modelSchema'
 import schema from '../schema'
 import {
   aiCallOutcome,
@@ -184,6 +189,7 @@ export const reserve = internalMutation({
     route: aiRoute,
     requestedModel: v.string(),
     documentId: v.optional(v.id('sourceDocuments')),
+    pipeline: v.optional(modelIntent),
     micros: v.number(),
   },
   returns: v.union(v.id('aiUsageLogs'), v.null()),
@@ -207,14 +213,25 @@ export const reserve = internalMutation({
       chargedMicros: allowance.chargedMicros + args.micros,
       updatedAt: now,
     })
-    const { micros, ...label } = args
-    return await ctx.db.insert('aiUsageLogs', {
+    const { micros, pipeline, ...label } = args
+    const logId = await ctx.db.insert('aiUsageLogs', {
       ...label,
       allowanceId: allowance._id,
       reservedMicros: micros,
       outcome: 'reserved',
       createdAt: now,
     })
+    if (pipeline) {
+      // Refusing the private attempt rolls back this reservation too.
+      await recordModelIntent(ctx, pipeline, {
+        ...label,
+        logId,
+        micros,
+        now,
+        remaining: allowance.allowanceMicros - allowance.chargedMicros - micros,
+      })
+    }
+    return logId
   },
 })
 
@@ -223,6 +240,7 @@ export const settle = internalMutation({
     logId: v.id('aiUsageLogs'),
     // null keeps the whole reservation charged.
     chargedMicros: v.union(v.number(), v.null()),
+    pipelineReply: v.optional(v.union(v.string(), v.null())),
     outcome: aiCallOutcome,
     servedModel: v.optional(v.string()),
     pricedModel: v.optional(v.string()),
@@ -257,7 +275,17 @@ export const settle = internalMutation({
         allowance.chargedMicros + chargedMicros - log.reservedMicros,
       updatedAt: now,
     })
-    const { logId, ...fields } = args
+    const { logId, pipelineReply, ...fields } = args
+    if (pipelineReply !== undefined) {
+      await recordModelSettlement(ctx, {
+        logId,
+        now,
+        chargedMicros: args.chargedMicros,
+        outcome: args.outcome,
+        servedModel: args.servedModel,
+        reply: pipelineReply,
+      })
+    }
     await ctx.db.patch('aiUsageLogs', logId, {
       ...fields,
       chargedMicros,

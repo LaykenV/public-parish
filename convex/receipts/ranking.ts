@@ -1,6 +1,8 @@
+import { isCalendarDay } from '../../src/lib/chicago-day'
 import type { JurisdictionSlug, ReceiptStatus } from '../validators'
 
 export type RankableReceipt = {
+  decision?: { matterKey: string }
   _id: string
   sourceId: string
   jurisdictionSlug: JurisdictionSlug
@@ -317,7 +319,6 @@ const GENERIC_WORDS = new Set([
 // typos like "$147, 200.00" while never merging "$5, 10 homes" into 510.
 const DOLLAR_RE =
   /\$(\d+(?:,\s?\d{3})*(?:\.\d+)?)\s*(billion|million|thousand|b|m|k)?\b/gi
-export const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/
 const DAY_MS = 86_400_000
 const MEGAPROJECT_THRESHOLD_USD = 1_000_000_000
 const MAX_SAME_STORY_GAP_DAYS = 120
@@ -668,9 +669,7 @@ function classifyBudgetKind(headline: string): BudgetKind {
 }
 
 function parseIsoDay(iso: string | undefined): number | null {
-  if (!iso || !ISO_DAY_RE.test(iso)) return null
-  const ms = Date.parse(`${iso}T00:00:00Z`)
-  return Number.isFinite(ms) ? ms : null
+  return isCalendarDay(iso) ? Date.parse(`${iso}T00:00:00Z`) : null
 }
 
 function prepareReceipt<T extends RankableReceipt>(
@@ -708,6 +707,8 @@ function isSamePreparedStory<T extends RankableReceipt>(
   a: PreparedReceipt<T>,
   b: PreparedReceipt<T>,
 ): boolean {
+  if (a.receipt.decision || b.receipt.decision)
+    return a.receipt.decision?.matterKey === b.receipt.decision?.matterKey
   if (a.receipt.jurisdictionSlug !== b.receipt.jurisdictionSlug) return false
   if (a.receipt.sourceId !== b.receipt.sourceId) return false
 
@@ -883,7 +884,7 @@ function representativeTier(receipt: RankableReceipt, today: string): number {
   if (receipt.status === 'approved' || receipt.status === 'denied') return 3
   if (receipt.status === 'ongoing') return 2
   const date = receipt.nextDeadline.date
-  if (date && ISO_DAY_RE.test(date)) {
+  if (isCalendarDay(date)) {
     return date >= today ? 2 : 0
   }
   return 1
@@ -900,8 +901,10 @@ export function compareRepresentative(
 
   // Among non-final records (repeated agendas or updated forecasts), prefer
   // the latest scheduled/dated entry.
-  const dateA = tierA < 3 ? (a.nextDeadline.date ?? '') : ''
-  const dateB = tierB < 3 ? (b.nextDeadline.date ?? '') : ''
+  const dateA =
+    tierA < 3 && isCalendarDay(a.nextDeadline.date) ? a.nextDeadline.date : ''
+  const dateB =
+    tierB < 3 && isCalendarDay(b.nextDeadline.date) ? b.nextDeadline.date : ''
   if (dateA !== dateB) return dateB.localeCompare(dateA)
 
   // Prefer receipts with itemized spending-to-quote breakdowns.

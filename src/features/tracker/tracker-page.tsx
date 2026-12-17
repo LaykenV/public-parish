@@ -7,9 +7,10 @@ import { AlertSignup } from '../../components/alert-signup'
 import { EntryPlaceholders, ReceiptEntry } from '../../components/receipt-entry'
 import { PageTitle } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
-import { formatAmountCompact } from '../../lib/format'
+import { trackerDisplay } from '../../../convex/trackerStats'
+import { useChicagoDay } from '../../lib/use-chicago-day'
 import { PLACE_LABELS } from '../../lib/labels'
-import type { Tracker } from '../../lib/types'
+import type { PublicReceipt, Tracker } from '../../lib/types'
 import { useAsk } from '../ask/ask-provider'
 import { trackerName } from './tracker-name'
 
@@ -22,6 +23,10 @@ export function TrackerPage({
 }) {
   const live = useQuery(api.trackers.bySlug, { slug })
   const tracker = live === undefined ? initial : live
+  const receipts = useQuery(api.receipts.public.byTracker, {
+    trackerSlug: slug,
+  })
+  const today = useChicagoDay()
   const { openAsk } = useAsk()
   const [signup, setSignup] = useState(false)
 
@@ -44,11 +49,13 @@ export function TrackerPage({
       </>
     )
   }
+  const { statusLabel, next } = trackerDisplay(receipts ?? [], today)
+  const archived = tracker.archivedAt !== undefined
   return (
     <article>
       <p className="mb-2 text-[15px] font-medium text-ink-soft">
         {PLACE_LABELS[tracker.jurisdictionSlug]} ·{' '}
-        {tracker.archivedAt === undefined ? tracker.statusLabel : 'Archived'}
+        {archived ? 'Archived' : receipts ? statusLabel : 'Tracker'}
       </p>
       <PageTitle>{trackerName(tracker)}</PageTitle>
       <TrackerArt
@@ -61,10 +68,14 @@ export function TrackerPage({
         slug={tracker.slug}
       />
       <p className="reading mt-5 text-pretty">{tracker.summaryPlainEnglish}</p>
-      {tracker.nextMilestone ? (
+      {!archived && next ? (
         <div className="mt-4">
           <h2 className="text-base font-bold">What’s next</h2>
-          <p className="reading mt-1">{tracker.nextMilestone}</p>
+          <p className="reading mt-1">
+            <Link to="/receipt/$slug" params={{ slug: next.receipt.slug }}>
+              {next.deadline.text}
+            </Link>
+          </p>
         </div>
       ) : null}
       <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-1">
@@ -101,15 +112,18 @@ export function TrackerPage({
           targets={[{ targetType: 'tracker', targetKey: tracker.slug }]}
         />
       </section>
-      <TrackerReceipts tracker={tracker} />
+      <TrackerReceipts tracker={tracker} receipts={receipts} />
     </article>
   )
 }
 
-function TrackerReceipts({ tracker }: { tracker: Tracker }) {
-  const receipts = useQuery(api.receipts.public.byTracker, {
-    trackerSlug: tracker.slug,
-  })
+function TrackerReceipts({
+  tracker,
+  receipts,
+}: {
+  tracker: Tracker
+  receipts?: PublicReceipt[]
+}) {
   const overview = useQuery(api.receipts.public.overview)
   const stats = overview?.trackers.find(
     (entry) => entry.trackerId === tracker._id,
@@ -122,15 +136,6 @@ function TrackerReceipts({ tracker }: { tracker: Tracker }) {
         <h2 className="title-section">Latest receipts</h2>
         {stats && stats.receipts > 0 ? (
           <p className="text-[15px] font-medium text-ink-soft">
-            {stats.dollars > 0 ? (
-              <>
-                <span className="font-bold text-violet">
-                  {formatAmountCompact(stats.dollars)}
-                  {suffix}
-                </span>{' '}
-                tracked ·{' '}
-              </>
-            ) : null}
             {stats.receipts}
             {suffix} {stats.receipts === 1 && !suffix ? 'receipt' : 'receipts'}
           </p>

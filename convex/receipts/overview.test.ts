@@ -152,7 +152,7 @@ async function setup() {
 }
 
 describe('receipts overview', () => {
-  test('counts a repeated dollar figure once per place and once per tracker', async () => {
+  test('keeps place figures but exposes only receipt counts for trackers', async () => {
     const { t, trackerId } = await setup()
     const overview = await t.query(api.receipts.public.overview, {})
     const cell = (place: JurisdictionSlug, category: ReceiptCategory) =>
@@ -178,9 +178,7 @@ describe('receipts overview', () => {
     expect(receipts).toBe(6)
     expect(overview.sources).toBe(2)
     expect(overview.capped).toBe(false)
-    expect(overview.trackers).toEqual([
-      { trackerId, receipts: 3, dollars: 267_000_000 },
-    ])
+    expect(overview.trackers).toEqual([{ trackerId, receipts: 3 }])
   })
 
   test('rebuildOverview paginates across bounded pages with exact figure dedup and persists the rollup', async () => {
@@ -210,8 +208,24 @@ describe('receipts overview', () => {
     expect(cell('lafayette-parish', 'coastal_infra')?.dollars).toBe(2_000_000)
     expect(overview.sources).toBe(2)
     expect(overview.capped).toBe(false)
-    expect(overview.trackers).toEqual([
-      { trackerId, receipts: 3, dollars: 267_000_000 },
+    expect(overview.trackers).toEqual([{ trackerId, receipts: 3 }])
+  })
+
+  test('an older stored snapshot cannot leak a mixed tracker sum', async () => {
+    const { t, trackerId } = await setup()
+    await t.run((ctx) =>
+      ctx.db.insert('overviewRollups', {
+        key: 'home',
+        updatedAt: 0,
+        cells: [],
+        places: [],
+        sources: 2,
+        capped: false,
+        trackers: [{ trackerId, receipts: 3, dollars: 267_000_000 }],
+      }),
+    )
+    expect((await t.query(api.receipts.public.overview, {})).trackers).toEqual([
+      { trackerId, receipts: 3 },
     ])
   })
 
@@ -252,7 +266,10 @@ describe('receipts overview', () => {
       const state = () =>
         t.run((ctx) => ctx.db.query('overviewRebuildState').unique())
       expect(await state()).toMatchObject({ generation: 1, dirty: false })
-      const snapshot = await t.query(api.receipts.public.overview, {})
+      const { cells, places, sources, trackers, capped } = (await t.run((ctx) =>
+        ctx.db.query('overviewRollups').unique(),
+      ))!
+      const snapshot = { cells, places, sources, trackers, capped }
       const generation = await t.mutation(
         internal.receipts.store.claimOverviewRebuild,
         {},
@@ -277,9 +294,7 @@ describe('receipts overview', () => {
       await t.finishAllScheduledFunctions(() => vi.runAllTimers())
       expect(await state()).toMatchObject({ generation: 3, dirty: false })
       const result = await t.query(api.receipts.public.overview, {})
-      expect(result.trackers).toEqual([
-        { trackerId, receipts: 1, dollars: 2_000_000 },
-      ])
+      expect(result.trackers).toEqual([{ trackerId, receipts: 1 }])
     } finally {
       vi.useRealTimers()
     }

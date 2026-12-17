@@ -11,7 +11,7 @@ import type {
   JurisdictionSlug,
   ReceiptCategory,
 } from '../../../convex/validators'
-import { localToday } from '../../lib/labels'
+import { useChicagoDay } from '../../lib/use-chicago-day'
 import type { PublicReceipt } from '../../lib/types'
 
 export const PAGE_SIZE = 6
@@ -92,23 +92,12 @@ export function useTopicFeed(
   place: JurisdictionSlug | undefined,
   topics: Array<ReceiptCategory>,
 ) {
-  const [today, setToday] = useState(() => localToday())
+  const today = useChicagoDay()
   const [visibleTarget, setVisibleTarget] = useState(PAGE_SIZE)
   const [requests, setRequests] = useState<Array<FeedRequest>>(() => [
     { kind: 'head', offset: 0 },
   ])
   const lastResultsRef = useRef<Array<PublicReceipt>>([])
-
-  useEffect(() => {
-    function refreshDay() {
-      if (document.visibilityState === 'visible') {
-        const current = localToday()
-        setToday((prev) => (prev === current ? prev : current))
-      }
-    }
-    document.addEventListener('visibilitychange', refreshDay)
-    return () => document.removeEventListener('visibilitychange', refreshDay)
-  }, [])
 
   const queries = useMemo(
     () =>

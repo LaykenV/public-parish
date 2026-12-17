@@ -2,6 +2,7 @@ import { parse, ValidationError } from 'convex-helpers/validators'
 import type { GenericValidator } from 'convex/values'
 
 import type { ActionCtx } from '../_generated/server'
+import { hasPaymentDetails, PAYMENT_HOLD } from '../pipeline/modelPrivacy'
 import type { AiCallOutcome, AiRoute, ModelRole } from '../validators'
 import {
   fetchChatCompletion,
@@ -10,11 +11,17 @@ import {
 } from './chatCompletions'
 import type { NormalizedCompletion } from './chatCompletions'
 import type { PricedModelId } from './models'
-import { configuredModels, routeForModel, servedModelAllowed } from './models'
+import {
+  configuredModels,
+  pricedModelFor,
+  routeForModel,
+  servedModelAllowed,
+} from './models'
 import type { CallLabel, Settlement } from './spending'
 import { reserveModelCall, settleModelCall } from './spending'
 import type {
   ContentFailureKind,
+  DecisionAnswer,
   DecisionOutcome,
   DecisionRequest,
   StructuredFailure,
@@ -38,6 +45,7 @@ export type CompleteStructuredOptions = {
   label: CallLabel & { role: Exclude<ModelRole, 'MODEL_DECISION'> }
   request: Omit<StructuredRequest, 'role'>
   responseValidator: GenericValidator
+  signal?: AbortSignal
 }
 
 // Every structured chat model call goes through here. The env model config is
@@ -47,6 +55,11 @@ export type CompleteStructuredOptions = {
 export async function completeStructured(
   options: CompleteStructuredOptions,
 ): Promise<StructuredOutcome> {
+  if (
+    options.label.scope === 'sources' &&
+    hasPaymentDetails(options.request.messages)
+  )
+    throw new PermanentModelError('payment_details', PAYMENT_HOLD)
   const models = configuredModels()
   const modelId = models[options.label.role]
   const route = routeForModel(modelId)
@@ -61,6 +74,8 @@ export type CompleteDecisionOptions = {
   ctx: ActionCtx
   label: Omit<CallLabel, 'role'>
   request: DecisionRequest
+  signal?: AbortSignal
+  acceptsAnswers?: (answers: Record<string, DecisionAnswer>) => boolean
 }
 
 // Every System 1 decision model call goes through here with the same spending
@@ -68,6 +83,11 @@ export type CompleteDecisionOptions = {
 export async function completeDecision(
   options: CompleteDecisionOptions,
 ): Promise<DecisionOutcome> {
+  if (
+    options.label.scope === 'sources' &&
+    hasPaymentDetails(options.request.input)
+  )
+    throw new PermanentModelError('payment_details', PAYMENT_HOLD)
   const models = configuredModels()
   const modelId = models.MODEL_DECISION
   if (modelId === null) {
@@ -85,25 +105,36 @@ export async function completeDecision(
     0,
   )
   const startedAt = Date.now()
+  let settling = false
   try {
     const decision = await fetchDecision(
       wireModelId,
       options.request.input,
       options.request.questions,
+      options.signal,
     )
     const latencyMs = Date.now() - startedAt
-    await settleModelCall(options.ctx, logId, {
-      outcome: 'success',
-      route,
-      requestedModel: modelId,
-      servedModel: decision.modelId,
-      usage: decision.usage,
-      latencyMs,
-      requestId: null,
-      httpStatus: 200,
-      errorDetail: null,
-      noInference: false,
-    })
+    const valid = options.acceptsAnswers?.(decision.answers) ?? true
+    settling = true
+    await settleModelCall(
+      options.ctx,
+      logId,
+      {
+        outcome: valid ? 'success' : 'schema_invalid',
+        route,
+        requestedModel: modelId,
+        servedModel: decision.modelId,
+        usage: decision.usage,
+        latencyMs,
+        requestId: null,
+        httpStatus: 200,
+        errorDetail: null,
+        noInference: false,
+      },
+      label.pipeline && { reply: valid ? decision.answers : null },
+    )
+    if (!valid)
+      return { outcome: 'failed', detail: 'Invalid decision response.' }
     return {
       outcome: 'success',
       result: {
@@ -116,10 +147,14 @@ export async function completeDecision(
       },
     }
   } catch (error) {
+    // An item worker checks its durable attempt after a lost acknowledgement.
+    // A second settlement could replace known usage with a network error.
+    if (settling && label.pipeline) throw error
     await settleModelCall(
       options.ctx,
       logId,
       thrownSettlement(error, route, modelId, Date.now() - startedAt),
+      options.label.pipeline && { reply: null },
     )
     if (error instanceof ModelConfigurationError) {
       throw error
@@ -152,30 +187,43 @@ async function runRoute(
   const startedAt = Date.now()
   let completion: NormalizedCompletion
   try {
-    completion = (await fetchChatCompletion(route, wireModelId, request))
-      .response
+    completion = (
+      await fetchChatCompletion(route, wireModelId, request, options.signal)
+    ).response
   } catch (error) {
     await settleModelCall(
       options.ctx,
       logId,
       thrownSettlement(error, route, modelId, Date.now() - startedAt),
+      options.label.pipeline && { reply: null },
     )
     throw error
   }
   const latencyMs = Date.now() - startedAt
-  const contentCheck = checkCompletion(completion, options.responseValidator)
+  let contentCheck = checkCompletion(completion, options.responseValidator)
+  // Never cache or forward a writer's invented account details to a
+  // reviewer. Settle the known usage even when the response is discarded.
+  if (
+    options.label.scope === 'sources' &&
+    (hasPaymentDetails(completion.content) ||
+      hasPaymentDetails(completion.refusal) ||
+      (contentCheck.kind === 'success' &&
+        hasPaymentDetails(contentCheck.parsed)))
+  ) {
+    contentCheck = { kind: 'schema_invalid', detail: PAYMENT_HOLD }
+    completion = { ...completion, content: null, refusal: null }
+  }
   // Settle what the call cost first, then reject a call that a model this
   // role may not run answered.
-  const checked: Checked = servedModelAllowed(
-    options.label.role,
-    route,
-    completion.modelId,
-  )
-    ? contentCheck
-    : {
-        kind: 'unexpected_model',
-        detail: `The provider reports that ${completion.modelId ?? 'an unnamed model'} served the call, which ${options.label.role} may not run.`,
-      }
+  const checked: Checked =
+    servedModelAllowed(options.label.role, route, completion.modelId) &&
+    (!options.label.pipeline ||
+      pricedModelFor(route, modelId, completion.modelId) === modelId)
+      ? contentCheck
+      : {
+          kind: 'unexpected_model',
+          detail: `The provider reports that ${completion.modelId ?? 'an unnamed model'} served the call, which ${options.label.role} may not run.`,
+        }
   const settlement: Settlement = {
     outcome: checked.kind === 'success' ? 'success' : checked.kind,
     route,
@@ -188,7 +236,14 @@ async function runRoute(
     errorDetail: checked.kind === 'success' ? null : checked.detail,
     noInference: false,
   }
-  await settleModelCall(options.ctx, logId, settlement)
+  await settleModelCall(
+    options.ctx,
+    logId,
+    settlement,
+    options.label.pipeline && {
+      reply: checked.kind === 'success' ? checked.parsed : null,
+    },
+  )
 
   const servedModel = completion.modelId ?? wireModelId
   if (checked.kind === 'success') {

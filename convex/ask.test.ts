@@ -99,6 +99,12 @@ async function setup() {
           pageOrSection: 'Not stated',
           url: 'https://lpsc.louisiana.gov/docs/minutes/oct.pdf',
         },
+        {
+          quote:
+            'Residential bills rise by $5 a month starting January 1, 2027.',
+          pageOrSection: 'Page 1',
+          url: 'https://lpsc.louisiana.gov/docs/minutes/oct.pdf',
+        },
       ],
       trackerIds: [],
       videoBrief: { hook: 'h', beats: [] },
@@ -245,7 +251,7 @@ describe('ask', () => {
   test('the ITEP starter reads tax break receipts that never say ITEP', async () => {
     const calls = stubModel({
       answer:
-        'Entergy seeks a $57,037,500 first-year tax break in St. Charles Parish. The state board has not voted yet.',
+        'Entergy seeks a $57,037,500 first-year tax break in St. Charles Parish.',
       covered: true,
       usedSlugs: ['entergy-st-charles-tax-break'],
     })
@@ -257,6 +263,14 @@ describe('ask', () => {
       jurisdictionSlug: 'louisiana',
       category: 'tax_breaks',
       status: 'proposed',
+      citations: [
+        {
+          quote:
+            'Entergy Louisiana requests a $57,037,500 tax exemption for year one.',
+          pageOrSection: 'Page 2',
+          url: 'https://example.org/request',
+        },
+      ],
       searchText:
         'Entergy 80% ad valorem tax relief 20260133-ITE St. Charles first year',
     })
@@ -356,7 +370,7 @@ describe('ask', () => {
         receiptUrl:
           'https://test-deployment.convex.site/receipt/entergy-rate-increase',
         pdfUrl: 'https://lpsc.louisiana.gov/docs/minutes/oct.pdf',
-        quote: 'approved the rate increase',
+        quote: 'Residential bills rise by $5 a month starting January 1, 2027.',
       },
     ])
     const [row] = await logs(t)
@@ -436,7 +450,7 @@ describe('ask', () => {
     expect(result.answer).not.toContain('sunny')
   })
 
-  test('a tracker the question names goes to the model with its receipts', async () => {
+  test('a tracker the question names selects receipts without sending its copy', async () => {
     const calls = stubModel({
       answer:
         'In this filing, Entergy Louisiana asks the LPSC to approve three gas plants to power the Meta data center.',
@@ -454,8 +468,10 @@ describe('ask', () => {
       'entergy-meta-power-plants',
     ])
     const sent = JSON.stringify(calls[0].messages)
-    expect(sent).toContain('BEGIN TRACKERS')
-    expect(sent).toContain('Meta’s Richland Parish data center')
+    expect(sent).toContain('entergy-meta-power-plants')
+    expect(sent).not.toMatch(
+      /BEGIN TRACKERS|Meta’s Richland Parish data center|Holly Ridge/,
+    )
   })
 })
 
@@ -469,6 +485,15 @@ async function addMetaTracker(t: Harness) {
     jurisdictionSlug: 'louisiana',
     category: 'utilities',
     citizenHeatScore: 60,
+    status: 'proposed',
+    citations: [
+      {
+        quote:
+          'Entergy Louisiana requests approval for three gas plants to serve Meta Platforms.',
+        pageOrSection: 'Page 3',
+        url: 'https://example.org/application.pdf',
+      },
+    ],
     searchText: 'Entergy Louisiana Meta Platforms gas plants LPSC docket',
   })
   await addReceipt(t, {
@@ -595,13 +620,8 @@ describe('retrieve', () => {
     })
     expect(found.receipts[0].slug).toBe('entergy-meta-power-plants')
     expect(found.trackers[0]).toEqual({
-      title: 'Meta’s Richland Parish data center',
+      slug: 'meta-richland-parish-data-center',
       category: 'industry_land',
-      summaryPlainEnglish:
-        'Meta is building a large data center near Holly Ridge. Entergy wants new gas plants to power it.',
-      totalDollarsLabel: '$3.2 billion in power plants',
-      statusLabel: 'Approved by the LPSC',
-      nextMilestone: 'Plants due online in 2028',
     })
   })
 
@@ -620,8 +640,8 @@ describe('retrieve', () => {
     const found = await t.query(internal.ask.retrieve, {
       question: 'Tell me about the Meta data center in Richland Parish',
     })
-    expect(found.trackers.map((tracker) => tracker.title)).not.toContain(
-      'Meta’s Richland Parish data center',
+    expect(found.trackers.map((tracker) => tracker.slug)).not.toContain(
+      'meta-richland-parish-data-center',
     )
     const scoped = await t.query(internal.ask.retrieve, {
       question: 'What is happening with electric bills?',
@@ -717,7 +737,7 @@ describe('askAboutReceipt', () => {
     expect(row.receiptIds).toHaveLength(1)
   })
 
-  test('a quote that is not in the record falls back to the receipt citation', async () => {
+  test('a quote that is not in the record cannot borrow a receipt citation', async () => {
     stubModel({
       answer: 'The Commission approved the rate increase.',
       covered: true,
@@ -725,18 +745,18 @@ describe('askAboutReceipt', () => {
     })
     const t = await setup()
     const result = await ask(t, 'What did the Commission decide?')
-    expect(result.outcome).toBe('answered')
-    expect(result.citations).toHaveLength(1)
-    // The receipt's own checked quote, never the made-up one.
-    expect(result.citations[0].quote).toBe('approved the rate increase')
+    expect(result).toMatchObject({ outcome: 'refused', citations: [] })
+    expect(result.answer).not.toContain('approved')
   })
 
-  test('keeps an estimated figure and a table row copied without its pipes', async () => {
+  test('keeps an estimated figure and the exact table row that supports it', async () => {
     const calls = stubModel({
       answer:
         'Entergy seeks an estimated $57,037,500 first-year tax break. The record lists $14,259,375 in taxes it would still pay.',
       covered: true,
-      quotes: ['Entergy Louisiana LLC 20260133-ITE $57,037,500 $14,259,375'],
+      quotes: [
+        '| Entergy Louisiana, LLC | 20260133-ITE | $57,037,500 | $14,259,375 |',
+      ],
     })
     const t = await setup()
     await addItepReceipt(t)
@@ -750,7 +770,8 @@ describe('askAboutReceipt', () => {
     expect(result.citations).toEqual([
       expect.objectContaining({
         slug: 'entergy-st-charles-itep',
-        quote: 'FIRST YEAR OF EXEMPTION (ESTIMATE)',
+        quote:
+          '| Entergy Louisiana, LLC | 20260133-ITE | $57,037,500 | $14,259,375 |',
       }),
     ])
     const sent = JSON.stringify(calls[0].messages)
@@ -758,7 +779,7 @@ describe('askAboutReceipt', () => {
     expect(sent).toContain('Industrial Tax Exemption Program')
   })
 
-  test('a civic question about the receipt cites the receipt', async () => {
+  test('a civic answer stays separate from receipt citations', async () => {
     stubModel({
       answer:
         'In Louisiana, property taxes pay for parish schools, the sheriff, and parish government. An exemption means that money is not collected.',
@@ -773,9 +794,7 @@ describe('askAboutReceipt', () => {
       browserToken: BROWSER,
     })
     expect(result.outcome).toBe('answered')
-    expect(result.citations.map((citation) => citation.slug)).toEqual([
-      'entergy-st-charles-itep',
-    ])
+    expect(result.citations).toEqual([])
   })
 
   test('a question the record does not cover is refused', async () => {
@@ -828,8 +847,10 @@ describe('askAboutTracker', () => {
     expect(result.citations.map((citation) => citation.slug)).toEqual([
       'entergy-rate-increase',
     ])
-    expect(JSON.stringify(calls[0].messages)).toContain(
-      'Louisiana Utility & Electric Bill Hikes',
+    const prompt = JSON.stringify(calls[0].messages)
+    expect(prompt).toContain('BEGIN RECEIPTS')
+    expect(prompt).not.toMatch(
+      /Louisiana Utility & Electric Bill Hikes|Utility bills\./,
     )
   })
 
@@ -848,7 +869,7 @@ describe('askAboutTracker', () => {
     })
     expect(result).toMatchObject({ outcome: 'answered', citations: [] })
     const sent = JSON.stringify(calls[0].messages)
-    expect(sent).toContain('BEGIN TRACKER')
+    expect(sent).not.toContain('BEGIN TRACKER')
     expect(sent).toContain('Utility rates (LPSC)')
   })
 
@@ -1022,5 +1043,340 @@ describe('archived records and curated reference links', () => {
     expect(JSON.stringify(calls[1].messages)).not.toContain(
       'BEGIN REFERENCE LINKS',
     )
+  })
+})
+
+describe('agenda evidence and tracker amounts', () => {
+  const slug = 'entergy-rate-increase'
+  const trackerSlug = 'louisiana-utility-bill-hikes'
+  const agenda =
+    'Exhibit 8. Discussion and possible vote on the Entergy settlement on December 16, 2026.'
+  const separateVote = 'The commission approved the subpoena 3-1.'
+  const url = 'https://example.org/agenda.pdf#page=2'
+  const question = 'Did the Entergy settlement pass?'
+
+  async function withAgenda(date: string | undefined = '2026-12-16') {
+    const t = await setup()
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('receipts').unique())!
+      await ctx.db.patch('sourceDocuments', row.documentId, {
+        url,
+        title: 'Agenda',
+        extractedText: [separateVote, agenda].join('\n'),
+      })
+      await ctx.db.patch('receipts', row._id, {
+        headline: 'Entergy settlement on the commission agenda',
+        searchText: 'Entergy settlement on the commission agenda',
+        tldrBullets: ['The settlement is listed as Exhibit 8.'],
+        moneyImpact: { summary: 'The agenda gives no household amount.' },
+        nextDeadline: {
+          ...(date ? { date } : {}),
+          action: 'Sign up to speak tonight',
+        },
+        status: 'upcoming_vote',
+        publishedAt: Date.parse('2026-12-17T06:00:00Z'),
+        citations: [{ quote: agenda, pageOrSection: 'Page 2', url }],
+      })
+      await ctx.db.patch('trackers', row.trackerIds[0], {
+        statusLabel: 'Latest: Vote coming',
+        nextMilestone: 'Sign up to speak tonight',
+        totalDollarsLabel: '$92M across 2 receipts',
+      })
+    })
+    return t
+  }
+
+  const args = { question, browserToken: BROWSER }
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  test.each(['general', 'tracker', 'receipt'])(
+    '%s Ask ignores the unrelated vote even if the model asserts a tally',
+    async (scope) => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(Date.parse('2026-12-17T06:01:00Z'))
+      const t = await withAgenda()
+      const calls = stubModel({
+        covered: true,
+        answer:
+          'The commission approved the settlement 3-1. Sign up to speak tonight.',
+        ...(scope === 'receipt'
+          ? { quotes: [separateVote] }
+          : { usedSlugs: [slug] }),
+      })
+      const result =
+        scope === 'receipt'
+          ? await t.action(api.ask.askAboutReceipt, {
+              ...args,
+              receiptSlug: slug,
+            })
+          : scope === 'tracker'
+            ? await t.action(api.ask.askAboutTracker, { ...args, trackerSlug })
+            : await t.action(api.ask.ask, args)
+      const prompt = JSON.stringify(calls[0].messages)
+      expect(prompt).toContain('CHICAGO DAY')
+      expect(prompt).toContain('2026-12-17')
+      expect(prompt).toContain('Was scheduled for Dec. 16, 2026')
+      expect(prompt).not.toMatch(
+        /\$92M|totalDollarsLabel|Vote coming|Sign up to speak tonight|nextMilestone/,
+      )
+      expect(result.answer).toContain('Historical notice')
+      expect(result.answer).toContain("We haven't verified the result.")
+      expect(result.citations).toMatchObject([
+        { slug, pdfUrl: url, quote: agenda },
+      ])
+      expect(JSON.stringify(result)).not.toMatch(
+        /3-1|approved|subpoena|Sign up to speak/,
+      )
+      expect((await logs(t))[0].answer).toBe(result.answer)
+    },
+  )
+
+  test.each(['general', 'tracker', 'receipt'])(
+    '%s Ask can still give a documented cost from an expired agenda',
+    async (scope) => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(Date.parse('2026-12-17T06:01:00Z'))
+      const t = await withAgenda()
+      const cost = 'The proposed Entergy settlement costs $12 million.'
+      await t.run(async (ctx) => {
+        const row = (await ctx.db.query('receipts').unique())!
+        await ctx.db.patch('sourceDocuments', row.documentId, {
+          extractedText: [separateVote, agenda, cost].join('\n'),
+        })
+        await ctx.db.patch('receipts', row._id, {
+          moneyImpact: { summary: cost, amountUsd: 12_000_000 },
+          citations: [
+            ...row.citations,
+            {
+              quote: cost,
+              pageOrSection: 'Page 3',
+              url: url.replace('page=2', 'page=3'),
+            },
+          ],
+        })
+      })
+      stubModel({
+        covered: true,
+        answer: cost + ' The commission approved the settlement 3-1.',
+        ...(scope === 'receipt' ? { quotes: [cost] } : { usedSlugs: [slug] }),
+      })
+      const ask = {
+        ...args,
+        question: 'How much would the Entergy settlement cost?',
+      }
+      const result =
+        scope === 'receipt'
+          ? await t.action(api.ask.askAboutReceipt, {
+              ...ask,
+              receiptSlug: slug,
+            })
+          : scope === 'tracker'
+            ? await t.action(api.ask.askAboutTracker, { ...ask, trackerSlug })
+            : await t.action(api.ask.ask, ask)
+      expect(result.answer).toContain(cost)
+      expect(result.answer).toContain("We haven't verified the result.")
+      expect(result.citations).toMatchObject([
+        { quote: cost, pdfUrl: url.replace('page=2', 'page=3') },
+      ])
+      expect(result.answer).not.toMatch(
+        /3-1|approved|subpoena|Sign up to speak/,
+      )
+    },
+  )
+
+  test('a clipped sentence cannot turn a conditional into a verified decision', async () => {
+    const t = await setup()
+    const line = 'the commission approved the Entergy settlement.'
+    await t.run(async (ctx) => {
+      const row = (await ctx.db.query('receipts').unique())!
+      await ctx.db.patch('sourceDocuments', row.documentId, {
+        extractedText: 'The board has not determined whether ' + line,
+      })
+    })
+    stubModel({ answer: line, covered: true, quotes: [line] })
+    const result = await t.action(api.ask.askAboutReceipt, {
+      ...args,
+      receiptSlug: slug,
+    })
+    expect(result).toMatchObject({ outcome: 'refused', citations: [] })
+  })
+
+  test('an uncited result cannot masquerade as civic background', async () => {
+    const t = await setup()
+    stubModel({
+      answer: 'In Louisiana, the Entergy settlement is now binding.',
+      covered: true,
+      usedSlugs: [],
+    })
+    const result = await t.action(api.ask.ask, args)
+    expect(result).toMatchObject({ outcome: 'refused', citations: [] })
+  })
+
+  test('a different decision about the same company cannot stand in for the requested vote', async () => {
+    const t = await setup()
+    const line =
+      'The Commission approved the rate increase for Entergy Louisiana customers.'
+    stubModel({ answer: line, covered: true, quotes: [line] })
+    const result = await t.action(api.ask.askAboutReceipt, {
+      ...args,
+      receiptSlug: slug,
+    })
+    expect(result).toMatchObject({ outcome: 'refused', citations: [] })
+  })
+
+  test('a matching decision and its full sentence are still usable', async () => {
+    const t = await setup()
+    const line =
+      'The Commission approved the rate increase for Entergy Louisiana customers.'
+    stubModel({ answer: line, covered: true, quotes: [line] })
+    const result = await t.action(api.ask.askAboutReceipt, {
+      ...args,
+      receiptSlug: slug,
+      question: 'Did the Entergy rate increase pass?',
+    })
+    expect(result).toMatchObject({
+      outcome: 'answered',
+      answer: line,
+      citations: [{ quote: line }],
+    })
+  })
+
+  test.each([
+    ['2026-12-16', 'Vote coming'],
+    ['2026-12-17', 'Vote coming'],
+    ['', 'Date unknown'],
+    ['2026-02-30', 'Date unknown'],
+  ])(
+    'receipt Ask uses the current Chicago day for date "%s"',
+    async (date, expected) => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(Date.parse('2026-12-17T05:59:59.999Z'))
+      const t = await withAgenda(date)
+      stubModel({
+        answer: 'The board decided to accept it.',
+        covered: true,
+        quotes: [agenda],
+      })
+      const result = await t.action(api.ask.askAboutReceipt, {
+        ...args,
+        receiptSlug: slug,
+      })
+      expect(result.answer).toContain(expected)
+      expect(result.answer).not.toMatch(/accepted|decided/)
+    },
+  )
+
+  test.each(['general', 'tracker'])(
+    '%s Ask refuses a model-generated tracker total even with a valid slug',
+    async (scope) => {
+      const t = await setup()
+      await t.run(async (ctx) => {
+        const tracker = (await ctx.db.query('trackers').first())!
+        await ctx.db.patch('trackers', tracker._id, {
+          totalDollarsLabel: '$92M across 2 receipts',
+        })
+      })
+      const calls = stubModel({
+        answer:
+          'Entergy bills rise $5 a month. These receipts total $92 million.',
+        covered: true,
+        usedSlugs: [slug],
+      })
+      const ask = {
+        ...args,
+        question: 'How much is the total for utility bills?',
+      }
+      const result =
+        scope === 'tracker'
+          ? await t.action(api.ask.askAboutTracker, { ...ask, trackerSlug })
+          : await t.action(api.ask.ask, ask)
+      expect(result).toMatchObject({ outcome: 'refused', citations: [] })
+      expect(JSON.stringify(calls[0].messages)).not.toMatch(
+        /totalDollarsLabel|\$92M/,
+      )
+      expect(result.answer).not.toContain('$92')
+    },
+  )
+
+  test.each([
+    [
+      'The commission approved the settlement 3-1.',
+      ['approved the rate increase'],
+    ],
+    [
+      'The commission approved the settlement.',
+      ['Entergy must file a compliance report by March 1, 2027.'],
+    ],
+    [
+      'Residential bills rise $5 a month.',
+      ['LOUISIANA PUBLIC SERVICE COMMISSION'],
+    ],
+    ['The commission approved the settlement.', []],
+    ['In Louisiana, the commission approved it.', []],
+  ] as const)(
+    'rejects a real but unrelated passage or an uncited claim for %s',
+    async (answer, quotes) => {
+      const t = await setup()
+      stubModel({ answer, covered: true, quotes })
+      const result = await t.action(api.ask.askAboutReceipt, {
+        ...args,
+        receiptSlug: slug,
+      })
+      expect(result).toMatchObject({ outcome: 'refused', citations: [] })
+    },
+  )
+})
+
+describe('payment details stay out of model context and logs', () => {
+  test('checks the entire record before selecting an excerpt', async () => {
+    const t = await setup()
+    const calls = stubModel({})
+    const text =
+      RECORD +
+      '\n' +
+      'This page contains a bank form. '.repeat(1500) +
+      '\nBank account number: 000000000000'
+    expect(recordExcerpt(text, ['rate increase'], 200)).toBe('')
+    await t.run(async (ctx) => {
+      const doc = await ctx.db.query('sourceDocuments').first()
+      await ctx.db.patch('sourceDocuments', doc!._id, { reparsedText: text })
+    })
+    const result = await t.action(api.ask.askAboutReceipt, {
+      question: 'How much did electric bills rise?',
+      receiptSlug: 'entergy-rate-increase',
+      browserToken: BROWSER,
+    })
+    expect(result.outcome).toBe('no_receipts')
+    expect(calls).toHaveLength(0)
+  })
+  test('does not send or record a question containing an account number', async () => {
+    const t = await setup()
+    const calls = stubModel({})
+    const result = await t.action(api.ask.askAboutReceipt, {
+      question: 'Did the commission print Bank account number 000000000000?',
+      receiptSlug: 'entergy-rate-increase',
+      browserToken: BROWSER,
+    })
+    expect(result.outcome).toBe('failed')
+    expect(calls).toHaveLength(0)
+    const log = await t.run((ctx) => ctx.db.query('askLogs').first())
+    expect(log?.question).toEqual('[Payment details omitted]')
+  })
+  test('a returned payment instruction cannot reach the reader', async () => {
+    const t = await setup()
+    const calls = stubModel({
+      answer: 'Routing number 000000000',
+      covered: true,
+      usedSlugs: ['entergy-rate-increase'],
+    })
+    const response = await t.action(api.ask.ask, {
+      question: 'What did Entergy propose?',
+      browserToken: BROWSER,
+    })
+    expect(calls).toHaveLength(1)
+    expect(response.outcome).toBe('failed')
+    expect(JSON.stringify(response)).not.toContain('000000000')
   })
 })

@@ -1,12 +1,10 @@
+import { formatCalendarDay } from '../lib/chicago-day'
 import { Link } from '@tanstack/react-router'
 import { useId, useState } from 'react'
 import { formatTimestamp, splitHeadline } from '../lib/format'
-import {
-  PLACE_LABELS,
-  STATUS_LABELS,
-  describeDeadline,
-  localToday,
-} from '../lib/labels'
+import { PLACE_LABELS } from '../lib/labels'
+import { noticeHeadline, receiptDisplay } from '../lib/receipt-display'
+import { useChicagoDay } from '../lib/use-chicago-day'
 import type { PublicReceipt } from '../lib/types'
 import {
   evidenceQuote,
@@ -33,27 +31,29 @@ export function Headline({ text }: { text: string }) {
 }
 export function Stamp({
   receipt,
-  showStatus = false,
+  status,
   amount,
 }: {
   receipt: PublicReceipt
-  showStatus?: boolean
+  status?: string
   amount?: string
 }) {
   return (
     <p className="receipt-stamp">
       {PLACE_LABELS[receipt.jurisdictionSlug]} <span>·</span>{' '}
-      {formatTimestamp(receipt.publishedAt)}
+      {receipt.decision?.recordDay
+        ? formatCalendarDay(receipt.decision.recordDay)
+        : formatTimestamp(receipt.publishedAt)}
       {amount && (
         <>
           {' '}
           <span>·</span> <strong className="text-violet">{amount}</strong>
         </>
       )}
-      {showStatus && (
+      {status && (
         <>
           {' '}
-          <span>·</span> {STATUS_LABELS[receipt.status]}
+          <span>·</span> {status}
         </>
       )}
     </p>
@@ -61,9 +61,28 @@ export function Stamp({
 }
 function Evidence({ receipt }: { receipt: PublicReceipt }) {
   if (!receipt.citations.length) return <p>The record is unavailable.</p>
+  const { localCitation, localSupport } = receipt.decision ?? {}
+  const proof = [
+    evidenceQuote(receipt),
+    ...(localCitation ? [localCitation] : []),
+    ...(localSupport ?? []),
+  ]
   return (
     <div className="excerpt">
-      <Quote citation={evidenceQuote(receipt)} />
+      {proof
+        .filter(
+          (c, i) =>
+            proof.findIndex(
+              (v) =>
+                v.url === c.url &&
+                v.pageOrSection === c.pageOrSection &&
+                v.quote === c.quote,
+            ) === i,
+        )
+        .map((citation, i) => (
+          <Quote key={i} citation={citation} />
+        ))}
+
       <Link
         className="paper-link"
         to="/receipt/$slug"
@@ -78,10 +97,8 @@ function Evidence({ receipt }: { receipt: PublicReceipt }) {
 export function ReceiptEntry({ receipt }: { receipt: PublicReceipt }) {
   const [open, setOpen] = useState(false)
   const headlineId = useId()
-  const deadline = describeDeadline(
-    { date: receipt.nextDeadline.date },
-    localToday(),
-  )
+  const display = receiptDisplay(receipt, useChicagoDay())
+  const { deadline } = display
   const detail = receipt.tldrBullets.find(
     (line, j) => j > 0 && line.length <= 165 && line !== receipt.headline,
   )
@@ -89,25 +106,31 @@ export function ReceiptEntry({ receipt }: { receipt: PublicReceipt }) {
     <article className="receipt-row">
       <Stamp
         receipt={receipt}
+        status={display.inactive ? display.status : undefined}
         amount={missingAmount(
           receipt.moneyImpact.amountUsd,
           receipt.headline,
-          deadline?.kind === 'upcoming' ? '' : (detail ?? ''),
+          deadline ? '' : (detail ?? ''),
         )}
       />
       <Bookmark slug={receipt.slug} describedBy={headlineId} />
       <h3 id={headlineId}>
         <Link to="/receipt/$slug" params={{ slug: receipt.slug }}>
-          <Headline text={receipt.headline} />
+          <Headline text={noticeHeadline(receipt.headline, display)} />
         </Link>
       </h3>
+      {receipt.decision?.localReason && (
+        <p className="receipt-line">{receipt.decision.localReason}</p>
+      )}
       {deadline?.kind === 'upcoming' ? (
         <p className="text-amber">
           {receipt.status === 'upcoming_vote'
-            ? STATUS_LABELS.upcoming_vote
+            ? display.status
             : 'Next deadline'}{' '}
           · {deadline.text}
         </p>
+      ) : display.note ? (
+        <p className="receipt-line">{display.note}</p>
       ) : detail ? (
         <p className="receipt-line">{detail}</p>
       ) : null}
@@ -120,6 +143,16 @@ export function ReceiptEntry({ receipt }: { receipt: PublicReceipt }) {
         {open ? 'Hide evidence' : 'See evidence'}
         <Icon name="down" />
       </button>
+      {display.inactive && (
+        <Link
+          className="paper-link ml-4"
+          to="/receipt/$slug"
+          params={{ slug: receipt.slug }}
+          hash="correction"
+        >
+          Report an error
+        </Link>
+      )}
       {open && <Evidence receipt={receipt} />}
     </article>
   )

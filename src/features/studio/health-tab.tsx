@@ -6,6 +6,7 @@ import { api } from '../../../convex/_generated/api'
 import { formatRelative } from '../../lib/format'
 import { PLACE_LABELS } from '../../lib/labels'
 import { BudgetGauges } from './budget'
+import { PipelineHealth } from './pipeline-health'
 
 type SourceRow = FunctionReturnType<typeof api.sources.owner.health>[number]
 
@@ -24,6 +25,7 @@ export function HealthTab() {
   const summary = sources ? summarizeHealth(sources) : null
   return (
     <>
+      <PipelineHealth now={now} />
       <h2 className="title-section">Sources</h2>
       {firecrawl ? (
         <p className="mt-2 text-[14.5px] text-ink-soft">

@@ -93,13 +93,30 @@ describe('linking', () => {
     })
     expect(onTracker.map((receipt) => receipt.slug)).toEqual(['a'])
     // Linking refreshes the tracker's labels.
+    const tracker = (await t.query(api.trackers.bySlug, {
+      slug: 'louisiana-auditor-findings',
+    }))!
     expect(
-      await t.query(api.trackers.bySlug, {
-        slug: 'louisiana-auditor-findings',
-      }),
+      await t.run((ctx) => ctx.db.get('trackers', tracker._id)),
     ).toMatchObject({
-      statusLabel: 'Latest: Audit finding',
+      statusLabel: 'Latest receipt: Audit finding',
       totalDollarsLabel: 'No running total yet',
     })
+    await t.run((ctx) =>
+      ctx.db.patch('trackers', tracker._id, {
+        totalDollarsLabel: '$9M across 2 receipts',
+        statusLabel: 'Latest: Vote coming',
+        nextMilestone: 'Dec. 16, 2026: Vote tonight',
+      }),
+    )
+    for (const view of [
+      await t.query(api.trackers.bySlug, { slug: tracker.slug }),
+      ...(await t.query(api.trackers.byIds, { ids: [tracker._id] })),
+      ...(await t.query(api.trackers.featured, {})),
+    ]) {
+      expect(view).not.toHaveProperty('totalDollarsLabel')
+      expect(view).not.toHaveProperty('statusLabel')
+      expect(view).not.toHaveProperty('nextMilestone')
+    }
   })
 })

@@ -1,5 +1,5 @@
 import { literals } from 'convex-helpers/validators'
-import type { Infer } from 'convex/values'
+import type { Infer, PropertyValidators } from 'convex/values'
 import { v } from 'convex/values'
 
 // One home for the closed sets and shapes that the schema, the model JSON
@@ -215,10 +215,40 @@ export const trackerRule = v.object({
 })
 export type TrackerRule = Infer<typeof trackerRule>
 
-export const followTargetType = literals('jurisdiction', 'tracker')
 // 'both' gets instant alerts and the Monday roundup.
 export const followCadence = literals('instant', 'weekly', 'both')
 export type FollowCadence = Infer<typeof followCadence>
+
+export const MATTER_CHANGES = ['date', 'outcome', 'correction'] as const
+export const matterChanges = v.array(literals(...MATTER_CHANGES))
+export type MatterChange = (typeof MATTER_CHANGES)[number]
+
+const placeOrTracker = v.object({
+  targetType: literals('jurisdiction', 'tracker'),
+  targetKey: v.string(),
+})
+const matter = v.object({
+  targetType: v.literal('matter'),
+  targetKey: v.string(),
+  changes: matterChanges,
+})
+export const followTargetType = v.union(
+  placeOrTracker.fields.targetType,
+  matter.fields.targetType,
+)
+
+// Keep the original shape for every parish, tracker and outstanding code.
+// Only a question can carry change preferences. Its label comes from the
+// approved public read, never from the signup form.
+export function followTargetWith<T extends PropertyValidators>(fields: T) {
+  return v.union(placeOrTracker.extend(fields), matter.extend(fields))
+}
+export function storedFollowWith<T extends PropertyValidators>(fields: T) {
+  return v.union(
+    placeOrTracker.extend(fields),
+    matter.extend({ question: v.string() }).extend(fields),
+  )
+}
 
 export const emailSubscriberState = literals(
   'pending',

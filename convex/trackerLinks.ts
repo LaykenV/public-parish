@@ -4,7 +4,8 @@ import { internal } from './_generated/api'
 import type { Doc, Id } from './_generated/dataModel'
 import type { MutationCtx } from './_generated/server'
 import { internalMutation } from './_generated/server'
-import { STATUS_WORDS, compactUsd, formatDeadlineDay } from './trackerStats'
+import { chicagoDay } from '../src/lib/chicago-day'
+import { trackerDisplay } from './trackerStats'
 import type {
   JurisdictionSlug,
   ReceiptCategory,
@@ -33,7 +34,7 @@ type TrackerDefinition = {
 }
 
 export const NO_TOTAL = 'No running total yet'
-export const WATCHING = 'Watching for new records'
+export const WATCHING = 'No receipts yet'
 
 export const TRACKERS: TrackerDefinition[] = [
   {
@@ -44,7 +45,7 @@ export const TRACKERS: TrackerDefinition[] = [
     summaryPlainEnglish:
       'This tracker follows public records about the Meta data center in Richland Parish. That includes the power plants and power lines built to serve it, and who pays for them.',
     totalDollarsLabel: NO_TOTAL,
-    statusLabel: 'Watching for new records',
+    statusLabel: WATCHING,
     featuredRank: 1,
     rules: [
       { phrases: ['Hyperion'] },
@@ -60,7 +61,7 @@ export const TRACKERS: TrackerDefinition[] = [
     summaryPlainEnglish:
       'This tracker follows Public Service Commission decisions on what Entergy, Cleco, SWEPCO, Atmos, and other utilities can charge you.',
     totalDollarsLabel: NO_TOTAL,
-    statusLabel: 'Watching for new records',
+    statusLabel: WATCHING,
     featuredRank: 2,
     rules: [
       { source: 'lpsc', category: 'utilities' },
@@ -78,7 +79,7 @@ export const TRACKERS: TrackerDefinition[] = [
     summaryPlainEnglish:
       'This tracker follows property tax breaks for companies under the Industrial Tax Exemption Program (ITEP). The state Board of Commerce and Industry votes on them.',
     totalDollarsLabel: NO_TOTAL,
-    statusLabel: 'Watching for new records',
+    statusLabel: WATCHING,
     featuredRank: 3,
     rules: [
       { source: 'led-bci', category: 'tax_breaks' },
@@ -94,7 +95,7 @@ export const TRACKERS: TrackerDefinition[] = [
     summaryPlainEnglish:
       'This tracker follows reports from the Louisiana Legislative Auditor. Auditors check how state and local agencies spend public money.',
     totalDollarsLabel: NO_TOTAL,
-    statusLabel: 'Watching for new reports',
+    statusLabel: WATCHING,
     featuredRank: 4,
     rules: [{ source: 'lla' }],
   },
@@ -106,7 +107,7 @@ export const TRACKERS: TrackerDefinition[] = [
     summaryPlainEnglish:
       'This tracker follows public records that name SpaceX in Vermilion Parish, such as land, tax, and permit decisions.',
     totalDollarsLabel: NO_TOTAL,
-    statusLabel: 'Watching for new records',
+    statusLabel: WATCHING,
     featuredRank: 5,
     rules: [
       { phrases: ['SpaceX'] },
@@ -121,7 +122,7 @@ export const TRACKERS: TrackerDefinition[] = [
     summaryPlainEnglish:
       'This tracker follows money for coastal restoration, levees, and drainage. Most of it runs through the Coastal Protection and Restoration Authority (CPRA).',
     totalDollarsLabel: NO_TOTAL,
-    statusLabel: 'Watching for new records',
+    statusLabel: WATCHING,
     featuredRank: 6,
     rules: [
       { source: 'cpra' },
@@ -277,9 +278,8 @@ export const linkReceipt = internalMutation({
 // The most linked receipts one refresh reads.
 const STATS_SCAN_LIMIT = 200
 
-// Recomputes the labels on one tracker from its verified receipts. A dollar
-// figure counts once, as on the home overview, since an agenda, the minutes,
-// and a press release often cite the same one.
+// Refresh the legacy labels from published receipts. Dynamic displays
+// recompute the schedule using the reader's current Chicago day.
 export async function refreshStats(
   ctx: MutationCtx,
   trackerId: Id<'trackers'>,
@@ -296,12 +296,16 @@ export async function refreshStats(
   const receipts: Array<Doc<'receipts'>> = []
   for (const link of links) {
     const receipt = await ctx.db.get('receipts', link.receiptId)
-    if (receipt && receipt.reviewState === 'verified') receipts.push(receipt)
+    if (
+      receipt?.reviewState === 'verified' &&
+      receipt.publishedAt !== undefined
+    )
+      receipts.push(receipt)
   }
   await ctx.db.patch(
     'trackers',
     trackerId,
-    trackerLabels(receipts, new Date().toISOString().slice(0, 10)),
+    trackerLabels(receipts, chicagoDay()),
   )
 }
 
@@ -309,7 +313,7 @@ export async function refreshStats(
 // `today` is YYYY-MM-DD.
 export function trackerLabels(
   receipts: ReadonlyArray<
-    Pick<Doc<'receipts'>, 'moneyImpact' | 'status' | 'nextDeadline'>
+    Pick<Doc<'receipts'>, 'status' | 'nextDeadline' | 'publishedAt'>
   >,
   today: string,
 ): {
@@ -318,39 +322,11 @@ export function trackerLabels(
   nextMilestone: string | undefined
   updatedAt: number
 } {
-  const figures = new Set<number>()
-  for (const receipt of receipts) {
-    const amount = Math.abs(receipt.moneyImpact.amountUsd ?? 0)
-    if (amount > 0) figures.add(amount)
-  }
-  const dollars = [...figures].reduce((sum, amount) => sum + amount, 0)
-  const count = receipts.length
-  const totalDollarsLabel =
-    dollars === 0
-      ? NO_TOTAL
-      : count === 1
-        ? `${compactUsd(dollars)} tracked`
-        : `${compactUsd(dollars)} across ${count} receipts`
-  const latest = receipts.length > 0 ? receipts[0] : undefined
-  const statusLabel =
-    latest === undefined ? WATCHING : `Latest: ${STATUS_WORDS[latest.status]}`
-  const upcoming = receipts
-    .flatMap((receipt) => {
-      const { date, action } = receipt.nextDeadline
-      return date !== undefined && date >= today ? [{ date, action }] : []
-    })
-    .sort((a, b) => a.date.localeCompare(b.date))[0] as
-    { date: string; action: string | undefined } | undefined
-  const nextMilestone =
-    upcoming === undefined
-      ? undefined
-      : upcoming.action
-        ? `${formatDeadlineDay(upcoming.date)}: ${upcoming.action}`
-        : formatDeadlineDay(upcoming.date)
+  const { statusLabel, next } = trackerDisplay(receipts, today)
   return {
-    totalDollarsLabel,
+    totalDollarsLabel: NO_TOTAL,
     statusLabel,
-    nextMilestone,
+    nextMilestone: next?.deadline.text,
     updatedAt: Date.now(),
   }
 }
