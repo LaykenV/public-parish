@@ -24,3 +24,28 @@ export function matchingPlaces(query: string) {
     )
   })
 }
+
+export type GroupedPlaces = {
+  top: Array<JurisdictionSlug | undefined>
+  covered: Array<JurisdictionSlug>
+  uncovered: Array<JurisdictionSlug>
+}
+
+// Splits the unfiltered list into statewide shortcuts, parishes with receipts,
+// and parishes that only take email alerts so residents find active feeds fast.
+export function groupPlacesByCoverage(
+  coveredPlaces: ReadonlySet<JurisdictionSlug>,
+): GroupedPlaces {
+  const covered: Array<JurisdictionSlug> = []
+  const uncovered: Array<JurisdictionSlug> = []
+  for (const place of PLACES) {
+    if (place === 'louisiana') continue
+    if (coveredPlaces.has(place)) covered.push(place)
+    else uncovered.push(place)
+  }
+  return {
+    top: [undefined, 'louisiana'],
+    covered,
+    uncovered,
+  }
+}

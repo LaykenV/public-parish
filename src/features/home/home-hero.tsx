@@ -1,32 +1,48 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { useQuery } from 'convex/react'
 import { api } from '../../../convex/_generated/api'
 import { Icon } from '../../components/icon'
 import { PLACE_LABELS } from '../../lib/labels'
 import boundaries from './boundaries.json'
 import { ChooseButton, useChoosePlace } from './parish-picker'
-import { summarize } from './overview'
+import { coverageCounts } from './overview'
 
 type Parish = keyof typeof boundaries
 const parishes = Object.keys(boundaries) as Array<Parish>
 const shape = Object.values(boundaries).join('')
-const shades = [
-  ['#c9b4ef', '#ac8cd8'],
-  ['#ddcbf8', '#bca1e5'],
-  ['#bba3e4', '#a987d8'],
-  ['#b49ada', '#997bcd'],
-  ['#d2bff2', '#b496dc'],
-  ['#ecdefe', '#d3bdec'],
-]
+const MUTED_SHADE_COUNT = 6
+const COVERED_SHADE_COUNT = 4
 
-const Paper = memo(function PaperMap() {
+const Paper = memo(function PaperMap({
+  covered,
+}: {
+  covered?: ReadonlySet<Parish>
+}) {
   return (
     <>
       <defs>
-        {shades.map(([top, bottom], j) => (
-          <linearGradient key={top} id={'shade' + j} x2=".35" y2="1">
-            <stop stopColor={top} />
-            <stop offset="1" stopColor={bottom} />
+        {Array.from({ length: MUTED_SHADE_COUNT }, (_, j) => (
+          <linearGradient key={'shade' + j} id={'shade' + j} x2=".35" y2="1">
+            <stop stopColor={`var(--map-muted-top-${j})`} />
+            <stop offset="1" stopColor={`var(--map-muted-bot-${j})`} />
+          </linearGradient>
+        ))}
+        {Array.from({ length: COVERED_SHADE_COUNT }, (_, j) => (
+          <linearGradient
+            key={'covered' + j}
+            id={'covered' + j}
+            x2=".35"
+            y2="1"
+          >
+            <stop stopColor={`var(--map-covered-top-${j})`} />
+            <stop offset="1" stopColor={`var(--map-covered-bot-${j})`} />
           </linearGradient>
         ))}
         <filter id="texture">
@@ -40,15 +56,25 @@ const Paper = memo(function PaperMap() {
           <path d={shape} />
         </clipPath>
       </defs>
-      <path fill="#75549e" transform="translate(1 7)" d={shape} />
-      {parishes.map((p, j) => (
-        <path
-          key={p}
-          className="tile"
-          fill={'url(#shade' + ((j * 17 + Math.floor(j / 6)) % 6) + ')'}
-          d={boundaries[p]}
-        />
-      ))}
+      <path className="map-base" transform="translate(1 7)" d={shape} />
+      {parishes.map((p, j) => {
+        const isCovered = covered?.has(p) ?? false
+        return (
+          <path
+            key={p}
+            className={isCovered ? 'tile covered' : 'tile'}
+            data-covered={isCovered ? 'true' : undefined}
+            fill={
+              isCovered
+                ? 'url(#covered' + (j % COVERED_SHADE_COUNT) + ')'
+                : 'url(#shade' +
+                  ((j * 17 + Math.floor(j / 6)) % MUTED_SHADE_COUNT) +
+                  ')'
+            }
+            d={boundaries[p]}
+          />
+        )
+      })}
       <g pointerEvents="none" clipPath="url(#shape)">
         <rect width="530" height="480" filter="url(#texture)" opacity=".24" />
       </g>
@@ -56,9 +82,38 @@ const Paper = memo(function PaperMap() {
   )
 })
 
+function describeParishCoverage(
+  count: number | undefined,
+  isCovered: boolean,
+  capped: boolean,
+  mode: 'hover' | 'expanded',
+): string {
+  if (count !== undefined && count > 0) {
+    const suffix = count === 1 ? 'receipt' : 'receipts'
+    return mode === 'expanded'
+      ? `${count}${capped ? '+' : ''} ${suffix} live`
+      : `${count}${capped ? '+' : ''} ${suffix}`
+  }
+  if (isCovered) {
+    return mode === 'expanded' ? 'Receipts live' : 'Receipts available'
+  }
+  return mode === 'expanded'
+    ? 'No receipts yet · Sign up for alerts'
+    : 'No receipts yet · Get alerts'
+}
+
 export function HomeHero() {
   const choose = useChoosePlace()
   const overview = useQuery(api.receipts.public.overview)
+  const coverage = useMemo(() => coverageCounts(overview), [overview])
+  const coveredSet = useMemo(() => {
+    if (!overview) return undefined
+    const set = new Set<Parish>()
+    for (const p of parishes) {
+      if (coverage.coveredPlaces.has(p)) set.add(p)
+    }
+    return set
+  }, [overview, coverage])
   const [big, expand] = useState(false)
   const toggle = useRef<HTMLButtonElement>(null)
   const wasBig = useRef(false)
@@ -69,8 +124,12 @@ export function HomeHero() {
   const [pending, select] = useState<Parish>()
   const [hover, setHover] = useState<{ parish: Parish; rect: DOMRect }>()
   const raised = hover?.parish ?? pending
-  const count =
-    hover && overview ? summarize(overview, hover.parish).receipts : undefined
+  const hoverCount =
+    hover && overview ? coverage.byPlace.get(hover.parish) : undefined
+  const hoverCovered = hover ? (coveredSet?.has(hover.parish) ?? false) : false
+  const pendingCount =
+    pending && overview ? coverage.byPlace.get(pending) : undefined
+  const pendingCovered = pending ? (coveredSet?.has(pending) ?? false) : false
   function navigateMap(event: React.KeyboardEvent) {
     const index = pending ? parishes.indexOf(pending) : -1
     const last = parishes.length - 1
@@ -134,69 +193,81 @@ export function HomeHero() {
         </div>
       )}
       <div className="parish-map">
-        <svg
-          role={big ? 'listbox' : 'img'}
-          tabIndex={big ? 0 : undefined}
-          onKeyDown={big ? navigateMap : undefined}
-          aria-activedescendant={big && pending ? 'map-' + pending : undefined}
-          aria-label="Louisiana parish map"
-          viewBox="-5 -7 530 482"
-          className="atlas"
-          onPointerLeave={() => setHover(undefined)}
-        >
-          <Paper />
-          {raised && <path className="raised" d={boundaries[raised]} />}
-          {parishes.map((p) => (
-            <path
-              className="hit"
-              key={p}
-              data-parish={p}
-              id={'map-' + p}
-              role={big ? 'option' : undefined}
-              aria-label={big ? PLACE_LABELS[p] : undefined}
-              aria-selected={big ? p === pending : undefined}
-              d={boundaries[p]}
-              onPointerEnter={(e) => {
-                if (e.pointerType === 'mouse')
-                  setHover({
-                    parish: p,
-                    rect: e.currentTarget.getBoundingClientRect(),
-                  })
-              }}
-              onPointerLeave={() => setHover(undefined)}
-              onClick={(e) => {
-                const pointer =
-                  'pointerType' in e.nativeEvent
-                    ? e.nativeEvent.pointerType
-                    : ''
-                const mouse = pointer
-                  ? pointer === 'mouse'
-                  : matchMedia('(hover:hover) and (pointer:fine)').matches
-                if (
-                  pending === p ||
-                  (mouse && !matchMedia('(max-width:850px)').matches)
-                )
-                  choose(p)
-                else {
-                  expand(true)
-                  select(p)
-                }
-              }}
-            />
-          ))}
-        </svg>
-        {!big && (
-          <button
-            ref={toggle}
-            aria-label="Enlarge parish map"
-            className="paper-icon enlarge"
-            onClick={() => {
-              setHover(undefined)
-              expand(true)
-            }}
+        <div className="parish-map-frame">
+          <svg
+            role={big ? 'listbox' : 'img'}
+            tabIndex={big ? 0 : undefined}
+            onKeyDown={big ? navigateMap : undefined}
+            aria-activedescendant={
+              big && pending ? 'map-' + pending : undefined
+            }
+            aria-label="Louisiana parish map"
+            viewBox="-5 -7 530 482"
+            className="atlas"
+            onPointerLeave={() => setHover(undefined)}
           >
-            <Icon name="expand" />
-          </button>
+            <Paper covered={coveredSet} />
+            {raised && <path className="raised" d={boundaries[raised]} />}
+            {parishes.map((p) => (
+              <path
+                className="hit"
+                key={p}
+                data-parish={p}
+                data-covered={coveredSet?.has(p) ? 'true' : undefined}
+                id={'map-' + p}
+                role={big ? 'option' : undefined}
+                aria-label={big ? PLACE_LABELS[p] : undefined}
+                aria-selected={big ? p === pending : undefined}
+                d={boundaries[p]}
+                onPointerEnter={(e) => {
+                  if (e.pointerType === 'mouse')
+                    setHover({
+                      parish: p,
+                      rect: e.currentTarget.getBoundingClientRect(),
+                    })
+                }}
+                onPointerLeave={() => setHover(undefined)}
+                onClick={(e) => {
+                  const pointer =
+                    'pointerType' in e.nativeEvent
+                      ? e.nativeEvent.pointerType
+                      : ''
+                  const mouse = pointer
+                    ? pointer === 'mouse'
+                    : matchMedia('(hover:hover) and (pointer:fine)').matches
+                  if (
+                    pending === p ||
+                    (mouse && !matchMedia('(max-width:850px)').matches)
+                  )
+                    choose(p)
+                  else {
+                    expand(true)
+                    select(p)
+                  }
+                }}
+              />
+            ))}
+          </svg>
+          {!big && (
+            <button
+              ref={toggle}
+              aria-label="Enlarge parish map"
+              className="paper-icon enlarge"
+              onClick={() => {
+                setHover(undefined)
+                expand(true)
+              }}
+            >
+              <Icon name="expand" />
+            </button>
+          )}
+        </div>
+        {coverage.coveredParishes > 0 && (
+          <p className="map-legend">
+            <span className="map-swatch" aria-hidden="true" />
+            {coverage.coveredParishes}{' '}
+            {coverage.coveredParishes === 1 ? 'parish' : 'parishes'} live
+          </p>
         )}
         {hover && (
           <div
@@ -213,11 +284,14 @@ export function HomeHero() {
             }}
           >
             {PLACE_LABELS[hover.parish]}
-            {count !== undefined && (
+            {overview && (
               <small>
-                {count}
-                {overview?.capped ? '+' : ''}{' '}
-                {count === 1 ? 'receipt' : 'receipts'}
+                {describeParishCoverage(
+                  hoverCount,
+                  hoverCovered,
+                  overview.capped,
+                  'hover',
+                )}
               </small>
             )}
           </div>
@@ -225,17 +299,29 @@ export function HomeHero() {
       </div>
       {big ? (
         <div
-          className="mt-6 flex min-h-14 items-center justify-center"
+          className="mt-6 flex min-h-14 flex-col items-center justify-center gap-2"
           aria-live="polite"
         >
           {pending ? (
-            <button
-              className="btn btn-primary w-full"
-              onClick={() => choose(pending)}
-            >
-              View {PLACE_LABELS[pending]}
-              <Icon name="go" />
-            </button>
+            <>
+              <button
+                className="btn btn-primary w-full"
+                onClick={() => choose(pending)}
+              >
+                View {PLACE_LABELS[pending]}
+                <Icon name="go" />
+              </button>
+              {overview && (
+                <span className="text-sm text-ink-soft">
+                  {describeParishCoverage(
+                    pendingCount,
+                    pendingCovered,
+                    overview.capped,
+                    'expanded',
+                  )}
+                </span>
+              )}
+            </>
           ) : (
             <span className="text-ink-soft">Select a parish on the map</span>
           )}
