@@ -296,6 +296,7 @@ test.describe('mobile navigation', () => {
     await expect(page.locator('.receipt-row').first()).toBeInViewport()
     await page.locator('.receipt-row h3 a').first().tap()
     await expect(page).toHaveURL(/\/receipt\//)
+    await expect(page.locator('.receipt-title')).toBeVisible()
     await expect(
       page.getByRole('button', { name: 'Lafayette, change parish' }),
     ).toBeVisible()
