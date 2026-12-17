@@ -1,6 +1,6 @@
 import type { AskResult } from '../ask'
 import type { BuiltEmail } from './alertEmails'
-import { renderEmail } from './templates'
+import { renderEmail, safeUrl } from './templates'
 
 // Pure helpers for replies that reach the alerts inbox: who sent it, whether
 // a machine sent it, the question inside it, and the answer email. No
@@ -220,12 +220,22 @@ export function askReplyEmail(
 ): BuiltEmail {
   const background =
     result.outcome === 'answered' && result.citations.length === 0
-  const cited = result.citations.map((citation) =>
+  // Archived documents have no receipt page. Link the official record once.
+  const records = result.citations.map((citation) => ({
+    headline: citation.headline,
+    receiptUrl: citation.slug
+      ? (safeUrl(citation.receiptUrl) ?? undefined)
+      : undefined,
+    sourceUrl: safeUrl(citation.pdfUrl) ?? undefined,
+  }))
+  const cited = records.map((record) =>
     [
-      citation.headline,
-      `Receipt: ${citation.receiptUrl}`,
-      ...(citation.pdfUrl ? [`Official record: ${citation.pdfUrl}`] : []),
-    ].join('\n'),
+      record.headline,
+      record.receiptUrl && `Receipt: ${record.receiptUrl}`,
+      record.sourceUrl && `Official record: ${record.sourceUrl}`,
+    ]
+      .filter(Boolean)
+      .join('\n'),
   )
   const sources =
     cited.length > 0
@@ -243,19 +253,23 @@ export function askReplyEmail(
       ...sources.flatMap((item) => [item, '']),
       asked,
       '',
+      ...(records.length ? [] : [`Ask on Public Parish: ${askPage}`, '']),
       FOLLOW_UP_LINE,
     ].join('\n'),
     html: renderEmail({
       siteUrl: siteBase,
-      eyebrow: 'Public Parish Ask',
-      title: 'Your answer',
+      edition: 'Ask Public Parish',
+      title: question,
       preview: result.answer,
-      paragraphs: [result.answer],
-      details: [...sources, asked, FOLLOW_UP_LINE],
-      action:
-        result.citations.length === 1
-          ? { label: 'Read the receipt', href: result.citations[0].receiptUrl }
-          : { label: 'Ask on Public Parish', href: askPage },
+      paragraphs: background
+        ? [result.answer, BACKGROUND_NOTE]
+        : [result.answer],
+      recordsHeading: records.length ? 'Records cited' : undefined,
+      records,
+      reply: FOLLOW_UP_LINE,
+      action: records.length
+        ? undefined
+        : { label: 'Ask on Public Parish', href: askPage },
     }),
   }
 }
@@ -264,15 +278,15 @@ export function askReplyEmail(
 // too many questions came in at once.
 export function askFallbackEmail(siteBase: string): BuiltEmail {
   const askPage = `${siteBase}/ask`
-  const line =
-    'We could not answer your question by email right now. You can ask it on the site instead.'
+  const title = 'We couldn’t answer by email'
+  const line = 'Try asking your question again on Public Parish.'
   return {
     subject: 'Your Public Parish question',
-    text: [line, '', askPage].join('\n'),
+    text: [title, line, '', askPage].join('\n'),
     html: renderEmail({
       siteUrl: siteBase,
-      eyebrow: 'Public Parish Ask',
-      title: 'We could not answer by email',
+      edition: 'Ask Public Parish',
+      title,
       preview: line,
       paragraphs: [line],
       action: { label: 'Ask on Public Parish', href: askPage },
@@ -281,19 +295,18 @@ export function askFallbackEmail(siteBase: string): BuiltEmail {
 }
 
 export function unsubscribedEmail(siteBase: string): BuiltEmail {
-  const line =
-    'You are unsubscribed. Public Parish will not send you alerts or roundups.'
+  const line = 'You’ll no longer get instant alerts or the Monday roundup.'
   const again = `To follow something again, sign up at ${siteBase}/following`
   return {
     subject: 'You are unsubscribed',
-    text: [line, '', again].join('\n'),
+    text: ['You are unsubscribed.', line, '', again].join('\n'),
     html: renderEmail({
       siteUrl: siteBase,
-      eyebrow: 'Email alerts',
+      edition: 'Email alerts',
       title: 'You are unsubscribed',
       preview: line,
       paragraphs: [line],
-      details: [again],
+      footerLinks: [{ label: 'Sign up again', href: `${siteBase}/following` }],
     }),
   }
 }

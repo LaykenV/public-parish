@@ -1,6 +1,7 @@
 import type { Infer } from 'convex/values'
 import { v } from 'convex/values'
 
+import { PLACE_LABELS, STATUS_LABELS } from '../../src/lib/labels'
 import { internal } from '../_generated/api'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
@@ -39,11 +40,13 @@ export type PlanPhase = Infer<typeof planPhase>
 const alertReceipt = v.object({
   slug: v.string(),
   headline: v.string(),
+  place: v.string(),
+  status: v.string(),
   moneySummary: v.string(),
   tldrBullets: v.array(v.string()),
   sourceUrl: v.string(),
 })
-type AlertReceiptRow = Infer<typeof alertReceipt>
+export type AlertReceipt = Infer<typeof alertReceipt>
 
 // One delivery row: its key and the receipts it covers.
 const delivery = v.object({
@@ -68,10 +71,12 @@ const planPage = v.object({
 })
 export type PlanPage = Infer<typeof planPage>
 
-function toAlertReceipt(receipt: Doc<'receipts'>): AlertReceiptRow {
+function toAlertReceipt(receipt: Doc<'receipts'>): AlertReceipt {
   return {
     slug: receipt.slug,
     headline: receipt.headline,
+    place: PLACE_LABELS[receipt.jurisdictionSlug],
+    status: STATUS_LABELS[receipt.status],
     moneySummary: receipt.moneyImpact.summary,
     tldrBullets: receipt.tldrBullets,
     sourceUrl: receipt.citations[0]?.url ?? '',

@@ -44,6 +44,42 @@ try {
     asset('brand/pelican-email.png'),
     await resize(master, 192, 'image/png'),
   )
+  // A small copy of the home map for mail clients that block SVG.
+  // Use one palette for all parishes so it makes no claim about coverage.
+  const paths = Object.values(
+    JSON.parse(
+      await readFile(
+        new URL('../src/features/home/boundaries.json', import.meta.url),
+        'utf8',
+      ),
+    ),
+  )
+  const shades = [
+    '#a589d2',
+    '#bea7e4',
+    '#9575c6',
+    '#b69ada',
+    '#cbb5eb',
+    '#a687da',
+  ]
+  const tiles = paths
+    .map(
+      (d, i) =>
+        `<path d="${d}" fill="${shades[(i * 17 + Math.floor(i / 6)) % shades.length]}"/>`,
+    )
+    .join('')
+  const atlas = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-5 -7 530 482">
+    <path d="${paths.join('')}" transform="translate(1 10)" fill="#75549e"/>
+    <g stroke="#f6effb" stroke-width="3" stroke-linejoin="round">${tiles}</g>
+  </svg>`
+  await writeFile(
+    asset('brand/parishes-email.png'),
+    await resize(
+      'data:image/svg+xml;base64,' + Buffer.from(atlas).toString('base64'),
+      240,
+      'image/png',
+    ),
+  )
   const favicon = await resize(mark, 32, 'image/png')
   await writeFile(asset('favicon-32.png'), favicon)
   // One PNG-backed 32px entry is supported by modern ICO consumers.
