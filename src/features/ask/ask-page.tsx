@@ -15,7 +15,7 @@ import { trackerName } from '../tracker/tracker-name'
 import { askTarget, scopeKey } from './conversation'
 import type { Conversation, Focus, Turn } from './conversation'
 import type { AskOptions } from './ask-provider'
-import { BACKGROUND_NOTE, MAX_QUESTION, canAsk, parseQuestion } from './prefill'
+import { BACKGROUND_NOTE, MAX_QUESTION, canAsk } from './prefill'
 import { STARTERS } from './starters'
 import './ask.css'
 
@@ -206,19 +206,19 @@ export function AskChat({
 
   const linked = useRef<string | null>(null)
   useEffect(() => {
-    const text = parseQuestion(linkedQuestion ?? options.question)
+    const text = linkedQuestion
     if (!text) {
       linked.current = null
       return
     }
-    if (linkedQuestion && canAsk(text)) {
+    if (canAsk(text)) {
       const id = key + '|' + text
       if (linked.current === id) return
       linked.current = id
       void send(text)
       onLinkedSend?.()
     } else update((thread) => ({ ...thread, draft: text }))
-  }, [options, linkedQuestion])
+  }, [key, linkedQuestion])
 
   // A new question follows the conversation. When an answer arrives, keep
   // its first line in view, unless the reader has already scrolled back.

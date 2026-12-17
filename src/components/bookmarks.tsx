@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 import { Icon } from './icon'
 
 const key = 'pp-saved'
@@ -20,16 +20,18 @@ function subscribe(fn: () => void) {
 }
 export function useBookmarks(): Array<string> {
   const raw = useSyncExternalStore(subscribe, read, () => '[]')
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    return Array.isArray(parsed)
-      ? parsed.filter(
-          (s): s is string => typeof s === 'string' && /^[a-z0-9-]+$/.test(s),
-        )
-      : []
-  } catch {
-    return []
-  }
+  return useMemo(() => {
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      return Array.isArray(parsed)
+        ? parsed.filter(
+            (s): s is string => typeof s === 'string' && /^[a-z0-9-]+$/.test(s),
+          )
+        : []
+    } catch {
+      return []
+    }
+  }, [raw])
 }
 
 export function Bookmark({

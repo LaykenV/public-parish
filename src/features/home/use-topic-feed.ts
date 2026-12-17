@@ -61,9 +61,9 @@ export function useTopicFeed(
     latest.set(category, page)
     for (const row of page.page) rows.set(row._id, row)
   }
+  // Keep the index order on ties so later pages cannot displace earlier rows.
   const sorted = [...rows.values()].sort(
-    (a, b) =>
-      b.citizenHeatScore - a.citizenHeatScore || b.publishedAt - a.publishedAt,
+    (a, b) => b.citizenHeatScore - a.citizenHeatScore,
   )
   const results = sorted.slice(0, loading ? limit - PAGE_SIZE : limit)
   const next: Array<Request> = []

@@ -2,7 +2,6 @@ import { createContext, lazy, Suspense, useContext, useState } from 'react'
 import type { JurisdictionSlug } from '../../../convex/validators'
 
 export type AskOptions = {
-  question?: string
   place?: JurisdictionSlug
   receiptSlug?: string
   trackerSlug?: string

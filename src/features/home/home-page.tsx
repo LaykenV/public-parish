@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router'
-import { useQuery } from 'convex/react'
-import { useState } from 'react'
+import { useQueries } from 'convex/react'
+import { useMemo, useState } from 'react'
 import { api } from '../../../convex/_generated/api'
 import type {
   JurisdictionSlug,
@@ -12,6 +12,7 @@ import { EntryPlaceholders, ReceiptEntry } from '../../components/receipt-entry'
 import { Icon } from '../../components/icon'
 import { useFeedReturn } from './feed-navigation'
 import { TopicFilter } from './topic-filter'
+import type { PublicReceipt } from '../../lib/types'
 import { CATEGORY_LABELS, PLACE_LABELS } from '../../lib/labels'
 import { useTopicFeed, PAGE_SIZE } from './use-topic-feed'
 import { useHomeFilters } from './use-home-filters'
@@ -39,9 +40,24 @@ export function HomePage({
 function Saved() {
   const saved = useBookmarks()
   const [limit, setLimit] = useState(PAGE_SIZE)
+  const queries = useMemo(
+    () =>
+      Object.fromEntries(
+        saved
+          .slice(0, limit)
+          .map((slug) => [
+            slug,
+            { query: api.receipts.public.bySlug, args: { slug } },
+          ]),
+      ),
+    [saved, limit],
+  )
+  const rows: Record<string, PublicReceipt | null | Error | undefined> =
+    useQueries(queries)
   const onLeave = useFeedReturn(
     limit,
     saved.length > limit ? () => setLimit(limit + PAGE_SIZE) : undefined,
+    Object.values(rows).some((row) => row === undefined),
   )
   return (
     <section onClickCapture={onLeave}>
@@ -51,7 +67,7 @@ function Saved() {
         <p>Use the bookmark on a receipt to save it on this device.</p>
       )}
       {saved.slice(0, limit).map((slug) => (
-        <SavedRow key={slug} slug={slug} />
+        <SavedRow key={slug} slug={slug} row={rows[slug]} />
       ))}
       {saved.length > limit && (
         <button
@@ -64,8 +80,14 @@ function Saved() {
     </section>
   )
 }
-function SavedRow({ slug }: { slug: string }) {
-  const row = useQuery(api.receipts.public.bySlug, { slug })
+function SavedRow({
+  slug,
+  row,
+}: {
+  slug: string
+  row: PublicReceipt | null | Error | undefined
+}) {
+  if (row instanceof Error) throw row
   if (row === undefined) return <EntryPlaceholders count={1} />
   return row ? (
     <ReceiptEntry receipt={row} />

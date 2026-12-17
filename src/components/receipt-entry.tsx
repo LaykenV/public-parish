@@ -8,6 +8,10 @@ import {
   localToday,
 } from '../lib/labels'
 import type { PublicReceipt } from '../lib/types'
+import {
+  evidenceQuote,
+  missingAmount,
+} from '../features/receipt/receipt-amount'
 import { Quote } from '../features/receipt/proof'
 import { Bookmark } from './bookmarks'
 import { Icon } from './icon'
@@ -34,14 +38,22 @@ export function Headline({ text }: { text: string }) {
 export function Stamp({
   receipt,
   showStatus = false,
+  amount,
 }: {
   receipt: PublicReceipt
   showStatus?: boolean
+  amount?: string
 }) {
   return (
     <p className="receipt-stamp">
       {PLACE_LABELS[receipt.jurisdictionSlug]} <span>·</span>{' '}
       {formatTimestamp(receipt.publishedAt)}
+      {amount && (
+        <>
+          {' '}
+          <span>·</span> <strong className="text-violet">{amount}</strong>
+        </>
+      )}
       {showStatus && (
         <>
           {' '}
@@ -53,16 +65,9 @@ export function Stamp({
 }
 function Evidence({ receipt }: { receipt: PublicReceipt }) {
   if (!receipt.citations.length) return <p>The record is unavailable.</p>
-  const amount = receipt.headline.match(/\$[\d,.]+/)?.[0]
-  const index = amount
-    ? Math.max(
-        0,
-        receipt.citations.findIndex((c) => c.quote.includes(amount)),
-      )
-    : 0
   return (
     <div className="excerpt">
-      <Quote citation={receipt.citations[index]} />
+      <Quote citation={evidenceQuote(receipt)} />
       <Link
         className="paper-link"
         to="/receipt/$slug"
@@ -86,7 +91,14 @@ export function ReceiptEntry({ receipt }: { receipt: PublicReceipt }) {
   )
   return (
     <article className="receipt-row">
-      <Stamp receipt={receipt} />
+      <Stamp
+        receipt={receipt}
+        amount={missingAmount(
+          receipt.moneyImpact.amountUsd,
+          receipt.headline,
+          deadline?.kind === 'upcoming' ? '' : (detail ?? ''),
+        )}
+      />
       <Bookmark slug={receipt.slug} describedBy={headlineId} />
       <h3 id={headlineId}>
         <Link to="/receipt/$slug" params={{ slug: receipt.slug }}>

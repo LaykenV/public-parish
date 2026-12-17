@@ -14,6 +14,7 @@ import { contextNoteFor } from '../../lib/context-notes'
 import type { ContextNote } from '../../lib/context-notes'
 import { describeDeadline, localToday } from '../../lib/labels'
 import type { PublicReceipt } from '../../lib/types'
+import { missingAmount } from './receipt-amount'
 import { summaryParagraphs } from './summary-paragraphs'
 import { distinctBullets } from './distinct-bullets'
 import { Proof } from './proof'
@@ -72,7 +73,20 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
         <BackLink />
         <Bookmark slug={receipt.slug} />
       </div>
-      <Stamp receipt={receipt} showStatus />
+      <Stamp
+        receipt={receipt}
+        showStatus
+        amount={missingAmount(
+          receipt.moneyImpact.amountUsd,
+          receipt.headline,
+          ...paragraphs,
+          ...bullets,
+          ...(items?.map((item) => item.amount) ?? []),
+          items?.length || (!paragraphs.length && !bullets.length)
+            ? summary
+            : '',
+        )}
+      />
       <h1 className="receipt-title">
         <Headline text={receipt.headline} />
       </h1>
@@ -99,6 +113,18 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
                     to="/receipt/$slug"
                     params={{ slug: receipt.slug }}
                     hash={'quote-' + (citationIndex + 1)}
+                    activeOptions={{ includeHash: true }}
+                    onClick={(event) => {
+                      if (
+                        !event.metaKey &&
+                        !event.ctrlKey &&
+                        !event.shiftKey &&
+                        !event.altKey
+                      )
+                        document
+                          .getElementById('quote-' + (citationIndex + 1))
+                          ?.focus({ preventScroll: true })
+                    }}
                     replace
                   >
                     <span>{label}</span>

@@ -855,3 +855,27 @@ test('landscape alert choices stay reachable above the keyboard', async ({
     page.getByRole('button', { name: 'Remove Orleans Parish' }),
   ).toBeVisible()
 })
+
+test('Back waits for saved receipts before restoring a later row', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 700 })
+  await page.goto('/')
+  await page.getByText('Show more receipts').click()
+  const links = page.locator('.receipt-row h3 a')
+  await expect(links).toHaveCount(12)
+  await links.evaluateAll((rows) =>
+    localStorage.setItem(
+      'pp-saved',
+      JSON.stringify(rows.map((a) => a.getAttribute('href')!.split('/').pop())),
+    ),
+  )
+  await page.goto('/?saved=true')
+  await page.getByText('Show more receipts').click()
+  await expect(links).toHaveCount(12)
+  await links.last().click()
+  await expect(page.locator('.receipt-title')).toBeVisible()
+  await page.getByRole('link', { name: 'Back' }).click()
+  await expect(links).toHaveCount(12)
+  await expect(links.last()).toBeInViewport()
+})
