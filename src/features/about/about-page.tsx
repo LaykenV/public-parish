@@ -2,7 +2,7 @@ import { Link } from '@tanstack/react-router'
 
 import { PageTitle } from '../../components/section'
 import { CONTACT_EMAIL } from '../../lib/labels'
-import { SourceLookup } from './source-lookup'
+import { SourceLookup, localParishCount } from './source-lookup'
 
 export function AboutPage() {
   return (
@@ -29,17 +29,17 @@ export function AboutPage() {
           Corrections
         </Link>
         <Link className="paper-link" to="/about" search={true} hash="funding">
-          Funding
+          Who runs it
         </Link>
       </nav>
 
       <section className="mt-8 scroll-mt-5" id="coverage">
         <h2 className="title-section">What do we cover?</h2>
         <p className="reading mt-3">
-          You can follow all 64 Louisiana parishes. Local coverage varies. The
-          list below shows which records we look for. It can’t tell you when we
-          last reached an agency’s site. We can miss a vote or a later payment
-          even when we have the agenda.
+          You can follow all 64 Louisiana parishes. We’re set up to check local
+          records in {localParishCount} of them, plus state records. Each date
+          covers a source as a whole. Even a successful check can miss a vote or
+          a later payment.
         </p>
         <SourceLookup />
       </section>
@@ -103,32 +103,26 @@ export function AboutPage() {
             have one.
           </p>
           <p>
-            Reports go to Layken Varholdt, who built Public Parish. He checks
-            the record and fixes the error on the receipt or takes it down.
+            The form sends your report to Layken Varholdt. He checks the
+            original record. Our rule is to explain corrections where the
+            error appeared and keep the source available. Replies to email
+            alerts go to Ask, our automated service.
           </p>
         </div>
       </section>
 
       <section className="mt-8 scroll-mt-5" id="funding">
-        <h2 className="title-section">Funding and independence</h2>
+        <h2 className="title-section">Who runs Public Parish?</h2>
         <div className="reading mt-3 space-y-3">
+          <p>
+            Layken Varholdt built and runs Public Parish. He uses Google Cloud
+            credits to help cover the cost of reading records with AI.
+          </p>
           <p>
             Public Parish is free and nonpartisan. Layken shares his personal
             views on his own accounts. Public Parish never recommends a vote or
-            uses your information for sales or campaigns.
-          </p>
-          <p>
-            Layken runs Public Parish and uses Google Cloud credits to help
-            cover the cost of reading records with AI. If we accept funding from
-            individuals or organizations, we’ll name each sponsor and list the
-            amount here. We keep sponsor credits off individual receipts,
-            disclose relevant conflicts and turn down support that could
-            compromise our independence.
-          </p>
-          <p>
-            Supporters get no say in what we cover, how we rank it, when we
-            publish or what we correct. They get no early access or resident
-            data. Read our <Link to="/privacy">privacy policy</Link>.
+            uses your information for sales or campaigns. Read our{' '}
+            <Link to="/privacy">privacy policy</Link>.
           </p>
         </div>
       </section>

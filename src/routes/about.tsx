@@ -15,7 +15,7 @@ export const Route = createFileRoute('/about')({
       {
         name: 'description',
         content:
-          'Look up the records Public Parish checks in your parish. See how we choose and verify receipts, report a mistake and read our funding rules.',
+          'See which records Public Parish is set up to check in your parish. Learn how we check receipts, who runs the site and how to report a mistake.',
       },
     ],
   }),

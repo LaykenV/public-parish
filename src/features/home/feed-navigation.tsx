@@ -12,7 +12,11 @@ export function FeedNavigation({ children }: { children: React.ReactNode }) {
   const location = useLocation()
   const [last, setLast] = useState(rememberedPlace)
   const onFeed = location.pathname === '/' && !location.search.saved
-  const linked = parsePlace(location.search.place)
+  // Browsing another parish’s sources should leave Ask and Alerts alone.
+  const linked =
+    location.pathname === '/about'
+      ? undefined
+      : parsePlace(location.search.place)
   const place = onFeed ? linked : (linked ?? last)
   useLayoutEffect(() => setLast(place), [place])
   return <Place.Provider value={place}>{children}</Place.Provider>

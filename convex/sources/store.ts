@@ -3,8 +3,17 @@ import { v } from 'convex/values'
 import { internal } from '../_generated/api'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx } from '../_generated/server'
-import { internalMutation, internalQuery } from '../_generated/server'
-import { documentFetchMethod, reviewState } from '../validators'
+import {
+  env,
+  internalMutation,
+  internalQuery,
+  query,
+} from '../_generated/server'
+import {
+  documentFetchMethod,
+  jurisdictionSlug,
+  reviewState,
+} from '../validators'
 import { SOURCES } from './registry'
 
 const HOUR_MS = 60 * 60 * 1000
@@ -51,6 +60,60 @@ export const seed = internalMutation({
       }
     }
     return { created, updated }
+  },
+})
+
+// Public coverage dates only. Provider errors and document details stay in Studio.
+export const publicChecks = query({
+  args: { place: jurisdictionSlug },
+  returns: v.array(
+    v.object({
+      slug: v.string(),
+      lastSuccessAt: v.optional(v.number()),
+      scheduled: v.boolean(),
+      failed: v.boolean(),
+      partial: v.boolean(),
+    }),
+  ),
+  handler: async (ctx, { place }) => {
+    const checks = []
+    for (const config of SOURCES) {
+      if (config.jurisdictionSlug !== place) continue
+      const source = await ctx.db
+        .query('sources')
+        .withIndex('by_slug', (q) => q.eq('slug', config.slug))
+        .unique()
+      if (!source) {
+        checks.push({
+          slug: config.slug,
+          scheduled: false,
+          partial: false,
+          failed: false,
+        })
+        continue
+      }
+      // startRun allows one live retry. Keep showing the last finished check.
+      const run = await ctx.db
+        .query('ingestionRuns')
+        .withIndex('by_sourceId_and_startedAt', (q) =>
+          q.eq('sourceId', source._id),
+        )
+        .order('desc')
+        .filter((q) => q.neq(q.field('status'), 'running'))
+        .first()
+      checks.push({
+        slug: config.slug,
+        lastSuccessAt: source.lastSuccessAt,
+        scheduled:
+          env.SOURCE_MONITORING_ENABLED === 'true' &&
+          source.status !== 'paused',
+        failed: run?.status === 'failed',
+        partial:
+          run?.status === 'succeeded' &&
+          !!(run.failedFetches || run.failedExtractions || run.error?.trim()),
+      })
+    }
+    return checks
   },
 })
 
