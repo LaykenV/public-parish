@@ -941,6 +941,84 @@ describe('owner functions', () => {
     )
   })
 
+  test('public checks show only coverage facts for the selected place', async ({
+    onTestFinished,
+  }) => {
+    onTestFinished(() => {
+      vi.unstubAllEnvs()
+    })
+    const t = convexTest(schema, modules)
+    const args = { place: 'lafayette-parish' } as const
+    const unseeded = await t.query(api.sources.store.publicChecks, args)
+    expect(unseeded).toContainEqual({
+      slug: 'lafayette-parish',
+      scheduled: false,
+      partial: false,
+      failed: false,
+    })
+    await t.mutation(internal.sources.store.seed, {})
+    const sourceId = await t.run(async (ctx) => {
+      const source = await ctx.db
+        .query('sources')
+        .withIndex('by_slug', (q) => q.eq('slug', 'lafayette-parish'))
+        .unique()
+      if (!source) throw new Error('Missing test source')
+      await ctx.db.patch('sources', source._id, {
+        lastSuccessAt: 2000,
+        lastError: 'private diagnostic',
+      })
+      await ctx.db.insert('ingestionRuns', {
+        sourceId: source._id,
+        startedAt: 1000,
+        finishedAt: 2000,
+        docsFound: 1,
+        failedExtractions: 1,
+        receiptsCreated: 0,
+        status: 'succeeded',
+      })
+      return source._id
+    })
+    vi.stubEnv('SOURCE_MONITORING_ENABLED', 'true')
+    const retry = await t.mutation(internal.sources.store.startRun, {
+      slug: 'lafayette-parish',
+    })
+    if (!retry) throw new Error('Expected a retry')
+    const row = {
+      slug: 'lafayette-parish',
+      lastSuccessAt: 2000,
+      scheduled: true,
+      partial: true,
+      failed: false,
+    }
+    const checks = await t.query(api.sources.store.publicChecks, args)
+    expect(checks.find((item) => item.slug === row.slug)).toEqual(row)
+    expect(checks.every((item) => item.slug.startsWith('lafayette-'))).toBe(
+      true,
+    )
+    vi.stubEnv('SOURCE_MONITORING_ENABLED', 'false')
+    const stopped = await t.query(api.sources.store.publicChecks, args)
+    expect(stopped.find((item) => item.slug === row.slug)).toEqual({
+      ...row,
+      scheduled: false,
+    })
+    vi.stubEnv('SOURCE_MONITORING_ENABLED', 'true')
+    await t.run((ctx) =>
+      ctx.db.patch('sources', sourceId, { status: 'paused' }),
+    )
+    await t.mutation(internal.sources.store.finishRun, {
+      runId: retry.runId,
+      status: 'failed',
+      error: 'private failure',
+    })
+    const paused = await t.query(api.sources.store.publicChecks, args)
+    expect(paused.find((item) => item.slug === row.slug)).toEqual({
+      ...row,
+      scheduled: false,
+      partial: false,
+      failed: true,
+    })
+  })
+
   test('health surfaces partial listing/fetch errors and failed stored documents separately from flagged drafts even when source is active', async () => {
     vi.stubEnv('ADMIN_EMAIL', 'owner@example.com')
     const t = convexTest(schema, modules)

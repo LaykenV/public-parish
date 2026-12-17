@@ -1,9 +1,16 @@
 import { useNavigate, useSearch } from '@tanstack/react-router'
 
+import { useQueries } from 'convex/react'
+import type { RequestForQueries } from 'convex/react'
+import { useEffect, useMemo } from 'react'
+import type { FunctionReturnType } from 'convex/server'
+
+import { api } from '../../../convex/_generated/api'
 import { SOURCES } from '../../../convex/sources/registry'
 import { ExternalLink } from '../../components/external-link'
 import { Icon } from '../../components/icon'
 import { PLACES, PLACE_LABELS, parsePlace } from '../../lib/labels'
+import { useFeedPlace } from '../home/feed-navigation'
 import type { JurisdictionSlug } from '../../../convex/validators'
 
 // Keep these examples in sync with the source checklist in the pipeline guide.
@@ -37,13 +44,70 @@ const meetingPortals: Partial<Record<string, string>> = {
   'orleans-parish': 'https://council.nola.gov/meetings/',
 }
 
-// This is the list of records we look for, not a live check of each site.
+const localTime = { timeZone: 'America/Chicago' }
+const calendarYear = new Intl.DateTimeFormat('en-US', {
+  ...localTime,
+  year: 'numeric',
+})
+const checkDate = new Intl.DateTimeFormat('en-US', {
+  ...localTime,
+  dateStyle: 'medium',
+})
+type Checks = FunctionReturnType<typeof api.sources.store.publicChecks>
+
+export const localParishCount = new Set(
+  SOURCES.map((source) => source.jurisdictionSlug).filter(
+    (key) => key !== 'louisiana',
+  ),
+).size
+
+function checkSummary(checks: Checks | Error | undefined, slug: string) {
+  if (checks === undefined) return 'Loading check date…'
+  if (checks instanceof Error) return 'Check date unavailable.'
+  const check = checks.find((item) => item.slug === slug)
+  if (!check) return 'No check history available.'
+  const summary =
+    check.lastSuccessAt === undefined
+      ? 'No check with results on file.'
+      : `Last check with full or partial results on ${checkDate.format(check.lastSuccessAt)}.`
+  return [
+    summary,
+    check.failed && 'The latest check failed.',
+    check.partial && 'We couldn’t finish every part of the latest check.',
+    !check.scheduled && 'Automatic checks are off.',
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
 // Keep the shared link in sync without changing the saved parish.
 export function SourceLookup() {
   const { place } = useSearch({ from: '/about' })
-  const year = String(new Date().getUTCFullYear())
+  const year = calendarYear.format(new Date())
   const navigate = useNavigate({ from: '/about' })
+  const current = useFeedPlace()
+  useEffect(() => {
+    if (!place && current) {
+      void navigate({
+        search: { place: current },
+        hash: true,
+        replace: true,
+        resetScroll: false,
+      })
+    }
+  }, [current, navigate, place])
   const sources = SOURCES.filter((source) => source.jurisdictionSlug === place)
+  const queries = useMemo(() => {
+    const requests: RequestForQueries = {}
+    if (place && sources.length) {
+      requests.checks = {
+        query: api.sources.store.publicChecks,
+        args: { place },
+      }
+    }
+    return requests
+  }, [place, sources.length])
+  const { checks }: { checks?: Checks | Error } = useQueries(queries)
   return (
     <div className="mt-5">
       <label className="block font-semibold" htmlFor="source-place">
@@ -81,6 +145,9 @@ export function SourceLookup() {
               {sources.map((source) => (
                 <li className="py-3" key={source.slug}>
                   <p className="font-semibold">{source.name}</p>
+                  <p className="mt-1 text-[15px] text-ink-soft">
+                    {checkSummary(checks, source.slug)}
+                  </p>
                   {source.listings.map((listing) => (
                     <ExternalLink
                       className="mt-1 flex w-fit items-center gap-1 text-[15px]"
@@ -91,9 +158,24 @@ export function SourceLookup() {
                           : (meetingPortals[source.slug] ?? source.rootUrl)
                       }
                     >
-                      {listing.label} <Icon name="arrow" />
+                      {listing.label}
+                      {listing.kind === 'html' && listing.url.includes('{year}')
+                        ? ` (${year})`
+                        : ''}{' '}
+                      <Icon name="arrow" />
                     </ExternalLink>
                   ))}
+                  {source.listings.some(
+                    (listing) =>
+                      listing.kind === 'html' && listing.url.includes('{year}'),
+                  ) && (
+                    <ExternalLink
+                      className="mt-1 flex w-fit items-center gap-1 text-[15px]"
+                      href={source.rootUrl}
+                    >
+                      Agency site for other dates <Icon name="arrow" />
+                    </ExternalLink>
+                  )}
                 </li>
               ))}
             </ul>

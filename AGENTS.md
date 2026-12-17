@@ -77,7 +77,8 @@ draft. Use it when the draft itself is wrong.
   decisions. Disclose relevant conflicts and decline support that would
   compromise independence. Review any funding change separately before
   accepting support. Keep the [public rules](src/features/about/about-page.tsx)
-  current, including sponsor names and amounts.
+  current. Only mention sponsors on the site once we have one. At that
+  point, publish the name and amount.
 - Ask states a specific filing, vote, company action, or dollar figure only
   from published receipts, their trackers, the record behind a receipt, or
   archived official `sourceDocuments` on file. It may explain general Louisiana

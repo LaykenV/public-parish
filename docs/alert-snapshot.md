@@ -23,8 +23,9 @@ Save the run date and totals privately. Compare runs on the same weekday.
 
 The queue cannot tell us what arrived, what anyone read or who came back.
 Record voluntary feedback about an alert separately. Count a share only
-when someone independently shares a link you can verify. Leave unknowns
-blank. Keep names, addresses and message text out of the tally.
+when someone independently shares a link you can verify. Write “unknown”
+for anything you couldn’t check. Keep names, addresses and message text out
+of the tally.
 
 The query stops without totals if any input exceeds 4,000 rows (verified
 addresses, follows or all email records in the week). Record a missing
