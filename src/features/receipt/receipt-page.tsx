@@ -1,29 +1,23 @@
 import { Link } from '@tanstack/react-router'
-import { useAction, useQuery } from 'convex/react'
+import { useQuery } from 'convex/react'
 
 import { api } from '../../../convex/_generated/api'
 import { ExternalLink } from '../../components/external-link'
-import { InlineAsk } from '../../components/inline-ask'
-import { HeatTag } from '../../components/receipt-entry'
-import { PageTitle, Section } from '../../components/section'
+import { BackLink } from '../../components/back-link'
+import { Bookmark } from '../../components/bookmarks'
+import { Icon } from '../../components/icon'
+import { useAsk } from '../ask/ask-provider'
+import { Headline, Stamp } from '../../components/receipt-entry'
+import { PageTitle } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
-import { browserToken } from '../../lib/browser'
 import { contextNoteFor } from '../../lib/context-notes'
 import type { ContextNote } from '../../lib/context-notes'
-import { formatAmountShort, formatTimestamp } from '../../lib/format'
-import {
-  DECISION_STEPS,
-  PLACE_SHORT,
-  STATUS_LABELS,
-  decisionStep,
-  describeDeadline,
-  localToday,
-} from '../../lib/labels'
-import type { Deadline } from '../../lib/labels'
+import { describeDeadline, localToday } from '../../lib/labels'
 import type { PublicReceipt } from '../../lib/types'
+import { missingAmount } from './receipt-amount'
+import { summaryParagraphs } from './summary-paragraphs'
 import { distinctBullets } from './distinct-bullets'
 import { Proof } from './proof'
-import { receiptStartersFor } from './receipt-starters'
 import { ShareActions } from './share-actions'
 
 export function ReceiptPage({
@@ -51,201 +45,141 @@ export function ReceiptPage({
 }
 
 function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
+  const { openAsk } = useAsk()
   const deadline = describeDeadline(receipt.nextDeadline, localToday())
-  const step = decisionStep(receipt.status)
   const note = contextNoteFor(receipt)
+  const { items, summary } = receipt.moneyImpact
+  const paragraphs = summaryParagraphs(receipt.plainEnglishSummary)
   const bullets = distinctBullets(
-    receipt.plainEnglishSummary,
-    receipt.tldrBullets,
+    [
+      receipt.plainEnglishSummary,
+      receipt.headline,
+      items?.length ? summary : '',
+    ].join(' '),
+    !items?.length && summary && !receipt.tldrBullets.includes(summary)
+      ? [...receipt.tldrBullets, summary]
+      : receipt.tldrBullets,
+  )
+  const evidence = (
+    <Proof
+      citations={receipt.citations}
+      sourceName={receipt.sourceName}
+      itemized={!!items?.length}
+    />
   )
   return (
-    <article>
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="chip">{PLACE_SHORT[receipt.jurisdictionSlug]}</span>
-        <HeatTag score={receipt.citizenHeatScore} />
+    <article className="paper-receipt">
+      <div className="mb-5 flex items-center justify-between [&_.back-link]:mb-0">
+        <BackLink />
+        <Bookmark slug={receipt.slug} />
       </div>
-      <div className="mt-4">
-        <PageTitle>{receipt.headline}</PageTitle>
-      </div>
-      <p className="mt-3 text-[15px] text-ink-soft">
-        {receipt.sourceName ? `${receipt.sourceName} · ` : ''}
-        Checked {formatTimestamp(receipt.publishedAt)}
-      </p>
-      <Money receipt={receipt} showStatus={step === null} />
-      {step === null ? (
-        deadline ? (
-          <Section className="mt-12" title="What happens next">
-            <DeadlineLine deadline={deadline} />
-          </Section>
-        ) : null
-      ) : (
-        <DecisionStatus deadline={deadline} receipt={receipt} step={step} />
-      )}
-      <Section className="mt-12" title="In plain English">
-        {receipt.plainEnglishSummary ? (
-          <p className="reading text-[18px] leading-[1.6]">
-            {receipt.plainEnglishSummary}
-          </p>
-        ) : null}
-        {bullets.length > 0 ? (
-          <ul
-            className={`reading dot-list ${receipt.plainEnglishSummary ? 'mt-6' : ''}`}
-          >
-            {bullets.map((bullet) => (
-              <li key={bullet}>{bullet}</li>
-            ))}
-          </ul>
-        ) : null}
-      </Section>
-      {receipt.whoIsAffected ? (
-        <Section className="mt-12" title="Who this affects">
-          <p className="reading">{receipt.whoIsAffected}</p>
-        </Section>
-      ) : null}
-      {note ? <HowItWorks note={note} /> : null}
-      <ReceiptAsk receipt={receipt} />
-      <PartOf trackerIds={receipt.trackerIds} />
-      <Proof citations={receipt.citations} />
-      <ShareActions receipt={receipt} />
-    </article>
-  )
-}
-
-// The chips row above already names the place and source, and the stepper
-// shows the status. The status chip shows only when there is no stepper.
-function Money({
-  receipt,
-  showStatus,
-}: {
-  receipt: PublicReceipt
-  showStatus: boolean
-}) {
-  const { amountUsd, items } = receipt.moneyImpact
-  return (
-    <section aria-labelledby="money-label" className="panel-violet mt-8 p-6">
-      <h2 className="eyebrow" id="money-label">
-        The money
-      </h2>
-      {amountUsd === undefined ? (
-        <p className="mt-2 text-[20px] leading-[1.35] font-semibold tracking-[-0.01em]">
-          {receipt.moneyImpact.summary}
-        </p>
-      ) : (
-        <>
-          <p className="figure mt-1 text-[clamp(2.5rem,10vw,4rem)] leading-[1.05] text-violet-deep">
-            {formatAmountShort(amountUsd)}
-          </p>
-          <p className="reading mt-3">{receipt.moneyImpact.summary}</p>
-        </>
-      )}
-      {items?.length ? (
-        <div className="mt-5">
-          <h3 className="mb-2 text-sm font-semibold text-ink-soft">
-            Items in the record
-          </h3>
-          <ul>
-            {items.map(({ amount, label, citationIndex }) => (
-              <li className="border-t border-violet-line" key={label}>
-                <a
-                  href={`#quote-${citationIndex + 1}`}
-                  className="flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-1 py-3 no-underline [overflow-wrap:anywhere]"
-                >
-                  <span className="text-ink">{label}</span>
-                  <span className="font-semibold text-violet-deep underline decoration-violet-line underline-offset-4">
-                    {amount}
-                    <span className="sr-only">
-                      , see source quote {citationIndex + 1}
-                    </span>
-                  </span>
-                </a>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-      {showStatus ? (
-        <p className="mt-5">
-          <span className="chip bg-canvas">
-            {STATUS_LABELS[receipt.status]}
-          </span>
-        </p>
-      ) : null}
-    </section>
-  )
-}
-
-function DecisionStatus({
-  receipt,
-  step,
-  deadline,
-}: {
-  receipt: PublicReceipt
-  step: 0 | 1 | 2
-  deadline: Deadline
-}) {
-  return (
-    <div className="mt-10">
-      <ol aria-label="Decision status" className="flex items-start">
-        {DECISION_STEPS.map((name, index) => {
-          // Steps before the current one read as passed: a solid dot and a
-          // violet line. No check mark, since an approval can come from a
-          // signature with no vote. Steps after it stay gray.
-          const current = index === step
-          const passed = index < step
-          const label =
-            index === 2 && step === 2 ? STATUS_LABELS[receipt.status] : name
-          return (
-            <li
-              aria-current={current ? 'step' : undefined}
-              className="relative flex flex-1 flex-col items-center text-center"
-              data-state={current ? 'current' : passed ? 'passed' : 'ahead'}
-              key={name}
-            >
-              {index > 0 ? (
-                <span
-                  aria-hidden="true"
-                  className={`absolute top-[7px] right-1/2 h-0.5 w-full ${index <= step ? 'bg-violet' : 'bg-line'}`}
-                />
-              ) : null}
-              <span
-                aria-hidden="true"
-                className={`relative z-10 size-4 rounded-full border-2 ${current ? 'border-violet bg-violet ring-4 ring-violet-tint' : passed ? 'border-violet bg-violet' : 'border-line-strong bg-canvas'}`}
-              />
-              <span
-                className={`mt-2 text-[14px] leading-tight ${current ? 'font-[650] text-ink' : 'text-ink-soft'}`}
-              >
-                {label}
-              </span>
-            </li>
-          )
-        })}
-      </ol>
-      {deadline ? (
-        <div
+      <Stamp
+        receipt={receipt}
+        showStatus
+        amount={missingAmount(
+          receipt.moneyImpact.amountUsd,
+          receipt.headline,
+          ...paragraphs,
+          ...bullets,
+          ...(items?.map((item) => item.amount) ?? []),
+          items?.length || (!paragraphs.length && !bullets.length)
+            ? summary
+            : '',
+        )}
+      />
+      <h1 className="receipt-title">
+        <Headline text={receipt.headline} />
+      </h1>
+      {deadline && (
+        <p
           className={
             deadline.kind === 'upcoming'
-              ? 'mt-5 rounded-(--radius-control) bg-amber-tint px-4 py-3'
-              : 'mt-5 text-center'
+              ? 'my-4 font-semibold text-amber'
+              : 'my-4 text-ink-soft'
           }
         >
-          <DeadlineLine deadline={deadline} />
-        </div>
+          {deadline.text}
+        </p>
+      )}
+      {items?.length ? (
+        <>
+          <p className="reading">{summary}</p>
+          <section className="my-7">
+            <h2 className="title-section">Items in the record</h2>
+            <ul className="spending-list">
+              {items.map(({ amount, label, citationIndex }, j) => (
+                <li key={j}>
+                  <Link
+                    to="/receipt/$slug"
+                    params={{ slug: receipt.slug }}
+                    hash={'quote-' + (citationIndex + 1)}
+                    activeOptions={{ includeHash: true }}
+                    onClick={(event) => {
+                      if (
+                        !event.metaKey &&
+                        !event.ctrlKey &&
+                        !event.shiftKey &&
+                        !event.altKey
+                      )
+                        document
+                          .getElementById('quote-' + (citationIndex + 1))
+                          ?.focus({ preventScroll: true })
+                    }}
+                    replace
+                  >
+                    <span>{label}</span>
+                    <b>
+                      {amount}
+                      <Icon name="down" />
+                      <span className="sr-only">
+                        See source quote {citationIndex + 1}
+                      </span>
+                    </b>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </section>
+          {evidence}
+          {(paragraphs.length > 0 || bullets.length > 0) && (
+            <h2 className="title-section mt-8">More from the record</h2>
+          )}
+        </>
       ) : null}
-    </div>
-  )
-}
-
-function DeadlineLine({ deadline }: { deadline: NonNullable<Deadline> }) {
-  return (
-    <p
-      className={
-        deadline.kind === 'upcoming'
-          ? 'text-[16px] font-[550] text-amber'
-          : 'text-[16px] text-ink-soft'
-      }
-    >
-      {deadline.text}
-    </p>
+      <div className="receipt-prose">
+        {paragraphs.map((p, j) => (
+          <p key={j}>{p}</p>
+        ))}
+        {bullets.length === 1 && <p>{bullets[0]}</p>}
+        {bullets.length > 1 && (
+          <ul className="dot-list">
+            {bullets.map((b) => (
+              <li key={b}>{b}</li>
+            ))}
+          </ul>
+        )}
+        {!items?.length && !paragraphs.length && !bullets.length && (
+          <p>{summary}</p>
+        )}
+      </div>
+      {receipt.whoIsAffected && (
+        <section className="mt-7">
+          <h2 className="title-section">Who this affects</h2>
+          <p className="reading mt-2">{receipt.whoIsAffected}</p>
+        </section>
+      )}
+      {!items?.length && evidence}
+      <button
+        className="paper-link mt-3"
+        onClick={() => openAsk({ receiptSlug: receipt.slug })}
+      >
+        <Icon name="chat" />
+        Ask about this record
+      </button>
+      {note && <HowItWorks note={note} />}
+      <PartOf trackerIds={receipt.trackerIds} />
+      <ShareActions receipt={receipt} />
+    </article>
   )
 }
 
@@ -283,22 +217,6 @@ function HowItWorks({ note }: { note: ContextNote }) {
   )
 }
 
-function ReceiptAsk({ receipt }: { receipt: PublicReceipt }) {
-  const ask = useAction(api.ask.askAboutReceipt)
-  const slug = receipt.slug
-  return (
-    <InlineAsk
-      lede="Answers come straight from the official record."
-      linkReceipts={false}
-      onAsk={(question) =>
-        ask({ receiptSlug: slug, question, browserToken: browserToken() })
-      }
-      starters={receiptStartersFor(receipt)}
-      title="Ask about this record"
-    />
-  )
-}
-
 function PartOf({ trackerIds }: { trackerIds: PublicReceipt['trackerIds'] }) {
   const trackers = useQuery(
     api.trackers.byIds,
@@ -307,8 +225,9 @@ function PartOf({ trackerIds }: { trackerIds: PublicReceipt['trackerIds'] }) {
   const linked = trackers ?? []
   if (linked.length === 0) return null
   return (
-    <Section className="mt-12" title="Part of">
-      <ul>
+    <section className="mt-12">
+      <h2 className="title-section">Part of</h2>
+      <ul className="mt-5">
         {linked.map((tracker) => (
           <li className="border-t border-line" key={tracker._id}>
             <Link
@@ -333,7 +252,7 @@ function PartOf({ trackerIds }: { trackerIds: PublicReceipt['trackerIds'] }) {
           </li>
         ))}
       </ul>
-    </Section>
+    </section>
   )
 }
 

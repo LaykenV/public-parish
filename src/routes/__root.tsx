@@ -5,7 +5,9 @@ import { BOOT_ROUTE_SCRIPT, BootShell } from '../components/boot-shell'
 import { NotFound } from '../components/site-shell'
 import ConvexProvider from '../integrations/convex/provider'
 
-import interFontUrl from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url'
+import { FeedNavigation } from '../features/home/feed-navigation'
+import { AskProvider } from '../features/ask/ask-provider'
+import paperFontUrl from '@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2?url'
 import appCss from '../styles.css?url'
 
 const convexOrigin = (() => {
@@ -32,7 +34,7 @@ export const Route = createRootRoute({
       {
         name: 'viewport',
         content:
-          'width=device-width, initial-scale=1, interactive-widget=resizes-content',
+          'width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content',
       },
       {
         title:
@@ -42,10 +44,6 @@ export const Route = createRootRoute({
         name: 'description',
         content:
           'Plain English. Every claim linked to the official PDF. Built by Layken Varholdt.',
-      },
-      {
-        name: 'theme-color',
-        content: '#FFFFFF',
       },
       {
         property: 'og:type',
@@ -130,7 +128,7 @@ export const Route = createRootRoute({
         rel: 'preload',
         as: 'font',
         type: 'font/woff2',
-        href: interFontUrl,
+        href: paperFontUrl,
         crossOrigin: 'anonymous',
       },
       {
@@ -167,16 +165,19 @@ function RootDocument({ children }: { children: React.ReactNode }) {
   const [mounted, setMounted] = useState(false)
   useLayoutEffect(() => setMounted(true), [])
   return (
-    // The boot script adds .pp-inner to <html> before hydration.
+    // The boot script sets dark paper and the browser color before hydration.
     <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
+        <meta name="theme-color" content="#e8dbf9" suppressHydrationWarning />
         <script dangerouslySetInnerHTML={{ __html: BOOT_ROUTE_SCRIPT }} />
       </head>
       <body>
         {mounted ? (
           <ConvexProvider>
-            {children}
+            <FeedNavigation>
+              <AskProvider>{children}</AskProvider>
+            </FeedNavigation>
             <Suspense>
               <Devtools />
             </Suspense>

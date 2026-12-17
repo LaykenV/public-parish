@@ -1,151 +1,251 @@
-import { useNavigate } from '@tanstack/react-router'
-import { useEffect, useRef } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useQuery } from 'convex/react'
+import { api } from '../../../convex/_generated/api'
+import { Icon } from '../../components/icon'
+import { PLACE_LABELS } from '../../lib/labels'
+import boundaries from './boundaries.json'
+import { ChooseButton, useChoosePlace } from './parish-picker'
+import { summarize } from './overview'
 
-import type {
-  JurisdictionSlug,
-  ReceiptCategory,
-} from '../../../convex/validators'
-import { ExternalLink } from '../../components/external-link'
-import { MAX_QUESTION } from '../ask/prefill'
-import { LOUISIANA_OUTLINE_PATH } from './louisiana-path'
-import { ParishPicker, SearchIcon } from './parish-picker'
-import { placeName, trackedParishes } from './parishes'
-import { useHomeFilters } from './use-home-filters'
+type Parish = keyof typeof boundaries
+const parishes = Object.keys(boundaries) as Array<Parish>
+const shape = Object.values(boundaries).join('')
+const shades = [
+  ['#c9b4ef', '#ac8cd8'],
+  ['#ddcbf8', '#bca1e5'],
+  ['#bba3e4', '#a987d8'],
+  ['#b49ada', '#997bcd'],
+  ['#d2bff2', '#b496dc'],
+  ['#ecdefe', '#d3bdec'],
+]
 
-// A wide screen shows this many shortcuts beside the picker, however many
-// parishes go live. A phone shows the picker alone.
-const QUICK_LIMIT = 4
-
-// The top of the band. A phone's browser bar takes this color on the home
-// page, and goes back to white on every other page.
-const BAND_TOP = '#1b1230'
-
-// The top of the home page: a deep plum band with the headline, and a white
-// card across its lower edge. The card picks the place and asks a question.
-export function HomeHero({
-  place,
-  topic,
-}: {
-  place: JurisdictionSlug | undefined
-  topic: ReceiptCategory | undefined
-}) {
-  const navigate = useNavigate()
-  const { overview, activeTopic, show } = useHomeFilters(place, topic)
-  const tracked = trackedParishes(
-    overview?.places.map((entry) => entry.jurisdictionSlug),
-  )
-  const quick: Array<JurisdictionSlug> = (
-    ['louisiana', ...tracked] as const
-  ).slice(0, QUICK_LIMIT)
-  const askPlace =
-    place === 'louisiana' || (place && tracked.includes(place))
-      ? place
-      : undefined
-  const question = useRef<HTMLInputElement>(null)
-  useThemeColor(BAND_TOP)
-
-  const pick = (next: JurisdictionSlug | undefined) =>
-    show({ place: next, topic: activeTopic })
-
+const Paper = memo(function PaperMap() {
   return (
-    <section aria-label="Introduction" className="hero-band">
-      <div aria-hidden="true" className="hero-backdrop">
-        <div className="hero-glow" />
-        <div className="hero-dots" />
-        <svg className="hero-state" viewBox="0 0 260 240">
-          <path d={LOUISIANA_OUTLINE_PATH} />
-        </svg>
-      </div>
-      <div className="hero">
-        <h1 className="hero-title">
-          Understand what Louisiana&rsquo;s government is deciding.
-        </h1>
-        <p className="hero-sub">
-          Plain English. Every claim linked to the official PDF. Built by{' '}
-          <ExternalLink href="https://www.varholdt.com">
-            Layken Varholdt
-          </ExternalLink>
-          .
-        </p>
-        <div className="spotlight">
-          <div className="chooser">
-            <ParishPicker
-              onPlace={pick}
-              overview={overview}
-              place={place}
-              tracked={tracked}
-            />
-            <div aria-label="Jump to a place" className="quick" role="group">
-              {quick.map((slug) => (
-                <button
-                  aria-pressed={slug === place}
-                  className="quick-item"
-                  key={slug}
-                  // A shortcut that is already on turns the filter back off.
-                  onClick={() => pick(slug === place ? undefined : slug)}
-                  type="button"
-                >
-                  {placeName(slug)}
-                </button>
-              ))}
-            </div>
-          </div>
-          <form
-            className="hero-ask"
-            onSubmit={(event) => {
-              event.preventDefault()
-              const asked = question.current?.value.trim() ?? ''
-              if (!asked) {
-                question.current?.focus()
-                return
-              }
-              void navigate({
-                to: '/ask',
-                // A parish with no receipts has nothing to answer from, so
-                // its question goes to all of Louisiana.
-                search: { q: asked, ...(askPlace ? { place: askPlace } : {}) },
-              })
-            }}
-            role="search"
+    <>
+      <defs>
+        {shades.map(([top, bottom], j) => (
+          <linearGradient key={top} id={'shade' + j} x2=".35" y2="1">
+            <stop stopColor={top} />
+            <stop offset="1" stopColor={bottom} />
+          </linearGradient>
+        ))}
+        <filter id="texture">
+          <feTurbulence
+            baseFrequency=".64"
+            numOctaves={3}
+            stitchTiles="stitch"
+          />
+        </filter>
+        <clipPath id="shape">
+          <path d={shape} />
+        </clipPath>
+      </defs>
+      <path fill="#75549e" transform="translate(1 7)" d={shape} />
+      {parishes.map((p, j) => (
+        <path
+          key={p}
+          className="tile"
+          fill={'url(#shade' + ((j * 17 + Math.floor(j / 6)) % 6) + ')'}
+          d={boundaries[p]}
+        />
+      ))}
+      <g pointerEvents="none" clipPath="url(#shape)">
+        <rect width="530" height="480" filter="url(#texture)" opacity=".24" />
+      </g>
+    </>
+  )
+})
+
+export function HomeHero() {
+  const choose = useChoosePlace()
+  const overview = useQuery(api.receipts.public.overview)
+  const [big, expand] = useState(false)
+  const toggle = useRef<HTMLButtonElement>(null)
+  const wasBig = useRef(false)
+  useLayoutEffect(() => {
+    if (big !== wasBig.current) toggle.current?.focus({ preventScroll: true })
+    wasBig.current = big
+  }, [big])
+  const [pending, select] = useState<Parish>()
+  const [hover, setHover] = useState<{ parish: Parish; rect: DOMRect }>()
+  const raised = hover?.parish ?? pending
+  const count =
+    hover && overview ? summarize(overview, hover.parish).receipts : undefined
+  function navigateMap(event: React.KeyboardEvent) {
+    const index = pending ? parishes.indexOf(pending) : -1
+    const last = parishes.length - 1
+    const keys: Record<string, number> = {
+      Home: 0,
+      End: last,
+      ArrowUp: index <= 0 ? last : index - 1,
+      ArrowDown: index === last ? 0 : index + 1,
+    }
+    if (pending && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault()
+      choose(pending)
+    } else if (Object.hasOwn(keys, event.key)) {
+      event.preventDefault()
+      setHover(undefined)
+      select(parishes[keys[event.key]])
+    }
+  }
+  function reset() {
+    select(undefined)
+    expand(false)
+    setHover(undefined)
+  }
+  useEffect(() => {
+    function clear() {
+      setHover(undefined)
+    }
+    function escape(e: KeyboardEvent) {
+      if (e.key === 'Escape' && !document.querySelector('dialog[open]')) reset()
+    }
+    window.addEventListener('scroll', clear, { passive: true })
+    window.addEventListener('resize', clear)
+    window.addEventListener('keydown', escape)
+    return () => {
+      window.removeEventListener('scroll', clear)
+      window.removeEventListener('resize', clear)
+      window.removeEventListener('keydown', escape)
+    }
+  }, [])
+  return (
+    <section
+      aria-label="Introduction"
+      className={'parish-hero' + (big ? ' expanded' : '')}
+    >
+      <h1 className={big ? 'sr-only' : ''}>
+        What’s happening <br />
+        in your parish?
+      </h1>
+      {big && (
+        <div className="flex items-center justify-between gap-2">
+          <button
+            ref={toggle}
+            className="paper-icon"
+            onClick={reset}
+            aria-label="Close map"
           >
-            <SearchIcon className="hero-ask-icon" />
-            <input
-              aria-label="Ask a question"
-              autoComplete="off"
-              className="hero-ask-input"
-              enterKeyHint="search"
-              maxLength={MAX_QUESTION}
-              name="q"
-              placeholder="Ask public records…"
-              ref={question}
-              type="search"
-            />
-            <button className="hero-ask-button" type="submit">
-              Ask
-            </button>
-          </form>
-          <p className="spotlight-note">
-            Answers come only from official records on file.
-          </p>
+            <Icon name="close" />
+          </button>
+          <strong className="text-lg tracking-tight">Choose a parish</strong>
+          <ChooseButton className="choose-by-name">By name</ChooseButton>
         </div>
+      )}
+      <div className="parish-map">
+        <svg
+          role={big ? 'listbox' : 'img'}
+          tabIndex={big ? 0 : undefined}
+          onKeyDown={big ? navigateMap : undefined}
+          aria-activedescendant={big && pending ? 'map-' + pending : undefined}
+          aria-label="Louisiana parish map"
+          viewBox="-5 -7 530 482"
+          className="atlas"
+          onPointerLeave={() => setHover(undefined)}
+        >
+          <Paper />
+          {raised && <path className="raised" d={boundaries[raised]} />}
+          {parishes.map((p) => (
+            <path
+              className="hit"
+              key={p}
+              data-parish={p}
+              id={'map-' + p}
+              role={big ? 'option' : undefined}
+              aria-label={big ? PLACE_LABELS[p] : undefined}
+              aria-selected={big ? p === pending : undefined}
+              d={boundaries[p]}
+              onPointerEnter={(e) => {
+                if (e.pointerType === 'mouse')
+                  setHover({
+                    parish: p,
+                    rect: e.currentTarget.getBoundingClientRect(),
+                  })
+              }}
+              onPointerLeave={() => setHover(undefined)}
+              onClick={(e) => {
+                const pointer =
+                  'pointerType' in e.nativeEvent
+                    ? e.nativeEvent.pointerType
+                    : ''
+                const mouse = pointer
+                  ? pointer === 'mouse'
+                  : matchMedia('(hover:hover) and (pointer:fine)').matches
+                if (
+                  pending === p ||
+                  (mouse && !matchMedia('(max-width:850px)').matches)
+                )
+                  choose(p)
+                else {
+                  expand(true)
+                  select(p)
+                }
+              }}
+            />
+          ))}
+        </svg>
+        {!big && (
+          <button
+            ref={toggle}
+            aria-label="Enlarge parish map"
+            className="paper-icon enlarge"
+            onClick={() => {
+              setHover(undefined)
+              expand(true)
+            }}
+          >
+            <Icon name="expand" />
+          </button>
+        )}
+        {hover && (
+          <div
+            className="parish-hint"
+            style={{
+              left: Math.min(
+                innerWidth - 112,
+                Math.max(112, hover.rect.left + hover.rect.width / 2),
+              ),
+              top:
+                hover.rect.top > 84
+                  ? hover.rect.top - 22
+                  : hover.rect.bottom + 76,
+            }}
+          >
+            {PLACE_LABELS[hover.parish]}
+            {count !== undefined && (
+              <small>
+                {count}
+                {overview?.capped ? '+' : ''}{' '}
+                {count === 1 ? 'receipt' : 'receipts'}
+              </small>
+            )}
+          </div>
+        )}
       </div>
+      {big ? (
+        <div
+          className="mt-6 flex min-h-14 items-center justify-center"
+          aria-live="polite"
+        >
+          {pending ? (
+            <button
+              className="btn btn-primary w-full"
+              onClick={() => choose(pending)}
+            >
+              View {PLACE_LABELS[pending]}
+              <Icon name="go" />
+            </button>
+          ) : (
+            <span className="text-ink-soft">Select a parish on the map</span>
+          )}
+        </div>
+      ) : (
+        <ChooseButton className="find-parish">
+          <Icon name="ask" />
+          Find your parish
+        </ChooseButton>
+      )}
     </section>
   )
-}
-
-// The page shell is prerendered once for every path, so a route cannot set
-// its own theme-color in the head. This sets it while the hero is mounted.
-function useThemeColor(color: string) {
-  useEffect(() => {
-    const metas = [
-      ...document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]'),
-    ]
-    const before = metas.map((meta) => meta.content)
-    for (const meta of metas) meta.content = color
-    return () => {
-      metas.forEach((meta, index) => {
-        meta.content = before[index]
-      })
-    }
-  }, [color])
 }

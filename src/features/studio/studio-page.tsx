@@ -78,7 +78,7 @@ export function StudioPage({ tab, slug }: { tab: StudioTab; slug?: string }) {
         {TABS.map(([key, label]) => (
           <Link
             aria-current={tab === key ? 'page' : undefined}
-            className="pill text-ink no-underline aria-[current=page]:border-violet aria-[current=page]:bg-violet aria-[current=page]:text-white"
+            className="pill text-ink no-underline aria-[current=page]:border-violet aria-[current=page]:bg-violet aria-[current=page]:text-on-violet"
             key={key}
             search={{ tab: key }}
             to="/studio"

@@ -1,7 +1,8 @@
 import { useMutation, useQuery } from 'convex/react'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useId, useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
+import { Sheet } from '../../components/sheet'
 import { browserToken, errorMessage, randomHex } from '../../lib/browser'
 import { CONTACT_EMAIL } from '../../lib/labels'
 
@@ -27,7 +28,6 @@ export function ReportDialog({
   receiptSlug: string
   onClose: () => void
 }) {
-  const dialog = useRef<HTMLDialogElement>(null)
   const availability = useQuery(api.sourceReports.reports.availability)
   const submit = useMutation(api.sourceReports.reports.submit)
   const [submissionId] = useState(() => randomHex(16))
@@ -39,10 +39,6 @@ export function ReportDialog({
   const [sent, setSent] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const id = useId()
-
-  useEffect(() => {
-    dialog.current?.showModal()
-  }, [])
 
   const send = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -73,15 +69,7 @@ export function ReportDialog({
 
   const length = description.trim().length
   return (
-    <dialog
-      aria-labelledby={`${id}-title`}
-      className="m-auto w-[calc(100%-32px)] max-w-[560px] rounded-(--radius-card) border border-line bg-canvas p-6 text-ink shadow-(--shadow-lift) backdrop:bg-ink/40"
-      onClose={onClose}
-      ref={dialog}
-    >
-      <h2 className="title-section" id={`${id}-title`}>
-        Report an error
-      </h2>
+    <Sheet title="Report an error" close={onClose}>
       {sent ? (
         <p className="mt-4 text-[17px] font-[600] text-verified" role="status">
           Sent. Thank you.
@@ -92,7 +80,7 @@ export function ReportDialog({
           <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a> instead.
         </p>
       ) : (
-        <form className="mt-4 space-y-4" onSubmit={send}>
+        <form className="sheet-scroll mt-4 space-y-4" onSubmit={send}>
           <fieldset>
             <legend className="text-[15px] font-[600]">What is wrong?</legend>
             <div className="mt-2 grid gap-2">
@@ -177,13 +165,6 @@ export function ReportDialog({
           </button>
         </form>
       )}
-      <button
-        className="btn btn-secondary mt-4 w-full sm:w-auto"
-        onClick={() => dialog.current?.close()}
-        type="button"
-      >
-        Close
-      </button>
-    </dialog>
+    </Sheet>
   )
 }

@@ -12,7 +12,7 @@ function Unsubscribe() {
   const { token } = Route.useParams()
   return (
     <SiteShell>
-      <UnsubscribePage token={token} />
+      <UnsubscribePage key={token} token={token} />
     </SiteShell>
   )
 }

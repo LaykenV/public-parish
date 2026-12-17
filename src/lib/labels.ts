@@ -12,7 +12,7 @@ export const ALL_JURISDICTIONS_KEY: typeof ConvexAllJurisdictionsKey = 'all'
 
 // For pills, chips, and map pins, where "Parish" is noise.
 export const PLACE_SHORT: Record<JurisdictionSlug, string> = {
-  louisiana: 'Statewide',
+  louisiana: 'State government',
   'acadia-parish': 'Acadia',
   'allen-parish': 'Allen',
   'ascension-parish': 'Ascension',
@@ -90,9 +90,9 @@ export const PLACE_LABELS = Object.fromEntries(
 ) as Record<JurisdictionSlug, string>
 
 // Human-readable name for any jurisdiction follow targetKey, including the
-// first-class 'all' key for All Louisiana alerts.
+// first-class 'all' key for All receipts alerts.
 export function followPlaceLabel(targetKey: string): string {
-  if (targetKey === 'all') return 'All Louisiana (statewide & every parish)'
+  if (targetKey === 'all') return 'All receipts'
   const place = PLACES.find((slug) => slug === targetKey)
   return place ? PLACE_LABELS[place] : targetKey
 }

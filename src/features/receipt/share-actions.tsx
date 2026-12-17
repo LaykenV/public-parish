@@ -90,7 +90,7 @@ export function ShareActions({ receipt }: { receipt: PublicReceipt }) {
         ) : null}
         <span
           aria-live="polite"
-          className="text-[15px] font-[550] text-ink-soft"
+          className="text-[15px] font-[550] text-ink-soft empty:sr-only"
           role="status"
         >
           {note}

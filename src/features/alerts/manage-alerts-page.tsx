@@ -1,3 +1,4 @@
+import { Link } from '@tanstack/react-router'
 import { useMutation, useQuery } from 'convex/react'
 import type { FunctionReturnType } from 'convex/server'
 import { useCallback, useEffect, useState } from 'react'
@@ -6,17 +7,16 @@ import { api } from '../../../convex/_generated/api'
 import { CadencePicker } from '../../components/cadence-picker'
 import { PageTitle } from '../../components/section'
 import { followPlaceLabel } from '../../lib/labels'
+import { trackerName } from '../tracker/tracker-name'
 
 type AlertsView = FunctionReturnType<typeof api.email.management.view>
 type Follow = NonNullable<AlertsView>['follows'][number]
 
 export function ManageAlertsPage({ token }: { token: string }) {
-  // The server checks the link's expiry on its own clock each time this
-  // runs, so it is a mutation called on load and after each change.
+  // The server checks expiry on its own clock on load and after each change.
   const openView = useMutation(api.email.management.view)
   const setCadence = useMutation(api.email.management.setCadence)
   const removeFollow = useMutation(api.email.management.removeFollow)
-  const unsubscribe = useMutation(api.email.management.unsubscribe)
   const trackers = useQuery(api.trackers.featured)
   const [view, setView] = useState<AlertsView | undefined>(undefined)
   const [error, setError] = useState<string | null>(null)
@@ -26,7 +26,7 @@ export function ManageAlertsPage({ token }: { token: string }) {
     try {
       setView(await openView({ token }))
     } catch {
-      setView(null)
+      setError('Could not load your alerts. Reload this page to try again.')
     }
   }, [openView, token])
 
@@ -34,34 +34,32 @@ export function ManageAlertsPage({ token }: { token: string }) {
     void reload()
   }, [reload])
 
-  const run = async (work: () => Promise<unknown>) => {
+  async function save(
+    followId: Follow['followId'],
+    cadence?: Follow['cadence'],
+  ) {
     setError(null)
+    setSaving(followId)
     try {
-      await work()
+      if (cadence) await setCadence({ token, followId, cadence })
+      else await removeFollow({ token, followId })
     } catch {
-      setError('That did not save. This link may have expired.')
+      setError(
+        'That did not save. Try again or use the link in your newest email.',
+      )
     }
     await reload()
+    setSaving(null)
   }
 
   const nameOf = (follow: Follow) => {
     if (follow.targetType === 'jurisdiction') {
       return followPlaceLabel(follow.targetKey)
     }
-    return (
-      trackers?.find((tracker) => tracker.slug === follow.targetKey)?.title ??
-      follow.targetKey
-    )
+    const tracker = trackers?.find((item) => item.slug === follow.targetKey)
+    return tracker ? trackerName(tracker) : follow.targetKey
   }
 
-  if (view === undefined) {
-    return (
-      <div aria-busy="true" aria-label="Loading alerts">
-        <div className="skeleton h-10 w-2/3" />
-        <div className="skeleton mt-8 h-28 w-full rounded-(--radius-card)" />
-      </div>
-    )
-  }
   if (view === null) {
     return (
       <>
@@ -74,65 +72,85 @@ export function ManageAlertsPage({ token }: { token: string }) {
   }
 
   return (
-    <>
+    <div className="mx-auto max-w-[580px]">
       <PageTitle>Your email alerts</PageTitle>
-      {view.state === 'unsubscribed' ? (
-        <p className="reading mt-4">
-          You are unsubscribed. Public Parish will not email you.
-        </p>
-      ) : view.follows.length === 0 ? (
-        <p className="reading mt-4">
-          You are not following anything right now.
-        </p>
-      ) : null}
-      <ul className="mt-8 grid gap-3">
-        {view.follows.map((follow) => (
-          <li className="card p-5" key={follow.followId}>
-            <p className="text-[18px] leading-snug font-[650] tracking-[-0.015em]">
-              {nameOf(follow)}
-            </p>
-            <div className="mt-3">
-              <CadencePicker
-                disabled={saving === follow.followId}
-                legend={`How often for ${nameOf(follow)}`}
-                onChange={(cadence) => {
-                  if (cadence === follow.cadence) return
-                  setSaving(follow.followId)
-                  void run(() =>
-                    setCadence({ token, followId: follow.followId, cadence }),
-                  ).finally(() => setSaving(null))
-                }}
-                value={follow.cadence}
-              />
-            </div>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <button
-                className="btn btn-secondary"
-                onClick={() =>
-                  run(() => removeFollow({ token, followId: follow.followId }))
-                }
-                type="button"
-              >
-                Remove
-              </button>
-            </div>
-          </li>
-        ))}
-      </ul>
-      {view.state !== 'unsubscribed' ? (
-        <button
-          className="btn btn-secondary mt-10 text-alert"
-          onClick={() => run(() => unsubscribe({ token }))}
-          type="button"
-        >
-          Unsubscribe from all email
-        </button>
-      ) : null}
       {error ? (
-        <p className="mt-4 text-[15px] font-[550] text-alert" role="alert">
+        <p className="mt-4 font-medium text-alert" role="alert">
           {error}
         </p>
       ) : null}
-    </>
+      {view === undefined ? (
+        !error && (
+          <div
+            aria-busy="true"
+            aria-label="Loading alerts"
+            className="skeleton mt-8 h-28 w-full"
+          />
+        )
+      ) : view.state === 'unsubscribed' ? (
+        <p className="reading mt-4">
+          You’ve unsubscribed from all Public Parish email.
+        </p>
+      ) : (
+        <>
+          <p className="lede mt-3">
+            {view.follows.length
+              ? 'Choose how often to get each alert. Changes save automatically.'
+              : 'You aren’t following any places or trackers.'}
+          </p>
+          <ul className="mt-6 divide-y divide-line border-y border-line">
+            {view.follows.map((follow) => {
+              const name = nameOf(follow)
+              return (
+                <li
+                  className="pt-2 pb-5"
+                  key={follow.followId}
+                  aria-busy={saving === follow.followId}
+                >
+                  <div className="mb-2 flex items-center justify-between gap-3">
+                    <h2 className="text-lg leading-snug font-bold tracking-tight">
+                      {name}
+                    </h2>
+                    <button
+                      aria-label={`Remove ${name}`}
+                      className="min-h-11 text-[15px] font-semibold text-ink-soft hover:text-alert"
+                      disabled={saving !== null}
+                      onClick={() => void save(follow.followId)}
+                      type="button"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                  <CadencePicker
+                    disabled={saving !== null}
+                    legend={`How often for ${name}`}
+                    onChange={(cadence) => {
+                      if (cadence !== follow.cadence)
+                        void save(follow.followId, cadence)
+                    }}
+                    value={follow.cadence}
+                  />
+                </li>
+              )
+            })}
+          </ul>
+          <div className="mt-4 flex flex-wrap justify-between gap-x-5">
+            <Link
+              className="inline-flex min-h-11 items-center font-semibold no-underline hover:underline"
+              to="/following"
+            >
+              Add alerts
+            </Link>
+            <Link
+              className="link-quiet text-alert"
+              params={{ token }}
+              to="/email/unsubscribe/$token"
+            >
+              Unsubscribe from all email
+            </Link>
+          </div>
+        </>
+      )}
+    </div>
   )
 }

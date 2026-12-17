@@ -12,7 +12,7 @@ function ManageAlerts() {
   const { token } = Route.useParams()
   return (
     <SiteShell>
-      <ManageAlertsPage token={token} />
+      <ManageAlertsPage key={token} token={token} />
     </SiteShell>
   )
 }

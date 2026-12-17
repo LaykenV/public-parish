@@ -29,7 +29,7 @@ export function CadencePicker({
 }) {
   const name = useId()
   return (
-    <fieldset disabled={disabled}>
+    <fieldset className="min-w-0" disabled={disabled}>
       <legend
         className={
           showLegend ? 'mb-2 text-[15px] font-[600] text-ink' : 'sr-only'

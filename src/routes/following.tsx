@@ -22,7 +22,11 @@ function Following() {
   const { place, tracker } = Route.useSearch()
   return (
     <SiteShell>
-      <FollowingPage place={place} tracker={tracker} />
+      <FollowingPage
+        key={`${place ?? ''}:${tracker ?? ''}`}
+        place={place}
+        tracker={tracker}
+      />
     </SiteShell>
   )
 }

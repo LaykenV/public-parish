@@ -1,5 +1,5 @@
 import { useQuery } from 'convex/react'
-import { useId, useState } from 'react'
+import { useRef, useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
 import type {
@@ -7,23 +7,63 @@ import type {
   JurisdictionSlug,
 } from '../../../convex/validators'
 import { AlertSignup } from '../../components/alert-signup'
-import { PageTitle, Section } from '../../components/section'
+import { CadencePicker } from '../../components/cadence-picker'
+import { Icon } from '../../components/icon'
+import { Sheet } from '../../components/sheet'
+import { PageTitle } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
-import { trackedParishes } from '../home/parishes'
-import {
-  ALL_JURISDICTIONS_KEY,
-  PLACES,
-  PLACE_LABELS,
-  parsePlace,
-} from '../../lib/labels'
-import type { FollowTarget } from '../../lib/types'
+import { ALL_JURISDICTIONS_KEY, PLACES, PLACE_LABELS } from '../../lib/labels'
+import type { FollowTarget, Tracker } from '../../lib/types'
+import { placeAlias } from '../home/parishes'
+import { trackerName } from '../tracker/tracker-name'
 
-// The first pick is saved with the code. The rest go in one addFollows
-// call, which takes 12.
+// Email verification saves one pick. The next call can save 12 more.
 const MAX_PICKS = 13
 
-function toggle<T extends string>(list: Array<T>, value: T, on: boolean) {
-  return on ? [...new Set([...list, value])] : list.filter((v) => v !== value)
+type Choice = {
+  target: FollowTarget
+  label: string
+  note?: string
+  tracker?: Tracker
+}
+
+const keyOf = (target: FollowTarget) =>
+  target.targetType + ':' + target.targetKey
+const normalize = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/saint/g, 'st')
+    .replace(/[^a-z0-9]/g, '')
+
+function ChoiceLabel({
+  choice,
+  showNote = false,
+}: {
+  choice: Choice
+  showNote?: boolean
+}) {
+  const { tracker, label, note } = choice
+  return (
+    <>
+      {tracker ? (
+        <TrackerArt
+          category={tracker.category}
+          className="w-14 flex-none rounded-lg"
+          coverUrl={tracker.coverUrl}
+          sizes="56px"
+          slug={tracker.slug}
+        />
+      ) : null}
+      <span className="min-w-0 flex-1 text-base leading-snug font-semibold [overflow-wrap:anywhere]">
+        {label}
+        {showNote && note ? (
+          <span className="mt-0.5 block text-sm font-normal text-ink-soft">
+            {note}
+          </span>
+        ) : null}
+      </span>
+    </>
+  )
 }
 
 export function FollowingPage({
@@ -35,193 +75,252 @@ export function FollowingPage({
 }) {
   const trackers = useQuery(api.trackers.featured)
   const overview = useQuery(api.receipts.public.overview)
-  const [allLouisiana, setAllLouisiana] = useState(false)
-  const [places, setPlaces] = useState<Array<JurisdictionSlug>>(
-    place ? [place] : [],
-  )
-  const addId = useId()
-  // Statewide, then the parishes with receipts. A parish with no source
-  // yet gets a row once it is picked, here or from the home page.
-  const covered: Array<JurisdictionSlug> = [
-    'louisiana',
-    ...trackedParishes(overview?.places.map((entry) => entry.jurisdictionSlug)),
-  ]
-  const added = places.filter((slug) => !covered.includes(slug))
-  const rest = PLACES.filter(
-    (slug) => !covered.includes(slug) && !added.includes(slug),
-  )
-  const [trackerSlugs, setTrackerSlugs] = useState<Array<string>>(
-    tracker ? [tracker] : [],
-  )
+  const [picks, setPicks] = useState<Array<FollowTarget>>(() => {
+    const initial: Array<FollowTarget> = []
+    if (place) initial.push({ targetType: 'jurisdiction', targetKey: place })
+    if (tracker) initial.push({ targetType: 'tracker', targetKey: tracker })
+    return initial
+  })
   const [cadence, setCadence] = useState<FollowCadence>('both')
-
-  // Ignore a ?tracker= that is not a real tracker.
-  const knownTrackers = trackerSlugs.filter(
-    (slug) => trackers?.some((item) => item.slug === slug) ?? false,
-  )
-  const targets: Array<FollowTarget> = [
-    ...(allLouisiana
-      ? [
-          {
-            targetType: 'jurisdiction' as const,
-            targetKey: ALL_JURISDICTIONS_KEY,
-          },
-        ]
-      : places.map((key) => ({
-          targetType: 'jurisdiction' as const,
-          targetKey: key,
-        }))),
-    ...knownTrackers.map((key) => ({
-      targetType: 'tracker' as const,
-      targetKey: key,
-    })),
+  const [editing, setEditing] = useState(false)
+  const places: Array<Choice> = [
+    {
+      target: { targetType: 'jurisdiction', targetKey: ALL_JURISDICTIONS_KEY },
+      label: 'All receipts',
+      note: 'State records and every parish',
+    },
+    {
+      target: { targetType: 'jurisdiction', targetKey: 'louisiana' },
+      label: PLACE_LABELS.louisiana,
+    },
   ]
+  const parishes: Array<Choice> = PLACES.filter(
+    (slug) => slug !== 'louisiana',
+  ).map((slug) => ({
+    label: PLACE_LABELS[slug],
+    target: { targetType: 'jurisdiction', targetKey: slug },
+    // A capped overview may have missed a parish with records.
+    note:
+      overview &&
+      !overview.capped &&
+      !overview.places.some((entry) => entry.jurisdictionSlug === slug)
+        ? 'No records yet. Alerts start when we add this parish.'
+        : undefined,
+  }))
+  const stories: Array<Choice> = (trackers ?? []).map((item) => ({
+    label: trackerName(item),
+    target: { targetType: 'tracker', targetKey: item.slug },
+    tracker: item,
+  }))
+  const choices = [...places, ...stories, ...parishes]
+  // Only send verified tracker slugs, including when the URL preselects one.
+  const selected = picks.flatMap((pick) => {
+    const match = choices.find((choice) => keyOf(choice.target) === keyOf(pick))
+    return match ? [match] : []
+  })
+  const waiting = !!tracker && trackers === undefined
+  const remove = (target: FollowTarget) =>
+    setPicks(picks.filter((pick) => keyOf(pick) !== keyOf(target)))
+  function add(target: FollowTarget) {
+    if (selected.length >= MAX_PICKS) return
+    // "All receipts" covers every place. Switching to a single place
+    // replaces that choice without disturbing the selected trackers.
+    const keep = picks.filter(
+      (pick) =>
+        pick.targetType !== 'jurisdiction' ||
+        target.targetType !== 'jurisdiction' ||
+        (target.targetKey !== ALL_JURISDICTIONS_KEY &&
+          pick.targetKey !== ALL_JURISDICTIONS_KEY),
+    )
+    setPicks([...keep, target])
+  }
 
   return (
-    <>
+    <div className="mx-auto max-w-[580px]">
       <PageTitle>Get alerts</PageTitle>
-      <p className="lede mt-3">
-        No account. Pick what to watch, then confirm your email.
-      </p>
-      <Section title="Places">
-        <fieldset className="grid gap-2">
-          <legend className="sr-only">Places</legend>
-          <label className="choice">
-            <input
-              checked={allLouisiana}
-              onChange={(event) => setAllLouisiana(event.target.checked)}
-              type="checkbox"
-            />
-            <span className="text-[17px] leading-snug font-[550]">
-              All Louisiana (statewide &amp; every parish)
-            </span>
-          </label>
-          {[...covered, ...added].map((slug) => (
-            <label className="choice" key={slug}>
-              <input
-                checked={!allLouisiana && places.includes(slug)}
-                disabled={allLouisiana}
-                onChange={(event) =>
-                  setPlaces(toggle(places, slug, event.target.checked))
-                }
-                type="checkbox"
-              />
-              <span className="text-[17px] leading-snug font-[550]">
-                {slug === 'louisiana' ? 'Statewide money' : PLACE_LABELS[slug]}
-                {/* Wait for the overview, so a covered parish never says
-                    this while it loads. A capped overview did not count
-                    every receipt, so it cannot say this at all. */}
-                {overview !== undefined &&
-                !overview.capped &&
-                added.includes(slug) ? (
-                  <span className="block text-[14.5px] font-[450] text-ink-soft">
-                    No records yet. Your alerts start when we add this parish.
-                  </span>
-                ) : null}
-              </span>
-            </label>
-          ))}
-        </fieldset>
-        <label
-          className="mt-5 mb-2 block text-[15px] font-[600] text-ink"
-          htmlFor={addId}
-        >
-          Don&rsquo;t see your parish?
-        </label>
-        <select
-          className="field"
-          id={addId}
-          onChange={(event) => {
-            const slug = parsePlace(event.target.value)
-            if (slug) setPlaces(toggle(places, slug, true))
-          }}
-          value=""
-        >
-          <option value="">Add another parish</option>
-          {rest.map((slug) => (
-            <option key={slug} value={slug}>
-              {PLACE_LABELS[slug]}
-            </option>
-          ))}
-        </select>
-        {/* A capped overview did not count every receipt, so a parish in
-            this list may have records. */}
-        {overview?.capped ? null : (
-          <p className="mt-2 text-[14.5px] text-ink-soft">
-            We don&rsquo;t have records from these parishes yet. Follow one and
-            your alerts start when we add it.
-          </p>
-        )}
-      </Section>
-      <Section title="Trackers">
-        <fieldset className="grid gap-2">
-          <legend className="sr-only">Trackers</legend>
-          {trackers === undefined ? (
-            <div aria-busy="true" className="skeleton h-[72px]" />
-          ) : (
-            trackers.map((item) => (
-              <label className="choice" key={item._id}>
-                <input
-                  checked={trackerSlugs.includes(item.slug)}
-                  onChange={(event) =>
-                    setTrackerSlugs(
-                      toggle(trackerSlugs, item.slug, event.target.checked),
-                    )
+      <AlertSignup
+        buttonLabel="Send code"
+        cadence={cadence}
+        disabled={waiting || !selected.length || selected.length > MAX_PICKS}
+        targets={selected.map((choice) => choice.target)}
+        preferences={
+          <>
+            <p className="lede mt-3">
+              Choose what to follow and how often we email you.
+            </p>
+            <section className="mt-7">
+              <h2 className="mb-3 text-lg font-bold tracking-tight">
+                What to follow
+              </h2>
+              {waiting ? (
+                <div aria-busy="true" className="skeleton mb-3 h-14" />
+              ) : null}
+              {selected.length > 0 ? (
+                <ul className="mb-3 divide-y divide-line border-y border-line">
+                  {selected.map((choice) => (
+                    <li
+                      className="flex items-center gap-3 py-2"
+                      key={keyOf(choice.target)}
+                    >
+                      <ChoiceLabel choice={choice} showNote />
+                      <button
+                        aria-label={`Remove ${choice.label}`}
+                        className="-mr-2 grid size-11 shrink-0 place-items-center text-ink-soft hover:text-violet"
+                        onClick={() => remove(choice.target)}
+                        type="button"
+                      >
+                        <Icon name="close" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              <button
+                aria-haspopup="dialog"
+                className="field flex items-center gap-3 text-left font-semibold hover:border-violet"
+                disabled={waiting}
+                onClick={() => setEditing(true)}
+                type="button"
+              >
+                <Icon name="ask" />
+                {selected.length
+                  ? 'Edit places and trackers'
+                  : 'Choose places and trackers'}
+              </button>
+              {editing ? (
+                <AlertPicker
+                  groups={[
+                    { title: 'Louisiana', entries: places },
+                    { title: 'Trackers', entries: stories },
+                    { title: 'Parishes', entries: parishes },
+                  ]}
+                  selected={selected}
+                  loading={trackers === undefined}
+                  toggle={(target, checked) =>
+                    checked ? add(target) : remove(target)
                   }
-                  type="checkbox"
+                  close={() => setEditing(false)}
                 />
-                <TrackerArt
-                  category={item.category}
-                  className="w-16 flex-none rounded-[8px]"
-                  sizes="64px"
-                  slug={item.slug}
-                />
-                <span className="text-[17px] leading-snug font-[550]">
-                  {item.title}
-                </span>
-              </label>
-            ))
-          )}
-        </fieldset>
-      </Section>
-      <Section title="How often">
-        <fieldset className="grid gap-2">
-          <legend className="sr-only">How often</legend>
-          {(
-            [
-              ['instant', 'Instant (major items only)'],
-              ['weekly', 'Weekly roundup'],
-              ['both', 'Both (instant + weekly roundup)'],
-            ] as const
-          ).map(([value, label]) => (
-            <label className="choice" key={value}>
-              <input
-                checked={cadence === value}
-                name="cadence"
-                onChange={() => setCadence(value)}
-                type="radio"
+              ) : null}
+            </section>
+            <section className="mt-7">
+              <h2 className="mb-3 text-lg font-bold tracking-tight">
+                How often
+              </h2>
+              <CadencePicker
+                legend="How often"
+                value={cadence}
+                onChange={setCadence}
               />
-              <span className="text-[17px] font-[550]">{label}</span>
-            </label>
-          ))}
-        </fieldset>
-      </Section>
-      <Section title="Your email">
-        <AlertSignup
-          cadence={cadence}
-          disabled={targets.length === 0 || targets.length > MAX_PICKS}
-          targets={targets}
-        />
-        {targets.length === 0 ? (
-          <p className="mt-2 text-[15px] text-ink-soft">
-            Pick at least one place or tracker.
-          </p>
-        ) : targets.length > MAX_PICKS ? (
-          <p className="mt-2 text-[15px] text-ink-soft">
-            Pick up to {MAX_PICKS} places and trackers at a time.
-          </p>
-        ) : null}
-      </Section>
-    </>
+            </section>
+            <h2 className="mt-7 mb-3 text-lg font-bold tracking-tight">
+              Your email
+            </h2>
+          </>
+        }
+      />
+    </div>
+  )
+}
+
+function AlertPicker({
+  groups,
+  selected,
+  loading,
+  toggle,
+  close,
+}: {
+  groups: Array<{ title: string; entries: Array<Choice> }>
+  selected: Array<Choice>
+  loading: boolean
+  toggle: (target: FollowTarget, checked: boolean) => void
+  close: () => void
+}) {
+  const [search, setSearch] = useState('')
+  const list = useRef<HTMLDivElement>(null)
+  const atLimit = selected.length >= MAX_PICKS
+  const needle = normalize(search)
+  const results = groups
+    .map((group) => ({
+      ...group,
+      entries: group.entries.filter(
+        (choice) =>
+          normalize(choice.label).includes(needle) ||
+          normalize(
+            choice.tracker?.title ?? placeAlias(choice.target.targetKey),
+          ).includes(needle),
+      ),
+    }))
+    .filter((group) => group.entries.length > 0)
+
+  return (
+    <Sheet title="Places and trackers" close={close}>
+      {(dismiss) => (
+        <>
+          <label className="mt-2 mb-3 flex shrink-0 items-center gap-3 rounded-xl border border-line bg-canvas px-3 py-3 focus-within:ring-2 focus-within:ring-violet">
+            <Icon name="ask" />
+            <input
+              aria-label="Search places and trackers"
+              autoComplete="off"
+              className="w-full min-w-0 text-[17px] outline-none"
+              onChange={(event) => {
+                setSearch(event.target.value)
+                if (list.current) list.current.scrollTop = 0
+              }}
+              placeholder="Search by name"
+              type="search"
+              value={search}
+            />
+          </label>
+          <div className="sheet-scroll sheet-results" ref={list}>
+            {results.map((group) => (
+              <fieldset className="mb-4 min-w-0" key={group.title}>
+                <legend className="pb-1 text-sm font-semibold text-ink-soft">
+                  {group.title}
+                </legend>
+                {group.entries.map((choice) => {
+                  const checked = selected.includes(choice)
+                  return (
+                    <label
+                      className="flex min-h-12 cursor-pointer items-center gap-3 border-t border-line py-2 has-disabled:cursor-default has-disabled:opacity-60"
+                      key={keyOf(choice.target)}
+                    >
+                      <ChoiceLabel
+                        choice={choice}
+                        showNote={group.title === 'Louisiana'}
+                      />
+                      <input
+                        checked={checked}
+                        className="size-5 shrink-0 accent-violet"
+                        disabled={atLimit && !checked}
+                        onChange={(e) =>
+                          toggle(choice.target, e.target.checked)
+                        }
+                        type="checkbox"
+                      />
+                    </label>
+                  )
+                })}
+              </fieldset>
+            ))}
+            {loading ? (
+              <p aria-busy="true">Loading trackers…</p>
+            ) : !results.length ? (
+              <p role="status">No matches. Try fewer letters.</p>
+            ) : null}
+          </div>
+          <div className="sheet-footer">
+            <p className="text-sm text-ink-soft" role="status">
+              {atLimit
+                ? `You’ve picked ${MAX_PICKS}. Remove one to add another.`
+                : selected.length + ' selected'}
+            </p>
+            <button className="btn btn-primary" onClick={dismiss} type="button">
+              Done
+            </button>
+          </div>
+        </>
+      )}
+    </Sheet>
   )
 }

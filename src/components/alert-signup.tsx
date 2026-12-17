@@ -81,6 +81,7 @@ export function AlertSignup({
   allowCadenceChoice = false,
   scopeLabel,
   children,
+  preferences,
   disabled = false,
   buttonLabel = 'Get alerts',
 }: {
@@ -89,6 +90,7 @@ export function AlertSignup({
   allowCadenceChoice?: boolean
   scopeLabel?: string
   children?: React.ReactNode
+  preferences?: React.ReactNode
   disabled?: boolean
   buttonLabel?: string
 }) {
@@ -146,6 +148,7 @@ export function AlertSignup({
 
   const submitEmail = (event: React.FormEvent) => {
     event.preventDefault()
+    if (busy || disabled) return
     if (!EMAIL_PATTERN.test(email.trim())) {
       setError('Enter a valid email address.')
       return
@@ -155,7 +158,7 @@ export function AlertSignup({
 
   const submitCode = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (step.name !== 'code') return
+    if (busy || step.name !== 'code') return
     setBusy(true)
     setError(null)
     try {
@@ -207,10 +210,13 @@ export function AlertSignup({
 
   if (step.name === 'done') {
     return (
-      <div className="text-left" role="status">
+      <div
+        className={preferences ? 'mt-5 text-left' : 'text-left'}
+        role="status"
+      >
         <div className={ROW}>
-          <div className="flex flex-1 items-center gap-3 rounded-[var(--radius-control)] border border-line bg-white px-4 py-3 sm:py-0">
-            <span className="grid size-8 flex-none place-items-center rounded-full bg-verified text-white">
+          <div className="flex flex-1 items-center gap-3 rounded-[var(--radius-control)] border border-line bg-surface px-4 py-3 sm:py-0">
+            <span className="grid size-8 flex-none place-items-center rounded-full bg-verified-tint text-verified">
               <svg
                 aria-hidden="true"
                 className="size-4"
@@ -260,6 +266,11 @@ export function AlertSignup({
   if (step.name === 'code') {
     return (
       <form className="text-left" onSubmit={submitCode}>
+        {preferences ? (
+          <p className="lede mt-4 mb-5">
+            Check your email for a six-digit code.
+          </p>
+        ) : null}
         <label className="sr-only" htmlFor={`${id}-code`}>
           6-digit code from your email
         </label>
@@ -331,78 +342,91 @@ export function AlertSignup({
 
   const optionsId = `${id}-options`
   return (
-    <form className="text-left" noValidate onSubmit={submitEmail}>
-      <label className="sr-only" htmlFor={`${id}-email`}>
-        Email address
-      </label>
-      <div className={ROW}>
-        <input
-          autoComplete="email"
-          className="field"
-          id={`${id}-email`}
-          inputMode="email"
-          onChange={(event) => {
-            setEmail(event.target.value)
-            if (error) setError(null)
-          }}
-          placeholder="you@example.com"
-          ref={emailInputRef}
-          type="email"
-          value={email}
-        />
-        <SubmitButton
-          busy={busy}
-          busyLabel="Sending"
-          disabled={disabled}
-          label={buttonLabel}
-        />
-      </div>
-      <div className={LINE}>
-        {error ? (
-          <p className="font-[550] text-alert" role="alert">
-            {error}
-          </p>
-        ) : canChange ? (
-          <p className="min-w-0 text-ink-soft" data-testid="alert-summary">
-            {scopeLabel ? (
-              <>
-                For <span className="font-[600] text-ink">{scopeLabel}</span>
-                {allowCadenceChoice ? ' · ' : null}
-              </>
-            ) : null}
-            {allowCadenceChoice ? CADENCE_SHORT[active] : null}
-          </p>
-        ) : (
-          <span />
-        )}
-        {canChange ? (
-          <button
-            aria-controls={optionsId}
-            aria-expanded={changing}
-            className={QUIET_BUTTON}
-            onClick={() => setChanging((open) => !open)}
-            type="button"
-          >
-            {changing ? 'Done' : 'Change'}
-          </button>
-        ) : null}
-      </div>
-      {canChange && changing ? (
-        <div
-          className="mt-2 grid gap-5 rounded-[12px] border border-line bg-white p-4"
-          id={optionsId}
-        >
-          {children}
-          {allowCadenceChoice ? (
-            <CadencePicker
-              legend="How often"
-              onChange={setChosen}
-              showLegend
-              value={chosen}
-            />
+    <>
+      {preferences ? (
+        <fieldset className="min-w-0" disabled={busy}>
+          {preferences}
+        </fieldset>
+      ) : null}
+      <form className="text-left" noValidate onSubmit={submitEmail}>
+        <label className="sr-only" htmlFor={`${id}-email`}>
+          Email address
+        </label>
+        <div className={ROW}>
+          <input
+            autoComplete="email"
+            readOnly={busy}
+            className="field"
+            id={`${id}-email`}
+            inputMode="email"
+            onChange={(event) => {
+              setEmail(event.target.value)
+              if (error) setError(null)
+            }}
+            placeholder="you@example.com"
+            ref={emailInputRef}
+            type="email"
+            value={email}
+          />
+          <SubmitButton
+            busy={busy}
+            busyLabel="Sending"
+            disabled={disabled}
+            label={buttonLabel}
+          />
+        </div>
+        <div className={LINE}>
+          {error ? (
+            <p className="font-[550] text-alert" role="alert">
+              {error}
+            </p>
+          ) : canChange ? (
+            <p className="min-w-0 text-ink-soft" data-testid="alert-summary">
+              {scopeLabel ? (
+                <>
+                  For <span className="font-[600] text-ink">{scopeLabel}</span>
+                  {allowCadenceChoice ? ' · ' : null}
+                </>
+              ) : null}
+              {allowCadenceChoice ? CADENCE_SHORT[active] : null}
+            </p>
+          ) : preferences ? (
+            <span className="text-ink-soft">
+              We’ll email you a six-digit code to confirm your address.
+            </span>
+          ) : (
+            <span />
+          )}
+          {canChange ? (
+            <button
+              disabled={busy}
+              aria-controls={optionsId}
+              aria-expanded={changing}
+              className={QUIET_BUTTON}
+              onClick={() => setChanging((open) => !open)}
+              type="button"
+            >
+              {changing ? 'Done' : 'Change'}
+            </button>
           ) : null}
         </div>
-      ) : null}
-    </form>
+        {canChange && changing ? (
+          <div
+            className="mt-2 grid gap-5 rounded-[12px] border border-line bg-surface p-4"
+            id={optionsId}
+          >
+            {children}
+            {allowCadenceChoice ? (
+              <CadencePicker
+                legend="How often"
+                onChange={setChosen}
+                showLegend
+                value={chosen}
+              />
+            ) : null}
+          </div>
+        ) : null}
+      </form>
+    </>
   )
 }

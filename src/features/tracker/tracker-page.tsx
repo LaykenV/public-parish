@@ -1,16 +1,17 @@
 import { Link } from '@tanstack/react-router'
-import { useAction, useQuery } from 'convex/react'
+import { useQuery } from 'convex/react'
+import { useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
 import { AlertSignup } from '../../components/alert-signup'
-import { InlineAsk } from '../../components/inline-ask'
 import { EntryPlaceholders, ReceiptEntry } from '../../components/receipt-entry'
-import { PageTitle, Section } from '../../components/section'
+import { PageTitle } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
-import { browserToken } from '../../lib/browser'
 import { formatAmountCompact } from '../../lib/format'
-import { CATEGORY_LABELS, PLACE_SHORT } from '../../lib/labels'
+import { PLACE_LABELS } from '../../lib/labels'
 import type { Tracker } from '../../lib/types'
+import { useAsk } from '../ask/ask-provider'
+import { trackerName } from './tracker-name'
 
 export function TrackerPage({
   slug,
@@ -21,184 +22,128 @@ export function TrackerPage({
 }) {
   const live = useQuery(api.trackers.bySlug, { slug })
   const tracker = live === undefined ? initial : live
+  const { openAsk } = useAsk()
+  const [signup, setSignup] = useState(false)
+
   if (tracker === undefined) {
     return (
       <div aria-busy="true" aria-label="Loading tracker">
-        <div className="skeleton h-7 w-48 rounded-full" />
-        <div className="skeleton mt-5 h-10 w-full" />
-        <div className="skeleton mt-6 aspect-video w-full rounded-(--radius-card)" />
+        <div className="skeleton h-6 w-48" />
+        <div className="skeleton mt-3 h-10 w-2/3" />
+        <div className="skeleton mt-5 aspect-[2.6] w-full rounded-(--radius-card)" />
       </div>
     )
   }
   if (tracker === null) {
     return (
       <>
-        <PageTitle>This tracker is not here.</PageTitle>
+        <PageTitle>Tracker not found</PageTitle>
         <p className="lede mt-4">
-          <Link to="/">Go to the home page</Link>.
+          <Link to="/">Browse Louisiana receipts</Link>
         </p>
       </>
     )
   }
   return (
     <article>
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="chip">
-          {PLACE_SHORT[tracker.jurisdictionSlug]} ·{' '}
-          {CATEGORY_LABELS[tracker.category]}
-        </span>
-        {tracker.archivedAt === undefined ? null : (
-          <span className="chip">No new records lately</span>
-        )}
-      </div>
-      <div className="mt-4">
-        <PageTitle>{tracker.title}</PageTitle>
-      </div>
+      <p className="mb-2 text-[15px] font-medium text-ink-soft">
+        {PLACE_LABELS[tracker.jurisdictionSlug]} ·{' '}
+        {tracker.archivedAt === undefined ? tracker.statusLabel : 'Archived'}
+      </p>
+      <PageTitle>{trackerName(tracker)}</PageTitle>
       <TrackerArt
         category={tracker.category}
-        className="mt-6 rounded-(--radius-card) border border-line"
+        className="mt-5 aspect-[2.3]! rounded-(--radius-card) sm:aspect-[3.1]!"
         coverUrl={tracker.coverUrl}
         eager
         priority="high"
         sizes="(max-width: 767px) calc(100vw - 32px), 720px"
         slug={tracker.slug}
       />
-      <Scoreboard tracker={tracker} />
-      <p className="reading mt-10">{tracker.summaryPlainEnglish}</p>
-      <TrackerAsk slug={tracker.slug} />
-      <section
-        aria-labelledby="tracker-alerts"
-        className="panel-violet mt-12 p-6"
-      >
-        <h2
-          className="text-[19px] font-[650] tracking-[-0.015em]"
-          id="tracker-alerts"
-        >
-          Get an email when this changes
-        </h2>
+      <p className="reading mt-5 text-pretty">{tracker.summaryPlainEnglish}</p>
+      {tracker.nextMilestone ? (
         <div className="mt-4">
-          <AlertSignup
-            allowCadenceChoice
-            buttonLabel="Alert me"
-            cadence="both"
-            targets={[{ targetType: 'tracker', targetKey: tracker.slug }]}
-          />
+          <h2 className="text-base font-bold">What’s next</h2>
+          <p className="reading mt-1">{tracker.nextMilestone}</p>
         </div>
+      ) : null}
+      <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-1">
+        <button
+          className="btn btn-primary"
+          aria-expanded={signup}
+          aria-controls="tracker-alerts"
+          onClick={() => setSignup(!signup)}
+          type="button"
+        >
+          {signup ? 'Close signup' : 'Get alerts'}
+        </button>
+        <button
+          className="min-h-11 font-semibold text-violet hover:underline"
+          onClick={() => openAsk({ trackerSlug: tracker.slug })}
+          type="button"
+        >
+          Ask about this story
+        </button>
+      </div>
+      <section
+        aria-labelledby="tracker-alerts-heading"
+        className="mt-5"
+        hidden={!signup}
+        id="tracker-alerts"
+      >
+        <h2 className="mb-3 text-lg font-semibold" id="tracker-alerts-heading">
+          Email me when this story changes
+        </h2>
+        <AlertSignup
+          allowCadenceChoice
+          buttonLabel="Send code"
+          cadence="both"
+          targets={[{ targetType: 'tracker', targetKey: tracker.slug }]}
+        />
       </section>
-      <TrackerReceipts slug={tracker.slug} />
+      <TrackerReceipts tracker={tracker} />
     </article>
   )
 }
 
-const TRACKER_STARTERS = [
-  'What is the latest?',
-  'How much money is involved?',
-  'What happens next?',
-]
-
-function TrackerAsk({ slug }: { slug: string }) {
-  const ask = useAction(api.ask.askAboutTracker)
-  return (
-    <InlineAsk
-      lede="Answers come only from the official records on this story."
-      linkReceipts
-      onAsk={(question) =>
-        ask({ trackerSlug: slug, question, browserToken: browserToken() })
-      }
-      starters={TRACKER_STARTERS}
-      title="Ask about this story"
-    />
-  )
-}
-
-function Scoreboard({ tracker }: { tracker: Tracker }) {
+function TrackerReceipts({ tracker }: { tracker: Tracker }) {
+  const receipts = useQuery(api.receipts.public.byTracker, {
+    trackerSlug: tracker.slug,
+  })
   const overview = useQuery(api.receipts.public.overview)
   const stats = overview?.trackers.find(
     (entry) => entry.trackerId === tracker._id,
   )
-  const loading = overview === undefined
-  const hasDollars = stats !== undefined && stats.dollars > 0
+  // The overview can stop counting before reaching older records.
+  const suffix = overview?.capped ? '+' : ''
   return (
-    <div className="mt-8">
-      {/* The dollars tile shows only when a linked receipt names a figure. */}
-      <dl
-        className={`grid grid-cols-2 gap-3 ${hasDollars ? 'sm:grid-cols-3' : ''}`}
-      >
-        {hasDollars ? (
-          <Tile label="Dollars tracked">
-            <span className="figure text-[28px] leading-tight text-violet-deep">
-              {formatAmountCompact(stats.dollars)}
-              {overview?.capped ? '+' : ''}
-            </span>
-          </Tile>
+    <section className="mt-9">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-5 gap-y-1 border-b border-line pb-3">
+        <h2 className="title-section">Latest receipts</h2>
+        {stats && stats.receipts > 0 ? (
+          <p className="text-[15px] font-medium text-ink-soft">
+            {stats.dollars > 0 ? (
+              <>
+                <span className="font-bold text-violet">
+                  {formatAmountCompact(stats.dollars)}
+                  {suffix}
+                </span>{' '}
+                tracked ·{' '}
+              </>
+            ) : null}
+            {stats.receipts}
+            {suffix} {stats.receipts === 1 && !suffix ? 'receipt' : 'receipts'}
+          </p>
         ) : null}
-        {/* Past the overview's read limit a tracker's count may be short,
-            or missing. Then it shows with a plus, or not at all. */}
-        {overview?.capped && !stats ? null : (
-          <Tile label="Receipts">
-            {loading ? (
-              <Pending />
-            ) : (
-              <span className="figure text-[28px] leading-tight">
-                {stats?.receipts ?? 0}
-                {overview.capped ? '+' : ''}
-              </span>
-            )}
-          </Tile>
-        )}
-        <Tile
-          className={hasDollars ? 'col-span-2 sm:col-span-1' : ''}
-          label="Status"
-        >
-          <span className="text-[17px] leading-snug font-[650]">
-            {tracker.statusLabel}
-          </span>
-        </Tile>
-      </dl>
-      {tracker.nextMilestone ? (
-        <p className="mt-4 text-[15px] text-ink-soft">
-          Next: {tracker.nextMilestone}
-        </p>
-      ) : null}
-    </div>
-  )
-}
-
-function Pending() {
-  return <span className="skeleton mt-2 block h-7 w-20" />
-}
-
-function Tile({
-  label,
-  className = '',
-  children,
-}: {
-  label: string
-  className?: string
-  children: React.ReactNode
-}) {
-  return (
-    <div className={`panel flex flex-col p-5 ${className}`}>
-      <dt className="eyebrow">{label}</dt>
-      <dd className="mt-1">{children}</dd>
-    </div>
-  )
-}
-
-function TrackerReceipts({ slug }: { slug: string }) {
-  const receipts = useQuery(api.receipts.public.trackerCards, {
-    trackerSlug: slug,
-  })
-  return (
-    <Section className="mt-14" title="Receipts">
+      </div>
       {receipts === undefined ? (
         <EntryPlaceholders className="grid gap-4" count={3} />
       ) : receipts.length === 0 ? (
-        <p className="reading text-ink-soft">
-          No checked receipts on this tracker yet.
+        <p className="reading mt-5 text-ink-soft">
+          No receipts for this story yet.
         </p>
       ) : (
-        <ol className="grid gap-4">
+        <ol>
           {receipts.map((receipt) => (
             <li key={receipt._id}>
               <ReceiptEntry receipt={receipt} />
@@ -206,6 +151,6 @@ function TrackerReceipts({ slug }: { slug: string }) {
           ))}
         </ol>
       )}
-    </Section>
+    </section>
   )
 }

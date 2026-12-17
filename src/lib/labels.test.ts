@@ -106,10 +106,8 @@ describe('parseCategory', () => {
 
 describe('followPlaceLabel', () => {
   test('labels all, statewide, and parish keys cleanly', () => {
-    expect(followPlaceLabel('all')).toBe(
-      'All Louisiana (statewide & every parish)',
-    )
-    expect(followPlaceLabel('louisiana')).toBe('Statewide')
+    expect(followPlaceLabel('all')).toBe('All receipts')
+    expect(followPlaceLabel('louisiana')).toBe('State government')
     expect(followPlaceLabel('orleans-parish')).toBe('Orleans Parish')
   })
 })
