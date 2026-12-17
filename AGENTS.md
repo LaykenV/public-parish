@@ -12,31 +12,51 @@ The owner can use `/studio` and the radar API to find examples for a
 tool demonstration. There is no reporting schedule. Keep personal
 commentary, commercial offers and campaigning off Public Parish.
 
-## State
+## What to build now
 
-v2 is live in production. It has two concepts: receipts and trackers. The
-v1 modules (decisions, issues, stories, meetings, ballot, and the coverage
-compiler) are gone. Don't bring them back.
+- Add local sources across all 64 Louisiana parishes now. Release each
+  useful source when verified. Never hold it for a video. Show which
+  bodies we check, the last successful check and known gaps. Never claim
+  local coverage based only on a signup, a state filing or a registry entry.
+- Build the mobile app alongside the web experience. Help residents see
+  what changed nearby, what they can still weigh in on and how to follow
+  the outcome. Let them choose alert timing. A shared web link must open
+  the answer and evidence on a phone without an install.
+- Check what the pipeline missed or buried. A hearing tomorrow can matter
+  more than a large project announcement. Cut duplicate notices without
+  hiding a new date, vote or payment. Connect dated receipts in trackers.
+  After a deadline, look for the result and name any missing record.
+- Use the [independent 20-decision check](docs/pipeline-and-expansion.md#independent-20-decision-check)
+  to test the whole experience against official records, including decisions
+  that never made it into the feed. Keep the focus on Louisiana.
 
-What is built: 8 sources in `convex/sources/registry.ts` (run one with
-`npx convex run sources/run:runSource '{"slug":"lpsc"}'`), six seeded
-trackers with rule-based linking (`convex/trackerLinks.ts`), instant,
-weekly, or both email alerts (`convex/email/alerts.ts`), Ask
-(`convex/ask.ts`), replies to alert emails answered by Ask
-(`convex/email/inbound.ts`), and the studio radar API
-(`GET /api/studio/radar`). The model roles are `MODEL_PRIMARY_ID`,
-`MODEL_STANDARD_ID`, `MODEL_REVIEW_ID`, and `MODEL_DECISION_ID`. The source
-cron runs only when `SOURCE_MONITORING_ENABLED` is `true`.
+## Current implementation
 
-The pages are home, `/receipt`, `/tracker`, `/ask`, `/following`, the email
-pages, and the owner-only `/studio`. Residents can follow any of the 64
-parishes. A parish with no source yet shows the alert signup in place of
-receipts. `npm run test:e2e` runs a Playwright smoke check against the
-built site and dev Convex.
+v2 is live in production. Build on receipts and trackers. The v1 modules
+(decisions, issues, stories, meetings, ballot, and the coverage compiler)
+are gone. Don't bring them back.
 
-An instant alert goes out only for a verified receipt with a heat score of
-80 or more, on a 15-minute cron. Everything else waits for the Monday
-roundup.
+Use `SOURCES` in [the registry](convex/sources/registry.ts) for configured
+sources and Studio Health for run results. The source cron runs only when
+`SOURCE_MONITORING_ENABLED` is `true`. To run one source on dev, use
+`npx convex run sources/run:runSource '{"slug":"lpsc"}'`.
+
+The home feed ranks and groups receipts (`convex/receipts/ranking.ts`).
+Six seeded trackers use rule-based linking (`convex/trackerLinks.ts`).
+`convex/trackerLifecycle.ts` maintains automatic trackers. Ask
+(`convex/ask.ts`) also answers replies to alerts (`convex/email/inbound.ts`).
+The studio radar API is `GET /api/studio/radar`. The model roles are
+`MODEL_PRIMARY_ID`, `MODEL_STANDARD_ID`, `MODEL_REVIEW_ID` and `MODEL_DECISION_ID`.
+
+Residents can follow any parish or tracker. An empty parish feed offers
+alert signup. See [the web routes](src/routes) for the public pages and
+owner-only `/studio`. `npm run test:e2e` runs a Playwright smoke check
+against the built site and dev Convex.
+
+Residents can choose instant email, a Monday roundup or both
+(`convex/email/alerts.ts`). Every 15 minutes, the instant job checks for
+new verified receipts with a heat score of at least 80. It skips documents
+dated more than 14 days ago. The roundup includes up to 10 receipts.
 
 A flagged receipt does not publish. Two CLI actions take one by
 `receiptId`. `receipts/pipeline:reviewFlaggedAgain` sends the same draft
@@ -49,6 +69,15 @@ draft. Use it when the draft itself is wrong.
 - Every published claim resolves to a stored source document and a precise
   citation: the quote, the page or section, and the URL. No evidence, no claim.
 - Don't take sides. Never recommend a vote.
+- Never infer approval from an agenda or payment from an award.
+  Show the latest verified change and make corrections visible where the
+  error appeared. Keep the original evidence accessible.
+- Supporters get no say in selection, ranking, timing or corrections,
+  no early access and no resident data. Keep acknowledgments away from
+  decisions. Disclose relevant conflicts and decline support that would
+  compromise independence. Review any funding change separately before
+  accepting support. Keep the [public rules](src/features/about/about-page.tsx)
+  current, including sponsor names and amounts.
 - Ask states a specific filing, vote, company action, or dollar figure only
   from published receipts, their trackers, the record behind a receipt, or
   archived official `sourceDocuments` on file. It may explain general Louisiana
@@ -81,8 +110,8 @@ draft. Use it when the draft itself is wrong.
   allowance. `MUSE_OPENROUTER_MODEL` may override the OpenRouter wire slug
   (for example `meta/muse-ember-1.1:free`) while `MODEL_REVIEW_ID` stays
   `meta/muse-ember-1.1`.
-- See `docs/pipeline-and-expansion.md` for measured golden-set benchmarks,
-  cost economics, and the statewide source/parish expansion plan.
+- See [the pipeline guide](docs/pipeline-and-expansion.md) for benchmarks,
+  measured costs and the source checklist.
 
 ## Validation
 

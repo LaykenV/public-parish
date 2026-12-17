@@ -1,13 +1,75 @@
-# Pipeline Architecture & Statewide Expansion Plan
+# How Public Parish processes records and expands across Louisiana
 
-This document records the December 2026 pipeline redesign (PR #317), its
-calibrated golden-set benchmarks, and the roadmap for expanding Public Parish
-beyond its initial 8 sources to all 64 Louisiana parishes.
+Add local sources across all 64 parishes now. Release useful coverage as
+each source checks out. Videos have their own schedule. Build the mobile
+app in parallel and keep shared links usable on the web. Work on other
+states or a federal product can wait until residents across Louisiana
+regularly use, trust and recommend Public Parish.
 
-## 1. Processing Pipeline & Model Stack
+[Check quality](#independent-20-decision-check) · [Find coverage gaps](#where-to-look-for-records) ·
+[Add a source](#add-a-source) · [See measured costs](#benchmarks-and-costs)
 
-Public Parish runs a tiered, non-GPT model stack split across two independent
-providers so the reviewer never shares a model or provider with the extractor:
+## What a resident should be able to do
+
+A neighbor texts a link about a rezoning. Within a minute, a resident
+should know what changed, whether the vote is still ahead, where to read
+the proposal and how to follow it. When a council defers the vote, show
+the new date. When it votes, make the outcome reachable from the same link.
+
+- On a phone, test the shared web link without an app installed. Open the
+  citation, return to the receipt and find the next step. Check that going
+  back to the feed preserves the parish, topics and reading position.
+- Build the app around nearby changes, upcoming chances to speak and
+  outcomes for the things people follow. Give residents control of alert
+  timing. Compare a real alert with the source. Would the recipient know
+  what changed and whether there is still time to act?
+- Keep a dated receipt for each verified change. Connect them in trackers
+  and put the latest change first. Separate proposals, votes, awards,
+  contracts, payments and completed work. When a date passes, check the
+  minutes or next filing. If the result is unknown, name the missing record
+  and invite a source or correction. Verify it and show what changed.
+- Test [feed ranking](../convex/receipts/ranking.ts) with competing items.
+  Can a hearing tomorrow surface above a repeated project announcement?
+  Does a deferral replace the old date? Can a resident still find the vote?
+  Check for duplicate or stale alerts separately from the home feed.
+
+## Independent 20-decision check
+
+Model tests start with documents we already have. This check also catches
+decisions we missed entirely.
+
+1. Ask an independent reviewer to choose 20 consequential decisions from
+   official agendas, minutes and filings **before opening Public Parish**.
+   Include small communities, several parishes and different kinds of bodies.
+   Include decisions with upcoming deadlines and ones with published results.
+2. Freeze the list and cutoff date. For each decision, record the parish,
+   body, official link and page, earliest known posting date, date a resident
+   needed to act, expected place to find it and latest documented status.
+   Leave unknown dates open.
+3. On a real phone, start where a resident would look. Score each question
+   separately. Save the receipt or tracker link and evidence for any gap.
+
+   | Question | What to check |
+   | --- | --- |
+   | Did we find it in time? | Compare when the record became public, when the receipt appeared and any deadline. |
+   | Did we get it right? | Check the place, body, dates, dollars, status and quote against the original. |
+   | Could a resident find it? | Check the expected parish, topic, tracker and feed position. Note what buried it. |
+   | Did we follow through? | Compare the latest available record with what the resident sees. Check for a changed date or a result. |
+
+4. Keep all 20 decisions in the results. Report passes, misses and unknowns
+   for each question. Separate a record the public body hasn't posted from
+   a record we failed to find. A missing result stays unknown. An unsupported
+   claim about that result is a factual error.
+5. Trace misses through the source list, retrieval, text extraction,
+   triage, review, parish assignment, tracker links, ranking and alerts.
+   Check archived and flagged records too. Save examples, correct the
+   affected pages and turn reproducible errors into tests. Recheck fixes
+   against the original list and use a fresh sample for the next assessment.
+
+## Processing pipeline and models
+
+The December 2026 redesign (PR #317) routes documents by impact. Review
+uses a different model and provider from extraction.
 
 | Role                      | Convex Env Var      | Model                      | Provider Route                                    | Effort | Job                                                                             |
 | ------------------------- | ------------------- | -------------------------- | ------------------------------------------------- | ------ | ------------------------------------------------------------------------------- |
@@ -16,7 +78,7 @@ providers so the reviewer never shares a model or provider with the extractor:
 | High-heat extraction      | `MODEL_PRIMARY_ID`  | `google/gemini-4-neon`     | Direct Gemini API (`GEMINI_API_KEY`)              | `low`  | Extracts high-stakes records (rate hikes, major tax breaks, big audits/grants). |
 | Fact-check reviewer       | `MODEL_REVIEW_ID`   | `meta/muse-ember-1.1`      | OpenRouter (`OPENROUTER_API_KEY`)                 | `high` | Verifies every figure, date, entity, status, and quote against the source text. |
 
-### Key Implementation Details
+### Implementation notes
 
 - **No Convex AI Gateway or GPT models:** All Gemini traffic hits the direct
   Gemini API using Google Cloud credits (`GEMINI_API_KEY`), and Meta Muse Ember
@@ -40,15 +102,14 @@ MUSE_OPENROUTER_MODEL` and `--prod`) to fall back cleanly to paid
   `convex/receipts/pipeline.ts`), that enum-flip vanished: 0 false positives
   across clean golden drafts and 6/6 contradictions caught on the fake-approved
   trap in 3.1s–5.8s (~$2.80–$3.80 per 1,000 paid reviews).
-- **Recall-first triage gate (`convex/receipts/triageGate.ts`):**
-  `gemini-decision-1` scores every document before extraction. Routine items
-  (ceremonial proclamations, clean routine audits, small routine purchases)
-  only skip extraction when `pImpact < 0.25 && pRoutine > 0.85`; anything with
-  `pImpact >= 0.30` never skips. Transient triage errors fail open to
-  `standard`. Skipped records are stored as `no_receipts` in `sourceDocuments`
-  and remain searchable by Ask via the `search_extractedText` search index.
+- The [triage gate](../convex/receipts/triageGate.ts) starts with the
+  model's choice. At `pImpact >= 0.30`, it upgrades `archive_only` to
+  `standard`. At `pImpact < 0.25 && pRoutine > 0.85`, it forces
+  `archive_only`. A failed call falls back to `standard`. When the gate
+  is disabled, extraction uses `high_heat`. Ask can still find skipped
+  records marked `no_receipts` in `sourceDocuments` via `search_extractedText`.
 
-## 2. Calibrated Copy & Ask Grounding Rules
+## How receipts and Ask use evidence
 
 Both extraction (`convex/receipts/extractionPrompt.ts`) and Ask
 (`convex/ask.ts`) are calibrated against the golden set in `evals/goldenSet.ts`:
@@ -74,7 +135,7 @@ Both extraction (`convex/receipts/extractionPrompt.ts`) and Ask
     comment, attendance, agendas, or official contacts (zero prompt bloat on
     ordinary factual questions).
 
-## 3. Golden-Set Evals & Measured Economics
+## Benchmarks and costs
 
 Deterministic style and validation checks run in `npm run verify` via
 `evals/goldenSet.test.ts`. Live provider benchmarks are opt-in:
@@ -101,36 +162,38 @@ at that mix. Gemini accounted for about $62 per 1,000 and OpenRouter for
 about $5. A $40 Gemini allowance would cover about 645 similar PDFs. Actual
 charges depend on credits and promotions. The ledger is a usage estimate.
 
----
+## Where to look for records
 
-## 4. Statewide Expansion Strategy & Progress
+Compare `PARISH_SLUGS` in [the validators](../convex/validators.ts) with
+`SOURCES` in [the registry](../convex/sources/registry.ts). Count distinct
+local `jurisdictionSlug` values. The `louisiana` bucket holds state sources.
+One source can have several listings, such as the Rapides Parish Police
+Jury and Alexandria City Council. Check each one.
 
-### Product Strategy: Deep Parishes Over Thin Coverage
+For every parish, list its council or police jury, municipalities, school
+boards, utilities and special districts. Look for the bodies that decide
+taxes, zoning, roads, drainage, household bills and public contracts. Find
+the records that show what happened after an agenda item, including
+minutes, signed contracts, payment reports and audits.
 
-Instead of launching 40 parishes with one thin feed each, Public Parish expands
-in **weekly or biweekly regional episodes ("Public Parish Expansion")** that
-bring 3 to 5 parishes online with deep, multi-body coverage.
+Show residents which bodies and records we check, when the last check
+succeeded and what we know is missing. Verify the listings, run history
+and public receipts before describing coverage. A working budget page can
+mask a broken meeting portal. A signup or a state filing alone tells us
+nothing about local monitoring.
 
-A **full-coverage parish** covers the bodies that actually set local taxes,
-utility bills, and major contracts:
+### State records that affect a parish
 
-1. **Parish government:** Parish Council or Police Jury (parish budgets,
-   roads, drainage, millages, zoning, contracts).
-2. **Major cities/towns:** Anchor municipal councils where the parish is not
-   consolidated (for example Lake Charles + Sulphur in Calcasieu, Bossier City
-   in Bossier, Gonzales in Ascension, West Monroe + Monroe in Ouachita).
-3. **Parish school board:** Often 40% to 60% of a homeowner's local property
-   tax bill (millage renewals, bond issues, construction bids, superintendent
-   and vendor contracts).
-4. **Major local utilities & special districts:** Independent boards that
-   control household bills or major capital spending (such as the Sewerage &
-   Water Board of New Orleans).
-5. **Sheriffs, Assessors, DAs, and small rural bodies:** Single elected
-   officials rarely hold agenda-driven board meetings. Their public money trail
-   comes primarily through **Louisiana Legislative Auditor (`lla`)** audits and
-   **State Bond Commission (`state-bond-commission`)** borrowing/millage
-   filings, which we already ingest statewide and will soon attribute back to
-   individual parish feeds.
+Look for sheriffs, assessors, district attorneys and small districts in
+Legislative Auditor reports (`lla`) and State Bond Commission filings
+(`state-bond-commission`). Check industrial exemptions in `led-bci`.
+For future `affectedParishes` support, require a citation and deterministic
+validation for each parish named in the record. Keep the original state
+source visible in local feeds and alerts. Test ambiguous names and filings
+that involve more than one parish.
+
+Other sources to investigate include enacted capital outlay (HB 2),
+DOTD final contract awards and legislative fiscal notes.
 
 ### December 11, 2026 production results
 
@@ -160,31 +223,33 @@ and the Sewerage & Water Board of New Orleans.
   scanned pages would raise OCR costs. This is a scenario, not a statewide
   volume forecast.
 
-### Source and reporting changes pending deployment
+### Follow-up on the December 11 checks
 
 - The Bossier City feed now points to [City Council minutes](https://www.bossiercity.org/AgendaCenter/City-Council-7).
   The probe found 26 links and parsed the December 1 minutes directly. The old
   listing covered the Administrative Council. Ask and receipts use the heading
   on those archived records to identify that body.
 - Lafayette's [council page](https://www.lafayettela.gov/your-government/city-and-parish-councils/)
-  still links to OnBase. The document portal timed out on December 11. We found
-  no current official substitute. The adapter limits each request to 15 seconds,
+  linked to OnBase. The document portal timed out on December 11. We found
+  no official substitute that day. The adapter limits each request to 15 seconds,
   retries a quick server or connection failure once, and keeps working meeting
-  dates when another date fails. The five budget links remain separate.
-  Scheduled runs will check the portal again.
+  dates when another date fails. The probe found five separate budget links.
+  Recheck OnBase before claiming current meeting coverage.
 - Studio Health shows partial runs and failed extractions separately from
   flagged drafts. It warns when the failure list reaches its row or byte
   limit. The local probe reports empty listings and partial date failures,
   even when another listing works.
-- After deployment, seed the registry and check the Bossier City minutes
-  before announcing city coverage. Run `receipts/public:rebuildOverview`
-  once or let the 30-minute maintenance job initialize the home totals.
+- Verify the corrected Bossier City listing and minutes in production before
+  claiming council coverage. Check the body name on older receipts.
 
-### Current Footprint: 29 Sources (6 Statewide + 23 Local Across 13 Parishes)
+### December 17, 2026 registry snapshot
 
-Defined in `convex/sources/registry.ts`:
+The [registry](../convex/sources/registry.ts) defined 29 sources. Six were
+statewide and 23 were local across 13 parishes. This snapshot records
+configuration. Check Studio Health for current runs and verify what
+residents can actually find.
 
-#### Statewide Agencies (6)
+#### Statewide sources
 
 - `lpsc`: Louisiana Public Service Commission (utility rates, Entergy/Cleco/SWEPCO, data centers)
 - `lla`: Louisiana Legislative Auditor (audits of parishes, cities, school boards, sheriffs, and districts across all 64 parishes)
@@ -193,15 +258,15 @@ Defined in `convex/sources/registry.ts`:
 - `jlcb`: Joint Legislative Committee on the Budget
 - `state-bond-commission`: Louisiana State Bond Commission (parish, city, school-board, and district bonds and tax elections statewide)
 
-#### Launched Parish Depth Matrix (13 Parishes, 23 Local Sources)
+#### Local sources and gaps to check
 
-| Parish | Bodies Watched Today | Adapter / Notes | Remaining Local Depth Gaps |
+| Parish | Bodies in the registry | Adapter notes | Gaps to check |
 | --- | --- | --- | --- |
 | **Orleans** | New Orleans City Council (incl. Utility/Entergy NOLA & Budget), Sewerage & Water Board of New Orleans (`orleans-swbno`) | `legistar_json` + `html` (Azure Blob PDFs) | NOLA Public Schools (Simbli `S=36031512`) |
 | **East Baton Rouge** | Metro Council & Planning Commission, EBR Parish School Board (`ebr-school-board`, compact vote minutes) | `html` (CivicPlus) + `diligent_json` | Baker, Central, Zachary city councils |
 | **Lafayette** | City-Parish Council (OnBase + budget), Lafayette Parish School Board (`lafayette-school-board`) | `lafayette_onbase` (on-prem, intermittent timeouts) + `html` (GovStack) + `diligent_json` | Check OnBase availability before claiming current meeting coverage |
 | **Calcasieu** | Calcasieu Parish Police Jury (`calcasieu-police-jury`), Lake Charles City Council, Sulphur City Council (`calcasieu-sulphur`) | `html` (Granicus S3 + CivicPlus) + `civicclerk_json` | Calcasieu Parish School Board (`cpsb.org`) |
-| **Bossier** | Bossier Parish Police Jury (`bossier-police-jury`), Bossier City Council minutes (`City-Council-7`, fixed locally), Bossier Parish School Board (`bossier-school-board`) | `html` (direct PDFs + CivicPlus) + `diligent_json` | Confirm City Council minutes after deployment |
+| **Bossier** | Bossier Parish Police Jury (`bossier-police-jury`), Bossier City Council minutes (`City-Council-7`), Bossier Parish School Board (`bossier-school-board`) | `html` (direct PDFs + CivicPlus) + `diligent_json` | Verify published City Council minutes |
 | **Tangipahoa** | Tangipahoa Parish Council, Tangipahoa Parish School Board (`tangipahoa-school-board`) | `civicclerk_json` + `diligent_json` | Hammond City Council (WordPress posts) |
 | **Ascension** | Ascension Parish Council, City of Gonzales Council (`ascension-gonzales`, 2-page scanned OCR) | `civicclerk_json` + `html` | Ascension Parish School Board (BoardDocs `apsb`) |
 | **Ouachita** | Ouachita Parish Police Jury (`ouachita-police-jury`), West Monroe Board of Aldermen | `html` (`<base href>` + Revize CDN + CivicPlus) | Monroe City Council (`monroela.us` returns 403), Ouachita School Board |
@@ -211,7 +276,7 @@ Defined in `convex/sources/registry.ts`:
 | **Plaquemines** | Plaquemines Parish Council | `html` (CivicPlus) | Plaquemines Parish School Board (Simbli `S=36031623`) |
 | **Vermilion** | Vermilion Parish Police Jury (incl. SpaceX/local notices) | `html` (direct PDFs) | Vermilion Parish School Board (BoardDocs `vpsb`) |
 
-### Direct PDF Extraction & Firecrawl Credit Guard (Live)
+### Direct PDF extraction and Firecrawl usage
 
 To stay comfortably inside the 5,000 Firecrawl credits/month plan as source
 count scales statewide:
@@ -240,7 +305,7 @@ count scales statewide:
   and direct `unpdf` extraction locally with 0 AI tokens and 0 Firecrawl Cloud
   credits before shipping.
 
-### Reusable Municipal & School-Board Adapters
+### Municipal and school board adapters
 
 Built in `convex/sources/adapters.ts`:
 
@@ -265,7 +330,7 @@ Built in `convex/sources/adapters.ts`:
   2. **ASP.NET / custom municipal portals** where justified by population
      (starting with Jefferson Parish Council).
 
-### Architecture Hardening Completed
+### Alerts, storage and home totals
 
 - **First-class `'all'` alert follows:** "All Louisiana" stores one follow row
   (`targetKey: 'all'`) and paginates `'all'` followers with native Convex
@@ -283,67 +348,41 @@ Built in `convex/sources/adapters.ts`:
   names over ambiguous common words (`grant`, `union`, `sulphur`, `monroe`,
   `central`, etc.) and `ask.ts` searches statewide records alongside local
   parish records.
+- The home page reads one stored snapshot. Publishing and tracker updates
+  queue a refresh after five seconds. A 30-minute job initializes the snapshot
+  and retries interrupted work. Rebuilds read up to 250 pages of 200 verified
+  receipts, hottest first. A repeated dollar figure counts once per place and
+  once per tracker. The 500-row fallback applies only before the first
+  snapshot. If either limit is reached, the overview marks totals as capped
+  and checks for parishes missing from the scan. To initialize totals
+  manually, run `receipts/public:rebuildOverview` once.
 
-### Backend work before the next expansion
+### Local sources to investigate
 
-1. **Home totals (pending deployment).** The home page reads one stored
-   snapshot. Publishing and tracker updates queue a refresh after five seconds.
-   A 30-minute job initializes the snapshot and retries interrupted work.
-   Rebuilds read up to 250 pages of 200 verified receipts, hottest first.
-   A repeated dollar figure counts once per place and once per tracker.
-   The 500-row fallback applies only before the first snapshot. If either
-   limit is reached, the overview marks totals as capped and checks for
-   parishes missing from the scan.
-2. **Evidence-backed `affectedParishes` attribution:** Teach extraction +
-   deterministic verification to tag single-parish `lla` audits,
-   `state-bond-commission` millages/bonds, and `led-bci` ITEP items with the
-   parish(es) named in the official record, and include them in local parish
-   feeds and alerts. This unlocks sheriffs, assessors, fire/drainage districts,
-   and rural parishes across all 64 parishes from existing statewide feeds.
+These scouting notes can help with parallel work. Check the full parish
+list for gaps, including rural bodies missing from these notes. Recheck
+each portal before relying on it.
 
-### Weekly / Biweekly "Public Parish Expansion" Episode Roadmap
+- **Greater New Orleans and the River Parishes.** Jefferson Parish Council,
+  Kenner, Gretna and Jefferson Parish Schools. St. Charles Parish Council
+  and School Board. St. John the Baptist and St. James budgets and industrial
+  tax exemptions.
+- **Northshore and Florida Parishes.** St. Tammany Parish Council, Slidell,
+  Covington, Mandeville and the school board (Diligent `stpsb`). Washington,
+  St. Helena, East Feliciana and West Feliciana.
+- **Northwest Louisiana and I-49.** Caddo Parish Commission, Shreveport
+  City Council and Caddo Parish School Board. DeSoto, Webster and Natchitoches.
+- **Bayou and coastal parishes.** Terrebonne's post-Granicus portal and
+  school board. Lafourche Parish Council, Thibodaux and the school board
+  (Diligent `mylpsd`). St. Mary and Assumption.
+- **Acadiana.** Check parish government, city councils and school boards
+  in Iberia and New Iberia, St. Landry and Opelousas, and Acadia and Crowley.
+  Include St. Martin and Evangeline.
+- **Other leads.** Beauregard, Vernon, Allen, Jefferson Davis, Cameron,
+  Lincoln (Ruston), Richland (data center decisions), Iberville, West Baton
+  Rouge, Pointe Coupee and Avoyelles.
 
-Each episode targets 3 to 5 neighboring parishes with full multi-body depth
-(parish government + major cities + school board where clean) so every video
-delivers real local receipts immediately:
-
-- **Episode 0 (December 11).** Announce 13 parishes plus statewide coverage.
-  Use the 227-receipt snapshot and name the bodies covered. Hold the Bossier
-  City Council claim until its corrected feed runs in production. Check
-  Lafayette’s document portal before promising current council records.
-- **Episode 1: Greater New Orleans & River Parishes (4 parishes):**
-  **Jefferson Parish** (Council + Kenner + Gretna + Jefferson Parish Schools),
-  **St. Charles Parish** (Council + School Board), **St. John the Baptist
-  Parish**, and **St. James Parish** (industrial corridor / ITEP + parish
-  budgets).
-- **Episode 2: Northshore & Florida Parishes (5 parishes):**
-  **St. Tammany Parish** (Council + Slidell + Covington + Mandeville + School
-  Board `stpsb` already verified live on Diligent), **Washington Parish**,
-  **St. Helena Parish**, **East Feliciana**, and **West Feliciana**.
-- **Episode 3: Northwest Louisiana / I-49 Corridor (4 parishes):**
-  **Caddo Parish** (Caddo Commission + Shreveport City Council + Caddo Parish
-  School Board), **DeSoto Parish**, **Webster Parish**, and **Natchitoches
-  Parish**.
-- **Episode 4: Bayou & Coastal Parishes (4 parishes):**
-  **Terrebonne Parish** (post-Granicus portal + School Board), **Lafourche
-  Parish** (Council + Thibodaux + School Board `mylpsd` already verified live
-  on Diligent), **St. Mary Parish**, and **Assumption Parish**.
-- **Episode 5: Heart of Acadiana (5 parishes):**
-  **Iberia Parish** (Council + New Iberia + School Board), **St. Landry
-  Parish** (Council + Opelousas + School Board), **St. Martin Parish**,
-  **Acadia Parish** (Police Jury + Crowley + School Board), and **Evangeline
-  Parish**.
-- **Episode 6: Southwest, Central & I-20 Corridors (remaining parishes +
-  statewide attribution):** **Beauregard**, **Vernon**, **Allen**, **Jefferson
-  Davis**, **Cameron**, **Lincoln** (Ruston), **Richland** (Meta data center
-  local bodies), **Iberville**, **West Baton Rouge**, **Pointe Coupee**,
-  **Avoyelles**, plus smaller rural parishes illuminated via LLA & State Bond
-  Commission parish attribution.
-- **Statewide Spending Add-Ons (interleaved as needed):** Enacted Capital
-  Outlay (HB 2), DOTD final contract awards, and selected legislative fiscal
-  notes.
-
-### Checklist for Onboarding Each New Source / Expansion Episode
+## Add a source
 
 1. Scout the parish's full body list locally (parish council/police jury,
    anchor cities, school board, major utilities) using plain HTTP or
@@ -353,16 +392,30 @@ delivers real local receipts immediately:
 2. Add each source to `convex/sources/registry.ts` with conservative
    `maxDocsPerRun` (2 to 3) and `cadenceHours` (24 to 48), and update
    `convex/parishReference.ts` with the verified official portal URLs.
-3. Verify every new source live with **zero AI tokens and zero Firecrawl
-   credits**:
+   Update the [public coverage notes](../src/features/about/source-lookup.tsx)
+   and their [tests](../e2e/about.spec.ts) when a gap changes.
+   Check how many sources will come due each hour. The [scheduler](../convex/sources/run.ts)
+   starts at most `MAX_SOURCES_PER_TICK` per hour. Watch for overdue checks
+   as the registry grows.
+3. Probe the live listings locally without AI tokens or Firecrawl Cloud
+   credits. Substitute the new slugs in this example.
    ```sh
-   npm run probe:source -- <slug-1> <slug-2> ...
+   npm run probe:source -- orleans-parish state-bond-commission
    ```
    Confirm `DIRECT PDF OK (0 Firecrawl credits)` (or deliberately budget a
    small scanned PDF) and verify redirect hosts are in `allowedHosts`.
 4. Add unit/fixture tests in `convex/sources/sources.test.ts` and run
    `npm run verify`.
-5. Open a PR, merge to `main`, run the manual `Deploy production` workflow,
-   seed sources on prod (`npx convex run --prod sources/store:seed`), trigger
-   initial runs for the episode's new slugs, and verify with
-   `npm run smoke:production`.
+5. Follow the [release rules](../AGENTS.md#pull-requests). Once authorized,
+   open a PR, merge to `main` and run the manual `Deploy production` workflow.
+   Run `npm run smoke:production` yourself after the workflow.
+6. For an authorized source release, check the spending allowance first.
+   Seed the production registry
+   (`npx convex run --prod sources/store:seed`) and run each new slug
+   (`npx convex run --prod sources/run:runSource '{"slug":"lpsc"}'` shows
+   the syntax). Wait for the workers to finish. Inspect Studio Health for
+   partial runs, failures and flagged drafts.
+7. Compare recent official records with the parish feed, tracker and cited
+   pages on a phone. Verify the body, dates, dollars and status. Check
+   that old imports won't trigger instant alerts. Record unresolved gaps
+   and recheck the next scheduled run.
