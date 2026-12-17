@@ -272,7 +272,9 @@ test('paper theme, topic filter, evidence, and saved receipts', async ({
   await page.goto('/')
   await page.getByLabel('Use dark paper').click()
   await expect(page.locator('html')).toHaveClass(/dark/)
-  await page.getByText('All topics').click()
+  await page
+    .getByRole('button', { name: 'Filter by topic, All topics' })
+    .click()
   await page
     .getByRole('dialog')
     .getByRole('checkbox', { name: 'Utility bills' })
@@ -287,6 +289,12 @@ test('paper theme, topic filter, evidence, and saved receipts', async ({
     /^https?:/,
   )
   const headline = await first.locator('h3').innerText()
+  await expect(first.getByLabel('Save receipt')).toHaveAccessibleDescription(
+    headline,
+  )
+  await expect(first.getByText('Hide evidence')).toHaveAccessibleDescription(
+    headline,
+  )
   await first.getByLabel('Save receipt').click()
   await page.getByRole('link', { name: 'Saved' }).click()
   await page.reload()
@@ -356,10 +364,27 @@ test('/ask?q= fills the box, and a question too short to ask waits', async ({
   await expect(page.locator('.ask-scope')).toBeVisible()
   await expect.poll(() => actions.length).toBe(1)
 
-  // Dropping the place drops the linked question, so nothing is asked twice.
+  await expect(page).toHaveURL(/\/ask\?place=louisiana$/)
+  // Dropping the place must not resend the linked question.
   await page.getByRole('button', { name: 'Ask all of Louisiana' }).click()
   await expect(page).toHaveURL(/\/ask$/)
   await page.waitForTimeout(500)
+  expect(actions).toHaveLength(1)
+})
+
+test('Back and reload do not resubmit a linked Ask question', async ({
+  page,
+}) => {
+  const actions = await holdActions(page)
+  await page.goto('/ask?q=What+was+approved%3F')
+  await expect.poll(() => actions.length).toBe(1)
+  await expect(page).toHaveURL(/\/ask$/)
+  await page.getByRole('button', { name: 'Close Ask' }).click()
+  await expect(page).toHaveURL(/\/$/)
+  await page.goBack()
+  await expect(page.getByLabel('Your question')).toHaveValue('')
+  await page.reload()
+  await expect(page.getByLabel('Your question')).toHaveValue('')
   expect(actions).toHaveLength(1)
 })
 
@@ -531,6 +556,19 @@ test('desktop parish selection moves to header and pelican returns home', async 
     header.getByRole('button', { name: 'State government, change parish' }),
   ).toBeVisible()
   await header.getByRole('link', { name: 'Public Parish home' }).click()
+  await expect(
+    page.getByRole('button', { name: 'Find your parish' }),
+  ).toBeVisible()
+  await page.reload()
+  await expect(
+    header.getByRole('button', { name: 'State government, change parish' }),
+  ).toBeVisible()
+  await header
+    .getByRole('button', { name: 'State government, change parish' })
+    .click()
+  await picker.getByRole('button', { name: 'All receipts' }).click()
+  await expect(page).toHaveURL(/\/$/)
+  await page.reload()
   await expect(
     page.getByRole('button', { name: 'Find your parish' }),
   ).toBeVisible()

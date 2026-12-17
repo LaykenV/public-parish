@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { formatTimestamp } from '../lib/format'
 import {
   PLACE_LABELS,
@@ -76,6 +76,7 @@ function Evidence({ receipt }: { receipt: PublicReceipt }) {
 
 export function ReceiptEntry({ receipt }: { receipt: PublicReceipt }) {
   const [open, setOpen] = useState(false)
+  const headlineId = useId()
   const deadline = describeDeadline(
     { date: receipt.nextDeadline.date },
     localToday(),
@@ -86,14 +87,19 @@ export function ReceiptEntry({ receipt }: { receipt: PublicReceipt }) {
   return (
     <article className="receipt-row">
       <Stamp receipt={receipt} />
-      <Bookmark slug={receipt.slug} />
-      <h3>
+      <Bookmark slug={receipt.slug} describedBy={headlineId} />
+      <h3 id={headlineId}>
         <Link to="/receipt/$slug" params={{ slug: receipt.slug }}>
           <Headline text={receipt.headline} />
         </Link>
       </h3>
       {deadline?.kind === 'upcoming' ? (
-        <p className="text-amber">{deadline.text}</p>
+        <p className="text-amber">
+          {receipt.status === 'upcoming_vote'
+            ? STATUS_LABELS.upcoming_vote
+            : 'Next deadline'}{' '}
+          · {deadline.text}
+        </p>
       ) : detail ? (
         <p className="receipt-line">{detail}</p>
       ) : null}
@@ -101,6 +107,7 @@ export function ReceiptEntry({ receipt }: { receipt: PublicReceipt }) {
         className="paper-link evidence-toggle"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
+        aria-describedby={headlineId}
       >
         {open ? 'Hide evidence' : 'See evidence'}
         <Icon name="down" />

@@ -126,12 +126,14 @@ export function AskChat({
   open,
   close,
   linkedQuestion,
+  onLinkedSend,
   clearPlace,
 }: {
   options: AskOptions
   open: boolean
   close: () => void
   linkedQuestion?: string
+  onLinkedSend?: () => void
   clearPlace?: () => void
 }) {
   const [cleared, setCleared] = useState<AskOptions>()
@@ -212,6 +214,7 @@ export function AskChat({
       if (linked.current === id) return
       linked.current = id
       void send(text)
+      onLinkedSend?.()
     } else update((thread) => ({ ...thread, draft: text }))
   }, [options, linkedQuestion])
 

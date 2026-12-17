@@ -49,7 +49,8 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
   const { items, summary } = receipt.moneyImpact
   const paragraphs =
     receipt.plainEnglishSummary
-      ?.split(/(?<=[.!?]) (?=[A-Z])/)
+      ?.replace(/([.!?]) (?=[A-Z])/g, '$1\n')
+      .split('\n')
       .reduce<Array<string>>((a, sentence) => {
         const last = a.length - 1
         if (last >= 0 && a[last].length + sentence.length < 235)

@@ -32,7 +32,13 @@ export function useBookmarks(): Array<string> {
   }
 }
 
-export function Bookmark({ slug }: { slug: string }) {
+export function Bookmark({
+  slug,
+  describedBy,
+}: {
+  slug: string
+  describedBy?: string
+}) {
   const saved = useBookmarks()
   const on = saved.includes(slug)
   function toggle() {
@@ -51,6 +57,7 @@ export function Bookmark({ slug }: { slug: string }) {
       className="paper-icon bookmark"
       aria-label={on ? 'Remove saved receipt' : 'Save receipt'}
       aria-pressed={on}
+      aria-describedby={describedBy}
       onClick={toggle}
     >
       <Icon name="saved" />

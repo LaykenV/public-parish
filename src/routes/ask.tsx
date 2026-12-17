@@ -22,6 +22,13 @@ function Ask() {
       <AskChat
         open
         linkedQuestion={options.q}
+        onLinkedSend={() =>
+          void navigate({
+            to: '/ask',
+            search: { place: options.place },
+            replace: true,
+          })
+        }
         options={options}
         close={() =>
           void navigate({ to: '/', search: { place: options.place } })

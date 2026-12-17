@@ -116,7 +116,11 @@ function Feed({ place, topics }: Filters) {
     >
       <div className="feed-head">
         <h2>Receipts</h2>
-        <button aria-haspopup="dialog" onClick={() => setFilter(true)}>
+        <button
+          aria-haspopup="dialog"
+          aria-label={'Filter by topic, ' + label}
+          onClick={() => setFilter(true)}
+        >
           {label}
           <Icon name="down" />
         </button>

@@ -8,7 +8,6 @@ import { SEEDED_FEATURED } from '../features/home/featured-trackers'
 import { ParishPicker, useChoosePlace } from '../features/home/parish-picker'
 import { trackerName } from '../features/tracker/tracker-name'
 import { PLACE_SHORT } from '../lib/labels'
-import { rememberPlace } from '../lib/remembered-place'
 import { Icon } from './icon'
 import { Sheet } from './sheet'
 import { TrackerArt } from './tracker-art'
@@ -127,10 +126,7 @@ export function SiteHeader() {
         className="paper-brand"
         aria-label="Public Parish home"
         to="/"
-        onClick={() => {
-          rememberPlace()
-          void fold()
-        }}
+        onClick={() => void fold()}
       >
         <img src="/brand/pelican-320.webp" alt="" />
         {!place && 'Public Parish'}
