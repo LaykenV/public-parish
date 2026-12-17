@@ -25,7 +25,7 @@ import {
   hashVerificationCode,
   normalizeEmail,
 } from './secrets'
-import { renderEmail } from './templates'
+import { verificationEmail } from './templates'
 
 export const VERIFICATION_TTL_MS = 10 * 60 * 1000
 export const VERIFICATION_MAX_ATTEMPTS = 3
@@ -209,21 +209,7 @@ export const startVerification = internalMutation({
 
     const outboundId = await agentmail.sendMessage(ctx, updatesInboxId(), {
       to: checkedRecipient(args.recipient),
-      subject: 'Your Public Parish code',
-      text: `Your Public Parish code is ${args.code}. It expires in 10 minutes. If you did not ask for it, ignore this email.`,
-      html: renderEmail({
-        siteUrl: publicSiteBase(env.CONVEX_SITE_URL),
-        eyebrow: 'Email check',
-        title: 'Confirm your email',
-        preview:
-          'Your code for Public Parish alerts. It expires in 10 minutes.',
-        paragraphs: ['Enter this code to start getting Public Parish alerts.'],
-        code: args.code,
-        details: [
-          'This code expires in 10 minutes.',
-          'If you did not ask for it, ignore this email.',
-        ],
-      }),
+      ...verificationEmail(publicSiteBase(env.CONVEX_SITE_URL), args.code),
       labels: ['public-parish', 'verification'],
     })
     await ctx.db.insert('emailDeliveries', {

@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router'
 import { useId, useState } from 'react'
-import { formatTimestamp } from '../lib/format'
+import { formatTimestamp, splitHeadline } from '../lib/format'
 import {
   PLACE_LABELS,
   STATUS_LABELS,
@@ -19,19 +19,15 @@ import { Icon } from './icon'
 export function Headline({ text }: { text: string }) {
   return (
     <>
-      {text
-        .split(
-          /(\$[\d,]+(?:\.\d+)?(?: (?:billion|million|thousand)|[BMK])?|[\d.]+(?:-mill\b|%))/gi,
-        )
-        .map((s, j) =>
-          j % 2 ? (
-            <span key={j} className="text-violet">
-              {s}
-            </span>
-          ) : (
-            s
-          ),
-        )}
+      {splitHeadline(text).map((s, j) =>
+        j % 2 ? (
+          <span key={j} className="text-violet">
+            {s}
+          </span>
+        ) : (
+          s
+        ),
+      )}
     </>
   )
 }

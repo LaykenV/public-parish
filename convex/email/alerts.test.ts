@@ -222,9 +222,11 @@ describe('instant alerts', () => {
     expect(text).toContain(`${SITE}/receipt/warm-hot`)
     expect(text).not.toContain('Headline routine')
     expect(text).toContain(
-      'Have a question about any of these? Just reply to this email.',
+      'Reply with your question and the headline of the record you mean.',
     )
-    expect(sent[0].html).toContain('Public Parish alert')
+    expect(sent[0].html).toContain('Instant alert')
+    expect(sent[0].html).toContain('Rapides Parish · Vote coming')
+    expect(sent[0].html).toContain(`href="${SITE}/receipt/hottest"`)
     const rows = await env.t.run(
       async (ctx) => await ctx.db.query('emailDeliveries').take(10),
     )
@@ -541,7 +543,7 @@ describe('weekly roundup', () => {
     expect(text).not.toContain('Headline old')
     expect(text).toContain(`${SITE}/receipt/hot`)
     expect(text).toContain(
-      'Have a question about any of these? Just reply to this email.',
+      'Reply with your question and the headline of the record you mean.',
     )
   })
 

@@ -1,15 +1,8 @@
 import { env } from '../_generated/server'
-import { renderEmail } from './templates'
+import type { AlertReceipt } from './alerts'
+import { renderEmail, safeUrl } from './templates'
 
 // Copy for the two alert emails. Plain words, dollars first.
-
-export type AlertReceipt = {
-  slug: string
-  headline: string
-  moneySummary: string
-  tldrBullets: string[]
-  sourceUrl: string
-}
 
 export type BuiltEmail = { subject: string; text: string; html: string }
 
@@ -34,93 +27,135 @@ export function manageUrl(siteUrl: string, token: string): string {
 
 export const INSTANT_REPLY_LINE =
   'Have a question about this record? Just reply to this email.'
-export const WEEKLY_REPLY_LINE =
-  'Have a question about any of these? Just reply to this email.'
+// Only single instant alerts carry the headline Ask needs to match a reply.
+const DIGEST_REPLY_LINE =
+  'Reply with your question and the headline of the record you mean.'
 
 const INSTANT_WHY =
-  'You get this because you asked for instant alerts on big news for something you follow.'
+  'You chose instant alerts for the places or trackers you follow.'
+const WEEKLY_WHY =
+  'You chose the Monday roundup for the places or trackers you follow.'
+
+function preferences(siteUrl: string, token: string) {
+  const managementUrl = manageUrl(siteUrl, token)
+  const unsubscribeUrl = `${publicSiteBase(siteUrl)}/email/unsubscribe/${encodeURIComponent(token)}`
+  return {
+    links: [
+      { label: 'Manage alerts', href: managementUrl },
+      { label: 'Unsubscribe', href: unsubscribeUrl },
+    ],
+    text: `Manage alerts: ${managementUrl}\nUnsubscribe: ${unsubscribeUrl}`,
+  }
+}
+
+function recordForEmail(siteUrl: string, receipt: AlertReceipt) {
+  return {
+    stamp: `${receipt.place} · ${receipt.status}`,
+    headline: receipt.headline,
+    summary:
+      receipt.moneySummary === receipt.headline ? '' : receipt.moneySummary,
+    receiptUrl: receiptUrl(siteUrl, receipt.slug),
+    sourceUrl: safeUrl(receipt.sourceUrl) ?? undefined,
+  }
+}
+
+function recordText(
+  record: ReturnType<typeof recordForEmail>,
+  bullets: string[] = [],
+) {
+  return [
+    record.stamp,
+    record.headline,
+    record.summary,
+    ...bullets.map((bullet) => `- ${bullet}`),
+    `Read the receipt: ${record.receiptUrl}`,
+    record.sourceUrl && `Official record: ${record.sourceUrl}`,
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
 
 export function instantEmail(
   siteUrl: string,
   receipt: AlertReceipt,
   managementToken: string,
 ): BuiltEmail {
-  const link = receiptUrl(siteUrl, receipt.slug)
-  const manage = manageUrl(siteUrl, managementToken)
+  const record = recordForEmail(siteUrl, receipt)
+  const prefs = preferences(siteUrl, managementToken)
+  const bullets = receipt.tldrBullets.filter(
+    (line) => line && line !== record.headline && line !== record.summary,
+  )
   return {
     subject: `New receipt: ${receipt.headline}`.slice(0, 150),
     text: [
-      receipt.headline,
-      '',
-      receipt.moneySummary,
-      ...receipt.tldrBullets.map((bullet) => `- ${bullet}`),
-      '',
-      `Read the receipt: ${link}`,
-      `Official record: ${receipt.sourceUrl}`,
-      '',
+      recordText(record, bullets),
       INSTANT_REPLY_LINE,
-      '',
       INSTANT_WHY,
-      `Change or stop these emails: ${manage}`,
-    ].join('\n'),
+      prefs.text,
+    ].join('\n\n'),
     html: renderEmail({
       siteUrl: publicSiteBase(siteUrl),
-      eyebrow: 'Public Parish alert',
-      title: receipt.headline,
-      preview: receipt.moneySummary,
-      paragraphs: [receipt.moneySummary, ...receipt.tldrBullets],
-      action: { label: 'Read the receipt', href: link },
-      details: [
-        `Official record: ${receipt.sourceUrl}`,
-        INSTANT_REPLY_LINE,
-        INSTANT_WHY,
-      ],
-      managementUrl: manage,
-      unsubscribeUrl: manage,
+      edition: 'Instant alert',
+      stamp: record.stamp,
+      title: record.headline,
+      preview: record.summary || record.stamp,
+      paragraphs: record.summary ? [record.summary] : [],
+      bullets,
+      primaryRecord: record,
+      reply: INSTANT_REPLY_LINE,
+      footer: INSTANT_WHY,
+      footerLinks: prefs.links,
     }),
   }
 }
 
-// One instant email per run. A single receipt gets the email above, so a
-// reply still finds it by its subject. Several get a short list, hottest
-// first; a reply to that goes to plain Ask.
+function digestEmail(
+  siteUrl: string,
+  receipts: AlertReceipt[],
+  managementToken: string,
+  kind: 'instant' | 'weekly',
+): BuiltEmail {
+  const prefs = preferences(siteUrl, managementToken)
+  const count =
+    receipts.length === 1 ? '1 new receipt' : `${receipts.length} new receipts`
+  const records = receipts.map((receipt) => recordForEmail(siteUrl, receipt))
+  const top = records[0]?.headline ?? count
+  const weekly = kind === 'weekly'
+  const why = weekly ? WEEKLY_WHY : INSTANT_WHY
+  const title = weekly ? `${count} this week` : count
+  return {
+    subject: weekly
+      ? `Your Public Parish week: ${count}`
+      : `${count}: ${top}`.slice(0, 150),
+    text: [
+      title,
+      ...records.map((record) => recordText(record)),
+      DIGEST_REPLY_LINE,
+      why,
+      prefs.text,
+    ].join('\n\n'),
+    html: renderEmail({
+      siteUrl: publicSiteBase(siteUrl),
+      edition: weekly ? 'Monday roundup' : 'Instant alert',
+      title,
+      preview: top,
+      records,
+      reply: DIGEST_REPLY_LINE,
+      footer: why,
+      footerLinks: prefs.links,
+    }),
+  }
+}
+
+// Keep the single-receipt subject so Ask can match a reply to that receipt.
 export function instantBatchEmail(
   siteUrl: string,
   receipts: AlertReceipt[],
   managementToken: string,
 ): BuiltEmail {
-  if (receipts.length === 1) {
-    return instantEmail(siteUrl, receipts[0], managementToken)
-  }
-  const manage = manageUrl(siteUrl, managementToken)
-  const count = `${receipts.length} new receipts`
-  const top = receipts[0]?.headline ?? ''
-  const items = receipts.map(
-    (receipt) =>
-      `${receipt.headline}\n${receipt.moneySummary}\n${receiptUrl(siteUrl, receipt.slug)}`,
-  )
-  return {
-    subject: `${count}: ${top}`.slice(0, 150),
-    text: [
-      `${count}, biggest first.`,
-      '',
-      ...items.flatMap((item) => [item, '']),
-      WEEKLY_REPLY_LINE,
-      '',
-      INSTANT_WHY,
-      `Change or stop these emails: ${manage}`,
-    ].join('\n'),
-    html: renderEmail({
-      siteUrl: publicSiteBase(siteUrl),
-      eyebrow: 'Public Parish alert',
-      title: count,
-      preview: top,
-      paragraphs: items,
-      details: [WEEKLY_REPLY_LINE, INSTANT_WHY],
-      managementUrl: manage,
-      unsubscribeUrl: manage,
-    }),
-  }
+  return receipts.length === 1
+    ? instantEmail(siteUrl, receipts[0], managementToken)
+    : digestEmail(siteUrl, receipts, managementToken, 'instant')
 }
 
 export function weeklyEmail(
@@ -128,35 +163,5 @@ export function weeklyEmail(
   receipts: AlertReceipt[],
   managementToken: string,
 ): BuiltEmail {
-  const manage = manageUrl(siteUrl, managementToken)
-  const count =
-    receipts.length === 1 ? '1 new receipt' : `${receipts.length} new receipts`
-  const items = receipts.map(
-    (receipt) =>
-      `${receipt.headline}\n${receipt.moneySummary}\n${receiptUrl(siteUrl, receipt.slug)}`,
-  )
-  const why =
-    'These are the newest receipts for the places and trackers you follow, biggest first.'
-  return {
-    subject: `Your Public Parish week: ${count}`,
-    text: [
-      `This week: ${count}.`,
-      '',
-      ...items.flatMap((item) => [item, '']),
-      WEEKLY_REPLY_LINE,
-      '',
-      why,
-      `Change or stop these emails: ${manage}`,
-    ].join('\n'),
-    html: renderEmail({
-      siteUrl: publicSiteBase(siteUrl),
-      eyebrow: 'Weekly roundup',
-      title: `This week: ${count}`,
-      preview: receipts[0]?.headline ?? count,
-      paragraphs: items,
-      details: [WEEKLY_REPLY_LINE, why],
-      managementUrl: manage,
-      unsubscribeUrl: manage,
-    }),
-  }
+  return digestEmail(siteUrl, receipts, managementToken, 'weekly')
 }

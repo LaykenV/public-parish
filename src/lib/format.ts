@@ -91,3 +91,10 @@ export function formatRelative(timestamp: number, now: number): string {
   if (hours < 48) return `${hours} ${hours === 1 ? 'hour' : 'hours'} ago`
   return `${Math.round(hours / 24)} days ago`
 }
+
+// Odd parts contain the figures highlighted in receipt and email headlines.
+export function splitHeadline(text: string) {
+  return text.split(
+    /(\$[\d,]+(?:\.\d+)?(?: (?:billion|million|thousand)|[BMK])?|[\d.]+(?:-mill\b|%))/gi,
+  )
+}

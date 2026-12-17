@@ -644,6 +644,7 @@ describe('reply emails', () => {
       citations: [],
     })
     expect(email.text).not.toContain(BACKGROUND_NOTE)
+    expect(email.text).toContain(`${PUBLIC}/ask`)
     expect(email.html).toContain(`href="${PUBLIC}/ask"`)
   })
 
