@@ -66,6 +66,14 @@ export const decisionSummary = v.object({
   localEffects: v.optional(v.array(parishEffect)),
   archived: v.boolean(),
   underReview: v.optional(v.boolean()),
+  recordDayCorrection: v.optional(
+    v.object({
+      previousRecordDay: v.string(),
+      recordDay: v.string(),
+      reason: v.string(),
+      correctedAt: v.number(),
+    }),
+  ),
   nextCheck: v.optional(
     v.object({
       expected: followupExpected,
@@ -139,6 +147,21 @@ export const releaseTables = {
   })
     .index('by_generation_and_eventKey', ['generation', 'eventKey'])
     .index('by_generation_and_matterKey', ['generation', 'matterKey']),
+  pipelineRecordCorrections: defineTable({
+    generation: v.string(),
+    publicationId: v.id('pipelinePublications'),
+    slug: v.string(),
+    matterKey: v.string(),
+    eventKey: v.string(),
+    originalDigest: v.string(),
+    previousRecordDay: v.string(),
+    recordDay: v.string(),
+    reviewer: v.string(),
+    reason: v.string(),
+    at: v.number(),
+  })
+    .index('by_generation_and_slug', ['generation', 'slug'])
+    .index('by_matterKey_and_eventKey', ['matterKey', 'eventKey']),
   pipelineReleases: defineTable({
     updates: v.optional(
       v.object({

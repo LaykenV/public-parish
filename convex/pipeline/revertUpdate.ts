@@ -186,15 +186,41 @@ export const correctRecordDay = internalMutation({
       .unique()
     if (!row || !live)
       throw new Error('Public record not found in active release.')
-    if (
-      live.decision.recordKind !== 'minutes' ||
-      !live.decision.recordDay ||
-      live.decision.recordDay <= day
-    )
+    if (live.decision.recordKind !== 'minutes')
       throw new Error(
         'Only a future-dated minutes publication can be corrected here.',
       )
-    const previousRecordDay = live.decision.recordDay
+    let previousRecordDay: string | undefined
+    if (live.decision.recordDay && live.decision.recordDay > day) {
+      previousRecordDay = live.decision.recordDay
+    } else if (
+      live.decision.recordDay === recordDay &&
+      !live.decision.recordDayCorrection
+    ) {
+      const backingDraft = await ctx.db.get('pipelineDrafts', live.draftId)
+      const backingVersion = backingDraft
+        ? await ctx.db.get('pipelineVersions', backingDraft.versionId)
+        : null
+      const priorFuture = backingVersion
+        ? [
+            backingVersion.meetingDay,
+            backingVersion.postedDay,
+            backingVersion.publishedDate,
+          ].find((d) => validDay(d) && d > day)
+        : undefined
+      if (priorFuture) previousRecordDay = priorFuture
+    }
+    if (!previousRecordDay)
+      throw new Error(
+        'Only a future-dated minutes publication can be corrected here.',
+      )
+    const cleanReason = reviewer.reason.trim()
+    const recordDayCorrection = {
+      previousRecordDay,
+      recordDay,
+      reason: cleanReason,
+      correctedAt: now,
+    }
     const open = Boolean(live.decision.nextCheck)
     const dates = [
       recordDay,
@@ -215,6 +241,7 @@ export const correctRecordDay = internalMutation({
       ...live.decision,
       recordDay,
       archived,
+      recordDayCorrection,
     }
     let placementsUpdated = 0
     if (archived && !live.decision.archived) {
@@ -246,6 +273,19 @@ export const correctRecordDay = internalMutation({
       decision: updatedDecision,
       archiveOn,
       refreshOn,
+    })
+    await ctx.db.insert('pipelineRecordCorrections', {
+      generation,
+      publicationId: live._id,
+      slug,
+      matterKey: live.matterKey,
+      eventKey: live.eventKey,
+      originalDigest: live.originalDigest,
+      previousRecordDay,
+      recordDay,
+      reviewer: reviewer.reviewer.trim(),
+      reason: cleanReason,
+      at: now,
     })
     await ctx.db.patch('pipelineReleases', row._id, {
       updateDigest: await keyFor(

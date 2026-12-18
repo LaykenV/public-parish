@@ -281,38 +281,87 @@ export async function writePublication(
   const { version, event, delivery, draft, matter, view, item } = current
   const { citations, receipt } = view
   const { jurisdictionSlug, category, nextDeadline, citizenHeatScore } = receipt
-  const recordDay =
-    event.occurredDate ??
-    version.meetingDay ??
-    version.postedDay ??
-    version.publishedDate
   const slug = 'decision-' + matter.matterKey
-  const [follow, conflict, trackerDocs, { local, search }] = await Promise.all([
-    ctx.db
-      .query('historyFollowups')
-      .withIndex('by_generation_and_matterKey', (q) =>
-        q.eq('generation', matter.generation).eq('matterKey', matter.matterKey),
-      )
-      .unique(),
-    ctx.db
-      .query('receipts')
-      .withIndex('by_slug', (q) => q.eq('slug', slug))
-      .first(),
-    Promise.all(
-      delivery.trackerSlugs.map((s) =>
-        ctx.db
-          .query('trackers')
-          .withIndex('by_slug', (q) => q.eq('slug', s))
-          .unique(),
+  const [follow, conflict, trackerDocs, { local, search }, corrections] =
+    await Promise.all([
+      ctx.db
+        .query('historyFollowups')
+        .withIndex('by_generation_and_matterKey', (q) =>
+          q
+            .eq('generation', matter.generation)
+            .eq('matterKey', matter.matterKey),
+        )
+        .unique(),
+      ctx.db
+        .query('receipts')
+        .withIndex('by_slug', (q) => q.eq('slug', slug))
+        .first(),
+      Promise.all(
+        delivery.trackerSlugs.map((s) =>
+          ctx.db
+            .query('trackers')
+            .withIndex('by_slug', (q) => q.eq('slug', s))
+            .unique(),
+        ),
       ),
-    ),
-    localLinks(ctx, current),
-  ])
+      localLinks(ctx, current),
+      ctx.db
+        .query('pipelineRecordCorrections')
+        .withIndex('by_matterKey_and_eventKey', (q) =>
+          q.eq('matterKey', matter.matterKey).eq('eventKey', event.eventKey),
+        )
+        .collect(),
+    ])
+  const today = chicagoDay(Date.now())
+  const minutesCutoff = today > day ? today : day
+  const isMinutes =
+    event.recordKind === 'minutes' || version.recordKind === 'minutes'
+  const matchedCorrection = corrections
+    .filter(
+      (c) =>
+        c.originalDigest === version.digest &&
+        validDay(c.recordDay) &&
+        (!isMinutes || c.recordDay <= minutesCutoff),
+    )
+    .sort((a, b) => b.at - a.at)
+    .at(0)
+  // Meeting minutes document past sessions. Never restore an impossible future
+  // date from a stale draft or rebuild; prefer an audited correction for the
+  // exact source digest, or fall back only to non-future dates.
+  const recordDay = matchedCorrection
+    ? matchedCorrection.recordDay
+    : isMinutes
+      ? [
+          event.occurredDate,
+          version.meetingDay,
+          version.postedDay,
+          version.publishedDate,
+        ].find((d) => validDay(d) && d <= minutesCutoff)
+      : (event.occurredDate ??
+        version.meetingDay ??
+        version.postedDay ??
+        version.publishedDate)
+  const recordDayCorrection = matchedCorrection
+    ? {
+        previousRecordDay: matchedCorrection.previousRecordDay,
+        recordDay: matchedCorrection.recordDay,
+        reason: matchedCorrection.reason,
+        correctedAt: matchedCorrection.at,
+      }
+    : undefined
   const open = follow?.state === 'open' && follow.eventKey === event.eventKey
+  const versionRevisedDay =
+    isMinutes && version.revisedDay && version.revisedDay > minutesCutoff
+      ? undefined
+      : version.revisedDay
+  const versionPostedDay =
+    isMinutes && version.postedDay && version.postedDay > minutesCutoff
+      ? undefined
+      : version.postedDay
   const dates = [
     recordDay,
-    version.revisedDay,
-    version.postedDay,
+    versionRevisedDay,
+    versionPostedDay,
     event.scheduledDate,
     nextDeadline.date,
   ].filter(validDay)
@@ -379,6 +428,7 @@ export async function writePublication(
       tally: event.tally,
       updatedAt: event.verifiedAt,
       archived,
+      ...(recordDayCorrection && { recordDayCorrection }),
       scheduledDate: event.scheduledDate,
       nextCheck: open
         ? {

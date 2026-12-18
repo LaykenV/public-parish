@@ -61,6 +61,22 @@ test('an old shared link preserves the verified tally without promising future c
   expect(html).not.toContain('Next check')
   expect(html).not.toContain('overdue')
 })
+test('a recordDay correction is visible on the receipt page with original date and reason', () => {
+  const html = status({
+    recordDay: '2026-10-14',
+    recordDayCorrection: {
+      previousRecordDay: '2027-10-14',
+      recordDay: '2026-10-14',
+      reason: 'Page 1 minutes header states Wednesday, October 14, 2026.',
+      correctedAt: time,
+    },
+  })
+  expect(html).toContain('Date corrected on')
+  expect(html).toContain('Oct. 14, 2027')
+  expect(html).toContain(
+    'Page 1 minutes header states Wednesday, October 14, 2026.',
+  )
+})
 test('history keeps a superseded proposal and a correction linked to different records', () => {
   const history: NonNullable<PublicReceipt['history']> = [
     {

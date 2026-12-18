@@ -115,6 +115,15 @@ export function RecordStatus({
   return (
     <div className="mt-3 space-y-1 text-[15px] leading-6 text-ink-soft">
       {receipt.sourceName && <p>{receipt.sourceName}</p>}
+      {data.recordDayCorrection && (
+        <p className="text-ink-soft">
+          Date corrected on{' '}
+          {formatTimestamp(data.recordDayCorrection.correctedAt)}: originally
+          listed as{' '}
+          {formatCalendarDay(data.recordDayCorrection.previousRecordDay)}.{' '}
+          {data.recordDayCorrection.reason}
+        </p>
+      )}
       {data.archived && (
         <p className="font-[600] text-amber">
           Archived record · Last verified {formatTimestamp(data.updatedAt)}.
