@@ -1700,4 +1700,438 @@ describe('tightened backfill scope and archive-only defaults', () => {
       (await run.t.run((ctx) => ctx.db.get('pipelineJobs', withOcr.jobId)))?.state,
     ).toBe('queued')
   })
+
+  test('extends large history PDF timeout hold to shadow only for expired identical PDFs previously held in sealed reuseFromGeneration', async () => {
+    const run = setup()
+    const storageId = await run.t.run((ctx) =>
+      ctx.storage.store(new Blob(['%PDF-1.4\n%stub'], { type: 'application/pdf' })),
+    )
+    const MATCH_DIGEST = 'b'.repeat(64)
+    const OTHER_DIGEST = 'c'.repeat(64)
+    const MATCH_BYTES = LARGE_HISTORY_PDF_BYTES + 4 * 1024 * 1024
+
+    // Seed a sealed backfill generation with one large_history_pdf_timeout held PDF
+    // and one PDF held for a different reason ('blocked_pages').
+    const sealedGen = 'bf-sealed-origin'
+    await run.t.mutation(pipe.queue.start, {
+      generation: sealedGen,
+      sourceSlugs: [sourceSlug],
+      mode: 'backfill',
+      asOfDay: '2026-12-17',
+      paidUpcomingOnly: true,
+    })
+    await run.t.run(async (ctx) => {
+      const ts = Date.now()
+      const listing = await ctx.db
+        .query('pipelineListings')
+        .withIndex('by_generation_and_listingKey', (q) =>
+          q.eq('generation', sealedGen).eq('listingKey', listingKey),
+        )
+        .unique()
+      const scanId = await ctx.db.insert('pipelineScans', {
+        generation: sealedGen,
+        listingKey,
+        sourceSlug,
+        startedAt: ts - 120_000,
+        checkedAt: ts - 90_000,
+        finishedAt: ts - 60_000,
+        found: 2,
+        excluded: 0,
+        unchanged: 0,
+        versions: 2,
+        pages: 0,
+        items: 0,
+        verified: 0,
+        archived: 0,
+        pending: 0,
+        held: 2,
+        failed: 0,
+      })
+      await ctx.db.patch('pipelineListings', listing!._id, {
+        latestScanId: scanId,
+        lastAttemptAt: ts - 120_000,
+        lastSuccessAt: ts - 90_000,
+        lastProblem: 'incomplete_review',
+        nextAt: Number.MAX_SAFE_INTEGER,
+      })
+
+      async function insertSealedHeld(
+        key: string,
+        digest: string,
+        reason: string,
+      ) {
+        const targetId = await ctx.db.insert('pipelineTargets', {
+          generation: sealedGen,
+          sourceSlug,
+          recordKey: `rec-${key}`,
+          bodyKey: `body-${key}`,
+          url: `https://lpsc.louisiana.gov/docs/${key}.pdf`,
+          lastSeenAt: ts,
+          firstSeenAt: ts,
+        })
+        const versionId = await ctx.db.insert('pipelineVersions', {
+          generation: sealedGen,
+          sourceSlug,
+          targetId,
+          versionKey: `vk-${key}`,
+          digest,
+          fetchedAt: ts,
+          storageId,
+          contentType: 'application/pdf',
+          bytes: MATCH_BYTES,
+          url: `https://lpsc.louisiana.gov/docs/${key}.pdf`,
+          finalUrl: `https://lpsc.louisiana.gov/docs/${key}.pdf`,
+          title: '2026 Annual Operating Budget (PDF)',
+          recordKind: 'other',
+          selection: 'undated',
+        })
+        await ctx.db.patch('pipelineTargets', targetId, {
+          currentVersionId: versionId,
+        })
+        await ctx.db.insert('pipelineJobs', {
+          generation: sealedGen,
+          sourceSlug,
+          scanId,
+          stage: 'read',
+          lane: 'history',
+          state: 'held',
+          targetId,
+          versionId,
+          dueAt: ts - 60_000,
+          createdAt: ts - 120_000,
+          updatedAt: ts - 60_000,
+          attempts: 1,
+          reason,
+        })
+      }
+
+      await insertSealedHeld(
+        'timed-out',
+        MATCH_DIGEST,
+        LARGE_HISTORY_PDF_TIMEOUT_REASON,
+      )
+      await insertSealedHeld('other-hold', OTHER_DIGEST, 'blocked_pages')
+    })
+    await run.t.mutation(pipe.queue.setState, {
+      generation: sealedGen,
+      state: 'sealed',
+    })
+
+    // Also seed an UNSEALED backfill generation with the same digest to confirm
+    // shadow requires the reuse generation to be sealed.
+    const unsealedGen = 'bf-unsealed-origin'
+    await run.t.mutation(pipe.queue.start, {
+      generation: unsealedGen,
+      sourceSlugs: [sourceSlug],
+      mode: 'backfill',
+      asOfDay: '2026-12-17',
+    })
+    await run.t.run(async (ctx) => {
+      const ts = Date.now()
+      const listing = await ctx.db
+        .query('pipelineListings')
+        .withIndex('by_generation_and_listingKey', (q) =>
+          q.eq('generation', unsealedGen).eq('listingKey', listingKey),
+        )
+        .unique()
+      const scanId = await ctx.db.insert('pipelineScans', {
+        generation: unsealedGen,
+        listingKey,
+        sourceSlug,
+        startedAt: ts - 60_000,
+        checkedAt: ts - 30_000,
+        found: 1,
+        excluded: 0,
+        unchanged: 0,
+        versions: 1,
+        pages: 0,
+        items: 0,
+        verified: 0,
+        archived: 0,
+        pending: 0,
+        held: 1,
+        failed: 0,
+      })
+      await ctx.db.patch('pipelineListings', listing!._id, {
+        latestScanId: scanId,
+        nextAt: Number.MAX_SAFE_INTEGER,
+      })
+      const targetId = await ctx.db.insert('pipelineTargets', {
+        generation: unsealedGen,
+        sourceSlug,
+        recordKey: 'rec-unsealed',
+        bodyKey: 'body-unsealed',
+        url: 'https://lpsc.louisiana.gov/docs/unsealed.pdf',
+        lastSeenAt: ts,
+        firstSeenAt: ts,
+      })
+      const versionId = await ctx.db.insert('pipelineVersions', {
+        generation: unsealedGen,
+        sourceSlug,
+        targetId,
+        versionKey: 'vk-unsealed',
+        digest: MATCH_DIGEST,
+        fetchedAt: ts,
+        storageId,
+        contentType: 'application/pdf',
+        bytes: MATCH_BYTES,
+        url: 'https://lpsc.louisiana.gov/docs/unsealed.pdf',
+        finalUrl: 'https://lpsc.louisiana.gov/docs/unsealed.pdf',
+        title: '2026 Annual Operating Budget (PDF)',
+        recordKind: 'other',
+        selection: 'undated',
+      })
+      await ctx.db.insert('pipelineJobs', {
+        generation: unsealedGen,
+        sourceSlug,
+        scanId,
+        stage: 'read',
+        lane: 'history',
+        state: 'held',
+        targetId,
+        versionId,
+        dueAt: ts - 30_000,
+        createdAt: ts - 60_000,
+        updatedAt: ts - 30_000,
+        attempts: 1,
+        reason: LARGE_HISTORY_PDF_TIMEOUT_REASON,
+      })
+    })
+
+    async function seedShadowRead(opts: {
+      gen: string
+      reuseFromGeneration?: string
+      digest?: string
+      bytes?: number
+      lane?: 'history' | 'current' | 'notice'
+      selection?: 'undated' | 'context' | 'current' | 'upcoming'
+      includeUndatedPaid?: boolean
+      withPartialReading?: boolean
+      previouslyExpired?: boolean
+      withOcr?: boolean
+    }) {
+      await run.t.mutation(pipe.queue.start, {
+        generation: opts.gen,
+        sourceSlugs: [sourceSlug],
+        mode: 'shadow',
+        asOfDay: '2026-12-17',
+        paidSinceDay: '2026-12-18',
+        ...(opts.reuseFromGeneration && {
+          reuseFromGeneration: opts.reuseFromGeneration,
+        }),
+        ...(opts.includeUndatedPaid && { includeUndatedPaid: true }),
+      })
+      const ocrStorageId = opts.withOcr
+        ? await run.t.run((ctx) =>
+            ctx.storage.store(new Blob(['{}'], { type: 'application/json' })),
+          )
+        : undefined
+      return run.t.run(async (ctx) => {
+        const ts = Date.now()
+        const listing = await ctx.db
+          .query('pipelineListings')
+          .withIndex('by_generation_and_listingKey', (q) =>
+            q.eq('generation', opts.gen).eq('listingKey', listingKey),
+          )
+          .unique()
+        const scanId = await ctx.db.insert('pipelineScans', {
+          generation: opts.gen,
+          listingKey,
+          sourceSlug,
+          startedAt: ts - 60_000,
+          checkedAt: ts - 30_000,
+          found: 1,
+          excluded: 0,
+          unchanged: 0,
+          versions: 1,
+          pages: 0,
+          items: 0,
+          verified: 0,
+          archived: 0,
+          pending: 1,
+          held: 0,
+          failed: 0,
+        })
+        await ctx.db.patch('pipelineListings', listing!._id, {
+          latestScanId: scanId,
+          lastAttemptAt: ts - 60_000,
+          lastSuccessAt: ts - 30_000,
+          nextAt: Number.MAX_SAFE_INTEGER,
+        })
+        const targetId = await ctx.db.insert('pipelineTargets', {
+          generation: opts.gen,
+          sourceSlug,
+          recordKey: `rec-${opts.gen}`,
+          bodyKey: `body-${opts.gen}`,
+          url: 'https://lpsc.louisiana.gov/docs/budget-2026.pdf',
+          lastSeenAt: ts,
+          firstSeenAt: ts,
+        })
+        const versionId = await ctx.db.insert('pipelineVersions', {
+          generation: opts.gen,
+          sourceSlug,
+          targetId,
+          versionKey: `vk-${opts.gen}`,
+          digest: opts.digest ?? MATCH_DIGEST,
+          fetchedAt: ts,
+          storageId,
+          contentType: 'application/pdf',
+          bytes: opts.bytes ?? MATCH_BYTES,
+          url: 'https://lpsc.louisiana.gov/docs/budget-2026.pdf',
+          finalUrl: 'https://lpsc.louisiana.gov/docs/budget-2026.pdf',
+          title: '2026 Annual Operating Budget (PDF)',
+          recordKind: 'other',
+          selection: opts.selection ?? 'undated',
+        })
+        await ctx.db.patch('pipelineTargets', targetId, {
+          currentVersionId: versionId,
+        })
+        if (opts.withPartialReading) {
+          await ctx.db.insert('pipelineReadings', {
+            generation: opts.gen,
+            versionId,
+            readerVersion: 'packet-2026-12-17.1',
+            startedAt: ts - 10_000,
+            totalPages: 400,
+            totalItems: 50,
+            pages: 16,
+            items: 0,
+            complete: false,
+            queuedThrough: 0,
+            issues: [],
+          })
+        }
+        const jobId = await ctx.db.insert('pipelineJobs', {
+          generation: opts.gen,
+          sourceSlug,
+          scanId,
+          stage: 'read',
+          lane: opts.lane ?? 'history',
+          state: 'queued',
+          targetId,
+          versionId,
+          ...(ocrStorageId && { ocrStorageId }),
+          dueAt: ts - 1_000,
+          createdAt: ts - 60_000,
+          updatedAt: ts - 1_000,
+          attempts: opts.previouslyExpired ? 1 : 0,
+          ...(opts.previouslyExpired && { reason: 'lease_expired' }),
+        })
+        if (opts.previouslyExpired) {
+          await ctx.db.insert('pipelineAttempts', {
+            jobId,
+            claimToken: `prev-${opts.gen}`,
+            startedAt: ts - LEASE_MS - 10_000,
+            finishedAt: ts - 5_000,
+            outcome: 'expired',
+            reason: 'lease_expired',
+          })
+        }
+        return { jobId, scanId, targetId, versionId, listingId: listing!._id }
+      })
+    }
+
+    // 1. Positive: active expiry in shadow matching sealed reuseFromGeneration holds cleanly & is retryable
+    const match = await seedShadowRead({
+      gen: 'sh-match-active',
+      reuseFromGeneration: sealedGen,
+    })
+    // Unattempted job is NOT skipped
+    await run.t.mutation(pipe.queue.planDue, { generation: 'sh-match-active' })
+    expect(
+      (await run.t.run((ctx) => ctx.db.get('pipelineJobs', match.jobId)))?.state,
+    ).toBe('queued')
+
+    const claimed = await run.t.mutation(pipe.queue.claimNext, {
+      generation: 'sh-match-active',
+    })
+    expect(claimed?.jobId).toBe(match.jobId)
+    vi.setSystemTime(Date.now() + LEASE_MS + 1_000)
+    await run.t.mutation(pipe.queue.planDue, { generation: 'sh-match-active' })
+    const heldState = await run.t.run(async (ctx) => ({
+      job: await ctx.db.get('pipelineJobs', match.jobId),
+      scan: await ctx.db.get('pipelineScans', match.scanId),
+      listing: await ctx.db.get('pipelineListings', match.listingId),
+      target: await ctx.db.get('pipelineTargets', match.targetId),
+      version: await ctx.db.get('pipelineVersions', match.versionId),
+    }))
+    expect(heldState.job?.state).toBe('held')
+    expect(heldState.job?.reason).toBe(LARGE_HISTORY_PDF_TIMEOUT_REASON)
+    expect(heldState.scan?.pending).toBe(0)
+    expect(heldState.scan?.held).toBe(1)
+    expect(heldState.scan?.pages).toBe(0)
+    expect(heldState.scan?.items).toBe(0)
+    expect(heldState.scan?.archived).toBe(0)
+    expect(heldState.listing?.lastProblem).toBe('incomplete_review')
+    expect(heldState.listing?.lastCompleteAt).toBeUndefined()
+    expect(heldState.version?.storageId).toBe(storageId)
+    expect(heldState.target?.currentReadingId).toBeUndefined()
+
+    // Retryable via queue.retry
+    await run.t.mutation(pipe.queue.retry, {
+      generation: 'sh-match-active',
+      jobId: match.jobId,
+    })
+    await run.t.mutation(pipe.queue.planDue, { generation: 'sh-match-active' })
+    const retried = await run.t.run(async (ctx) => ({
+      job: await ctx.db.get('pipelineJobs', match.jobId),
+      scan: await ctx.db.get('pipelineScans', match.scanId),
+    }))
+    expect(retried.job?.state).toBe('queued')
+    expect(retried.job?.attempts).toBe(0)
+    expect(retried.scan?.pending).toBe(1)
+    expect(retried.scan?.held).toBe(0)
+
+    // 2. Positive: existing queued lease_expired job in shadow is held on planDue
+    const queuedPrev = await seedShadowRead({
+      gen: 'sh-match-queued-expired',
+      reuseFromGeneration: sealedGen,
+      previouslyExpired: true,
+    })
+    await run.t.mutation(pipe.queue.planDue, {
+      generation: 'sh-match-queued-expired',
+    })
+    const prevAfter = await run.t.run(async (ctx) => ({
+      job: await ctx.db.get('pipelineJobs', queuedPrev.jobId),
+      scan: await ctx.db.get('pipelineScans', queuedPrev.scanId),
+    }))
+    expect(prevAfter.job?.state).toBe('held')
+    expect(prevAfter.job?.reason).toBe(LARGE_HISTORY_PDF_TIMEOUT_REASON)
+    expect(prevAfter.scan?.pending).toBe(0)
+    expect(prevAfter.scan?.held).toBe(1)
+
+    // 3. Negative cases: ALL of these MUST retry (state: 'queued', reason: 'lease_expired')
+    const shadowMustRetry = [
+      // Changed bytes: different digest
+      { gen: 'sh-neg-changed-digest', reuseFromGeneration: sealedGen, digest: 'd'.repeat(64) },
+      // Changed bytes: same digest test with different byte count
+      { gen: 'sh-neg-changed-bytes', reuseFromGeneration: sealedGen, bytes: MATCH_BYTES + 1 },
+      // No prior timeout hold (held for blocked_pages, not large_history_pdf_timeout)
+      { gen: 'sh-neg-other-hold', reuseFromGeneration: sealedGen, digest: OTHER_DIGEST },
+      // Reuse generation not sealed
+      { gen: 'sh-neg-unsealed-origin', reuseFromGeneration: unsealedGen },
+      // No reuseFromGeneration configured
+      { gen: 'sh-neg-no-reuse' },
+      // OCR attached
+      { gen: 'sh-neg-ocr', reuseFromGeneration: sealedGen, withOcr: true },
+      // Partial saved progress
+      { gen: 'sh-neg-partial', reuseFromGeneration: sealedGen, withPartialReading: true },
+      // Current work (not archive-only history)
+      { gen: 'sh-neg-current', reuseFromGeneration: sealedGen, lane: 'current' as const, selection: 'current' as const },
+      // Paid-eligible undated work
+      { gen: 'sh-neg-paid-undated', reuseFromGeneration: sealedGen, includeUndatedPaid: true },
+    ]
+    for (const c of shadowMustRetry) {
+      const seeded = await seedShadowRead(c)
+      const ticket = await run.t.mutation(pipe.queue.claimNext, {
+        generation: c.gen,
+      })
+      expect(ticket?.jobId).toBe(seeded.jobId)
+      vi.setSystemTime(Date.now() + LEASE_MS + 1_000)
+      await run.t.mutation(pipe.queue.planDue, { generation: c.gen })
+      const job = await run.t.run((ctx) => ctx.db.get('pipelineJobs', seeded.jobId))
+      expect(job?.state, `expected ${c.gen} to retry`).toBe('queued')
+      expect(job?.reason, `expected ${c.gen} reason lease_expired`).toBe('lease_expired')
+    }
+  })
 })
