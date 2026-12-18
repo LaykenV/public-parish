@@ -412,6 +412,50 @@ async function hasSealedLargePdfTimeoutHold(
   return false
 }
 
+async function isEligibleLargeHistoryPdfVersion(
+  ctx: QueryCtx,
+  run: Generation,
+  versionId: Id<'pipelineVersions'>,
+  target: Doc<'pipelineTargets'> | null,
+): Promise<Doc<'pipelineVersions'> | null> {
+  const [version, reading] = await Promise.all([
+    ctx.db.get('pipelineVersions', versionId),
+    ctx.db
+      .query('pipelineReadings')
+      .withIndex('by_versionId_and_readerVersion_and_ocrDigest', (q) =>
+        q.eq('versionId', versionId),
+      )
+      .first(),
+  ])
+  if (!version || version.generation !== run.generation || reading) return null
+  const isPdf =
+    PDF_MIME_RE.test(version.contentType) ||
+    ((!version.contentType || /octet-stream/i.test(version.contentType)) &&
+      (PDF_EXT_RE.test(version.finalUrl) || PDF_EXT_RE.test(version.url)))
+  if (!isPdf || version.bytes < LARGE_HISTORY_PDF_BYTES) return null
+  if (
+    version.selection === 'upcoming' ||
+    version.selection === 'current' ||
+    version.selection === 'unresolved' ||
+    target?.unresolved
+  )
+    return null
+  if (
+    paidEligibilityHold(
+      version,
+      {
+        includeUndated: run.includeUndatedPaid,
+        includeContext: run.includeContextPaid,
+        paidUpcomingOnly: run.paidUpcomingOnly,
+        paidSinceDay: run.paidSinceDay,
+      },
+      { unresolved: target?.unresolved, isFollowup: false },
+    ) === null
+  )
+    return null
+  return version
+}
+
 async function shouldHoldTimedOutLargeHistoryPdfRead(
   ctx: QueryCtx,
   run: Generation,
@@ -425,46 +469,63 @@ async function shouldHoldTimedOutLargeHistoryPdfRead(
     job.ocrStorageId !== undefined
   )
     return false
-  const [version, target, reading] = await Promise.all([
-    ctx.db.get('pipelineVersions', job.versionId),
-    job.targetId ? ctx.db.get('pipelineTargets', job.targetId) : null,
-    ctx.db
-      .query('pipelineReadings')
-      .withIndex('by_versionId_and_readerVersion_and_ocrDigest', (q) =>
-        q.eq('versionId', job.versionId!),
-      )
-      .first(),
-  ])
-  if (!version || version.generation !== run.generation || reading) return false
-  const isPdf =
-    PDF_MIME_RE.test(version.contentType) ||
-    ((!version.contentType || /octet-stream/i.test(version.contentType)) &&
-      (PDF_EXT_RE.test(version.finalUrl) || PDF_EXT_RE.test(version.url)))
-  if (!isPdf || version.bytes < LARGE_HISTORY_PDF_BYTES) return false
-  if (
-    version.selection === 'upcoming' ||
-    version.selection === 'current' ||
-    version.selection === 'unresolved' ||
-    target?.unresolved
+  const target = job.targetId
+    ? await ctx.db.get('pipelineTargets', job.targetId)
+    : null
+  const version = await isEligibleLargeHistoryPdfVersion(
+    ctx,
+    run,
+    job.versionId,
+    target,
   )
-    return false
-  if (
-    paidEligibilityHold(
-      version,
-      {
-        includeUndated: run.includeUndatedPaid,
-        includeContext: run.includeContextPaid,
-        paidUpcomingOnly: run.paidUpcomingOnly,
-        paidSinceDay: run.paidSinceDay,
-      },
-      { unresolved: target?.unresolved, isFollowup: false },
-    ) === null
-  )
-    return false
+  if (!version) return false
   if (run.mode === 'shadow') {
     return await hasSealedLargePdfTimeoutHold(ctx, run, version)
   }
   return true
+}
+
+export async function shouldPreserveLargeHistoryPdfTimeoutHold(
+  ctx: QueryCtx,
+  run: Generation,
+  target: Doc<'pipelineTargets'>,
+  versionId: Id<'pipelineVersions'>,
+  lane: Job['lane'],
+): Promise<boolean> {
+  if (
+    (run.mode !== 'backfill' && run.mode !== 'shadow') ||
+    lane !== 'history' ||
+    target.generation !== run.generation ||
+    target.unresolved
+  )
+    return false
+  const version = await isEligibleLargeHistoryPdfVersion(
+    ctx,
+    run,
+    versionId,
+    target,
+  )
+  if (!version) return false
+  if (run.mode === 'shadow') {
+    if (!(await hasSealedLargePdfTimeoutHold(ctx, run, version))) return false
+  }
+  const heldRead = await ctx.db
+    .query('pipelineJobs')
+    .withIndex('by_targetId_and_state', (q) =>
+      q.eq('targetId', target._id).eq('state', 'held'),
+    )
+    .filter((q) =>
+      q.and(
+        q.eq(q.field('generation'), run.generation),
+        q.eq(q.field('stage'), 'read'),
+        q.eq(q.field('lane'), 'history'),
+        q.eq(q.field('ocrStorageId'), undefined),
+        q.eq(q.field('versionId'), version._id),
+        q.eq(q.field('reason'), LARGE_HISTORY_PDF_TIMEOUT_REASON),
+      ),
+    )
+    .first()
+  return Boolean(heldRead)
 }
 
 async function holdPreviouslyExpiredLargeHistoryPdfs(

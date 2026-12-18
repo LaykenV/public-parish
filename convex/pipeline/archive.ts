@@ -20,6 +20,10 @@ import {
 } from './policy'
 import type { Discovery } from './policy'
 import { READER_VERSION } from './segments'
+import {
+  LARGE_HISTORY_PDF_TIMEOUT_REASON,
+  shouldPreserveLargeHistoryPdfTimeoutHold,
+} from './queue'
 import { claim, discovered } from './tables'
 import {
   bump,
@@ -359,6 +363,23 @@ async function unchanged(
   const reading = target.currentReadingId
     ? await ctx.db.get('pipelineReadings', target.currentReadingId)
     : null
+  if (!reading) {
+    if (
+      await shouldPreserveLargeHistoryPdfTimeoutHold(
+        ctx,
+        run,
+        target,
+        versionId,
+        priority,
+      )
+    ) {
+      return {
+        stored: false,
+        delta: { unchanged: 1 },
+        problem: LARGE_HISTORY_PDF_TIMEOUT_REASON,
+      }
+    }
+  }
   if (!reading || reading.readerVersion !== READER_VERSION) {
     await insertJob(
       ctx,
