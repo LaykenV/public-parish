@@ -21,6 +21,10 @@ import {
 import schema from '../schema'
 import { modules } from '../test.setup'
 import { LEASE_MS, MAX_ATTEMPTS } from './work'
+import {
+  LARGE_HISTORY_PDF_BYTES,
+  LARGE_HISTORY_PDF_TIMEOUT_REASON,
+} from './queue'
 import { configuration } from './catalog'
 import {
   archiveOnlyReason,
@@ -1394,5 +1398,306 @@ describe('tightened backfill scope and archive-only defaults', () => {
         .collect(),
     )
     expect(bfScans).toHaveLength(0)
+  })
+
+  test('holds large archive-only history PDF reads in backfill only after confirmed zero-progress timeout while preserving originals, counts, recovery, and non-matching retries', async () => {
+    const run = setup()
+    const storageId = await run.t.run((ctx) =>
+      ctx.storage.store(new Blob(['%PDF-1.4\n%stub'], { type: 'application/pdf' })),
+    )
+
+    async function seedReadJob(opts: {
+      gen: string
+      mode: 'backfill' | 'shadow'
+      lane?: 'history' | 'current' | 'notice' | 'followup'
+      stage?: 'read' | 'fetch'
+      selection?: 'undated' | 'context' | 'current' | 'upcoming' | 'unresolved'
+      bytes?: number
+      contentType?: string
+      includeUndatedPaid?: boolean
+      paidUpcomingOnly?: boolean
+      unresolved?: boolean
+      withPartialReading?: boolean
+      previouslyExpired?: boolean
+      operatorPaused?: boolean
+    }) {
+      await run.t.mutation(pipe.queue.start, {
+        generation: opts.gen,
+        sourceSlugs: [sourceSlug],
+        mode: opts.mode,
+        asOfDay: '2026-12-17',
+        ...(opts.includeUndatedPaid && { includeUndatedPaid: true }),
+        ...(opts.paidUpcomingOnly && { paidUpcomingOnly: true }),
+      })
+      return run.t.run(async (ctx) => {
+        const ts = Date.now()
+        const listing = await ctx.db
+          .query('pipelineListings')
+          .withIndex('by_generation_and_listingKey', (q) =>
+            q.eq('generation', opts.gen).eq('listingKey', listingKey),
+          )
+          .unique()
+        const scanId = await ctx.db.insert('pipelineScans', {
+          generation: opts.gen,
+          listingKey,
+          sourceSlug,
+          startedAt: ts - 60_000,
+          checkedAt: ts - 30_000,
+          found: 1,
+          excluded: 0,
+          unchanged: 0,
+          versions: 1,
+          pages: 0,
+          items: 0,
+          verified: 0,
+          archived: 0,
+          pending: 1,
+          held: 0,
+          failed: 0,
+        })
+        await ctx.db.patch('pipelineListings', listing!._id, {
+          latestScanId: scanId,
+          lastAttemptAt: ts - 60_000,
+          lastSuccessAt: ts - 30_000,
+          nextAt: Number.MAX_SAFE_INTEGER,
+        })
+        const docUrl =
+          opts.contentType === 'text/html'
+            ? 'https://lpsc.louisiana.gov/docs/budget-2026.html'
+            : 'https://lpsc.louisiana.gov/docs/budget-2026.pdf'
+        const targetId = await ctx.db.insert('pipelineTargets', {
+          generation: opts.gen,
+          sourceSlug,
+          recordKey: `rec-${opts.gen}`,
+          bodyKey: `body-${opts.gen}`,
+          url: docUrl,
+          lastSeenAt: ts,
+          firstSeenAt: ts,
+          ...(opts.unresolved && { unresolved: true }),
+        })
+        const versionId = await ctx.db.insert('pipelineVersions', {
+          generation: opts.gen,
+          sourceSlug,
+          targetId,
+          versionKey: `vk-${opts.gen}`,
+          digest: 'a'.repeat(64),
+          fetchedAt: ts,
+          storageId,
+          contentType: opts.contentType ?? 'application/pdf',
+          bytes: opts.bytes ?? LARGE_HISTORY_PDF_BYTES + 2 * 1024 * 1024,
+          url: docUrl,
+          finalUrl: docUrl,
+          title: '2026 Annual Operating Budget (PDF)',
+          recordKind: 'other',
+          selection: opts.selection ?? 'undated',
+        })
+        await ctx.db.patch('pipelineTargets', targetId, {
+          currentVersionId: versionId,
+        })
+        if (opts.withPartialReading) {
+          await ctx.db.insert('pipelineReadings', {
+            generation: opts.gen,
+            versionId,
+            readerVersion: 'packet-2026-12-17.1',
+            startedAt: ts - 10_000,
+            totalPages: 400,
+            totalItems: 50,
+            pages: 32,
+            items: 0,
+            complete: false,
+            queuedThrough: 0,
+            issues: [],
+          })
+        }
+        const jobId = await ctx.db.insert('pipelineJobs', {
+          generation: opts.gen,
+          sourceSlug,
+          scanId,
+          stage: opts.stage ?? 'read',
+          lane: opts.lane ?? 'history',
+          state: 'queued',
+          targetId,
+          versionId,
+          dueAt: ts - 1_000,
+          createdAt: ts - 60_000,
+          updatedAt: ts - 1_000,
+          attempts: opts.previouslyExpired ? 1 : 0,
+          ...(opts.previouslyExpired && { reason: 'lease_expired' }),
+          ...(opts.operatorPaused && { reason: 'operator_pause' }),
+        })
+        if (opts.previouslyExpired) {
+          await ctx.db.insert('pipelineAttempts', {
+            jobId,
+            claimToken: `prev-${opts.gen}`,
+            startedAt: ts - LEASE_MS - 10_000,
+            finishedAt: ts - 5_000,
+            outcome: 'expired',
+            reason: 'lease_expired',
+          })
+        }
+        return { jobId, scanId, targetId, versionId, listingId: listing!._id }
+      })
+    }
+
+    // 1. Unattempted large archive-only history PDF in backfill MUST NOT be skipped;
+    //    only after a confirmed lease expiration with zero saved progress does it become held.
+    const main = await seedReadJob({
+      gen: 'bf-large-pdf-timeout',
+      mode: 'backfill',
+      paidUpcomingOnly: true,
+    })
+    await run.t.mutation(pipe.queue.planDue, { generation: 'bf-large-pdf-timeout' })
+    const beforeClaim = await run.t.run((ctx) => ctx.db.get('pipelineJobs', main.jobId))
+    expect(beforeClaim?.state).toBe('queued')
+    expect(beforeClaim?.attempts).toBe(0)
+
+    const ticket = await run.t.mutation(pipe.queue.claimNext, {
+      generation: 'bf-large-pdf-timeout',
+    })
+    expect(ticket?.jobId).toBe(main.jobId)
+
+    // Advance past lease expiry so planDue sweeps the timed-out read
+    vi.setSystemTime(Date.now() + LEASE_MS + 1_000)
+    const swept = await run.t.mutation(pipe.queue.planDue, {
+      generation: 'bf-large-pdf-timeout',
+    })
+    expect(swept.expired).toBe(1)
+
+    const afterHold = await run.t.run(async (ctx) => ({
+      job: await ctx.db.get('pipelineJobs', main.jobId),
+      scan: await ctx.db.get('pipelineScans', main.scanId),
+      listing: await ctx.db.get('pipelineListings', main.listingId),
+      target: await ctx.db.get('pipelineTargets', main.targetId),
+      version: await ctx.db.get('pipelineVersions', main.versionId),
+    }))
+    expect(afterHold.job?.state).toBe('held')
+    expect(afterHold.job?.reason).toBe(LARGE_HISTORY_PDF_TIMEOUT_REASON)
+    expect(afterHold.scan?.pending).toBe(0)
+    expect(afterHold.scan?.held).toBe(1)
+    expect(afterHold.scan?.pages).toBe(0)
+    expect(afterHold.scan?.items).toBe(0)
+    expect(afterHold.scan?.archived).toBe(0)
+    expect(afterHold.scan?.verified).toBe(0)
+    expect(afterHold.listing?.lastProblem).toBe('incomplete_review')
+    expect(afterHold.listing?.lastCompleteAt).toBeUndefined()
+    expect(afterHold.version?.storageId).toBe(storageId)
+    expect(afterHold.target?.currentVersionId).toBe(main.versionId)
+    expect(afterHold.target?.currentReadingId).toBeUndefined()
+
+    // Recoverable via queue.retry: resets to queued/attempts=0 and is NOT immediately re-held
+    await run.t.mutation(pipe.queue.retry, {
+      generation: 'bf-large-pdf-timeout',
+      jobId: main.jobId,
+    })
+    await run.t.mutation(pipe.queue.planDue, { generation: 'bf-large-pdf-timeout' })
+    const reopened = await run.t.run(async (ctx) => ({
+      job: await ctx.db.get('pipelineJobs', main.jobId),
+      scan: await ctx.db.get('pipelineScans', main.scanId),
+    }))
+    expect(reopened.job?.state).toBe('queued')
+    expect(reopened.job?.attempts).toBe(0)
+    expect(reopened.scan?.pending).toBe(1)
+    expect(reopened.scan?.held).toBe(0)
+
+    // 2. Previously-expired queued large archive-only history PDF is held on planDue without a second full read
+    const prev = await seedReadJob({
+      gen: 'bf-prev-expired-pdf',
+      mode: 'backfill',
+      paidUpcomingOnly: true,
+      previouslyExpired: true,
+    })
+    await run.t.mutation(pipe.queue.planDue, { generation: 'bf-prev-expired-pdf' })
+    const prevAfter = await run.t.run(async (ctx) => ({
+      job: await ctx.db.get('pipelineJobs', prev.jobId),
+      scan: await ctx.db.get('pipelineScans', prev.scanId),
+      target: await ctx.db.get('pipelineTargets', prev.targetId),
+    }))
+    expect(prevAfter.job?.state).toBe('held')
+    expect(prevAfter.job?.reason).toBe(LARGE_HISTORY_PDF_TIMEOUT_REASON)
+    expect(prevAfter.scan?.pending).toBe(0)
+    expect(prevAfter.scan?.held).toBe(1)
+    expect(prevAfter.target?.currentReadingId).toBeUndefined()
+
+    // 3. Explicit read_timeout via queue.fail also holds large archive-only history PDFs
+    const explicitTimeout = await seedReadJob({
+      gen: 'bf-read-timeout-fail',
+      mode: 'backfill',
+    })
+    const failTicket = await run.t.mutation(pipe.queue.claimNext, {
+      generation: 'bf-read-timeout-fail',
+    })
+    await run.t.mutation(pipe.queue.fail, {
+      ...failTicket!,
+      outcome: 'retry',
+      reason: 'read_timeout',
+    })
+    expect(
+      (await run.t.run((ctx) => ctx.db.get('pipelineJobs', explicitTimeout.jobId)))
+        ?.state,
+    ).toBe('held')
+
+    // 4. Negative boundaries: ALL of these MUST stay queued (retry) after timeout, NEVER auto-held
+    const mustRetryCases = [
+      { gen: 'neg-partial-reading', mode: 'backfill' as const, withPartialReading: true },
+      { gen: 'neg-shadow-live', mode: 'shadow' as const },
+      { gen: 'neg-current-lane', mode: 'backfill' as const, lane: 'current' as const, selection: 'current' as const },
+      { gen: 'neg-upcoming-sel', mode: 'backfill' as const, selection: 'upcoming' as const },
+      { gen: 'neg-paid-undated', mode: 'backfill' as const, includeUndatedPaid: true },
+      { gen: 'neg-unresolved-target', mode: 'backfill' as const, unresolved: true },
+      { gen: 'neg-small-pdf', mode: 'backfill' as const, bytes: LARGE_HISTORY_PDF_BYTES - 1 },
+      { gen: 'neg-html-large', mode: 'backfill' as const, contentType: 'text/html' },
+      { gen: 'neg-fetch-stage', mode: 'backfill' as const, stage: 'fetch' as const },
+    ]
+    for (const c of mustRetryCases) {
+      const seeded = await seedReadJob(c)
+      const claimed = await run.t.mutation(pipe.queue.claimNext, {
+        generation: c.gen,
+      })
+      expect(claimed?.jobId).toBe(seeded.jobId)
+      vi.setSystemTime(Date.now() + LEASE_MS + 1_000)
+      await run.t.mutation(pipe.queue.planDue, { generation: c.gen })
+      const job = await run.t.run((ctx) => ctx.db.get('pipelineJobs', seeded.jobId))
+      expect(job?.state, `expected ${c.gen} to retry`).toBe('queued')
+      expect(job?.reason, `expected ${c.gen} reason lease_expired`).toBe('lease_expired')
+    }
+
+    // Operator-paused large history PDF MUST NOT be held
+    const paused = await seedReadJob({
+      gen: 'neg-operator-paused',
+      mode: 'backfill',
+      operatorPaused: true,
+    })
+    await run.t.mutation(pipe.queue.planDue, { generation: 'neg-operator-paused' })
+    expect(
+      (await run.t.run((ctx) => ctx.db.get('pipelineJobs', paused.jobId)))?.state,
+    ).toBe('queued')
+
+    // Reopened job with an operator-attached OCR archive MUST NOT auto-hold on timeout
+    const ocrBlob = await run.t.run((ctx) =>
+      ctx.storage.store(new Blob(['{}'], { type: 'application/json' })),
+    )
+    const withOcr = await seedReadJob({
+      gen: 'neg-ocr-attached',
+      mode: 'backfill',
+      previouslyExpired: true,
+    })
+    await run.t.mutation(pipe.queue.planDue, { generation: 'neg-ocr-attached' })
+    expect(
+      (await run.t.run((ctx) => ctx.db.get('pipelineJobs', withOcr.jobId)))?.state,
+    ).toBe('held')
+    await run.t.mutation(pipe.queue.retry, {
+      generation: 'neg-ocr-attached',
+      jobId: withOcr.jobId,
+      ocrStorageId: ocrBlob,
+    })
+    const ocrTicket = await run.t.mutation(pipe.queue.claimNext, {
+      generation: 'neg-ocr-attached',
+    })
+    expect(ocrTicket?.jobId).toBe(withOcr.jobId)
+    vi.setSystemTime(Date.now() + LEASE_MS + 1_000)
+    await run.t.mutation(pipe.queue.planDue, { generation: 'neg-ocr-attached' })
+    expect(
+      (await run.t.run((ctx) => ctx.db.get('pipelineJobs', withOcr.jobId)))?.state,
+    ).toBe('queued')
   })
 })

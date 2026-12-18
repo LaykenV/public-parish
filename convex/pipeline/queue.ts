@@ -5,7 +5,7 @@ import { v } from 'convex/values'
 import { components, internal } from '../_generated/api'
 import type { Doc, Id } from '../_generated/dataModel'
 import { env, internalMutation, internalQuery } from '../_generated/server'
-import type { MutationCtx } from '../_generated/server'
+import type { MutationCtx, QueryCtx } from '../_generated/server'
 import schema from '../schema'
 import {
   candidateSources,
@@ -28,13 +28,14 @@ import {
   clampInt,
   getGeneration,
   getListing,
+  MAX_ATTEMPTS,
   newScan,
   owns,
   PARALLELISM,
   settle,
   takeJob,
 } from './work'
-import type { Generation } from './work'
+import type { Generation, Job } from './work'
 
 const pool = new Workpool(components.pipelinePool, {
   maxParallelism: PARALLELISM,
@@ -362,6 +363,96 @@ export const archiveQueuedNonUpcoming = internalMutation({
   },
 })
 
+export const LARGE_HISTORY_PDF_BYTES = 10 * 1024 * 1024
+export const LARGE_HISTORY_PDF_TIMEOUT_REASON = 'large_history_pdf_timeout'
+const PDF_MIME_RE = /application\/pdf/i
+const PDF_EXT_RE = /\.pdf(?:$|[?#])/i
+
+async function shouldHoldTimedOutLargeHistoryPdfRead(
+  ctx: QueryCtx,
+  run: Generation,
+  job: Job,
+): Promise<boolean> {
+  if (
+    run.mode !== 'backfill' ||
+    job.stage !== 'read' ||
+    job.lane !== 'history' ||
+    !job.versionId ||
+    job.ocrStorageId !== undefined
+  )
+    return false
+  const [version, target, reading] = await Promise.all([
+    ctx.db.get('pipelineVersions', job.versionId),
+    job.targetId ? ctx.db.get('pipelineTargets', job.targetId) : null,
+    ctx.db
+      .query('pipelineReadings')
+      .withIndex('by_versionId_and_readerVersion_and_ocrDigest', (q) =>
+        q.eq('versionId', job.versionId!),
+      )
+      .first(),
+  ])
+  if (!version || version.generation !== run.generation || reading) return false
+  const isPdf =
+    PDF_MIME_RE.test(version.contentType) ||
+    ((!version.contentType || /octet-stream/i.test(version.contentType)) &&
+      (PDF_EXT_RE.test(version.finalUrl) || PDF_EXT_RE.test(version.url)))
+  if (!isPdf || version.bytes < LARGE_HISTORY_PDF_BYTES) return false
+  if (
+    version.selection === 'upcoming' ||
+    version.selection === 'current' ||
+    version.selection === 'unresolved' ||
+    target?.unresolved
+  )
+    return false
+  return (
+    paidEligibilityHold(
+      version,
+      {
+        includeUndated: run.includeUndatedPaid,
+        includeContext: run.includeContextPaid,
+        paidUpcomingOnly: run.paidUpcomingOnly,
+        paidSinceDay: run.paidSinceDay,
+      },
+      { unresolved: target?.unresolved, isFollowup: false },
+    ) !== null
+  )
+}
+
+async function holdPreviouslyExpiredLargeHistoryPdfs(
+  ctx: MutationCtx,
+  run: Generation,
+  now: number,
+) {
+  if (run.mode !== 'backfill') return 0
+  const queuedExpired = await ctx.db
+    .query('pipelineJobs')
+    .withIndex('by_generation_and_state_and_reason', (q) =>
+      q
+        .eq('generation', run.generation)
+        .eq('state', 'queued')
+        .eq('reason', 'lease_expired'),
+    )
+    .take(32)
+  let held = 0
+  for (const job of queuedExpired) {
+    if (job.attempts < 1) continue
+    if (!(await shouldHoldTimedOutLargeHistoryPdfRead(ctx, run, job))) continue
+    const attempts = await ctx.db
+      .query('pipelineAttempts')
+      .withIndex('by_jobId_and_claimToken', (q) => q.eq('jobId', job._id))
+      .take(MAX_ATTEMPTS + 1)
+    if (!attempts.some((a) => a.outcome === 'expired')) continue
+    await ctx.db.patch('pipelineJobs', job._id, {
+      state: 'held',
+      updatedAt: now,
+      reason: LARGE_HISTORY_PDF_TIMEOUT_REASON,
+    })
+    await bump(ctx, job.scanId, { pending: -1, held: 1 }, now)
+    held++
+  }
+  return held
+}
+
 async function sweepExpired(ctx: MutationCtx, run: Generation, now: number) {
   const expired = await ctx.db
     .query('pipelineJobs')
@@ -372,8 +463,14 @@ async function sweepExpired(ctx: MutationCtx, run: Generation, now: number) {
         .lte('expiresAt', now),
     )
     .take(PARALLELISM)
-  for (const job of expired)
+  for (const job of expired) {
+    if (await shouldHoldTimedOutLargeHistoryPdfRead(ctx, run, job)) {
+      await settle(ctx, job, 'held', now, LARGE_HISTORY_PDF_TIMEOUT_REASON)
+      continue
+    }
     await settle(ctx, job, 'expired', now, 'lease_expired')
+  }
+  await holdPreviouslyExpiredLargeHistoryPdfs(ctx, run, now)
   return expired.length
 }
 
@@ -589,14 +686,18 @@ export const fail = internalMutation({
     const now = Date.now()
     const active = await owns(ctx, args, null, now)
     if (!active) return false
+    const holdLargeHistoryTimeout =
+      args.outcome === 'retry' &&
+      args.reason === 'read_timeout' &&
+      (await shouldHoldTimedOutLargeHistoryPdfRead(ctx, active.run, active.job))
     await settle(
       ctx,
       active.job,
-      args.outcome,
+      holdLargeHistoryTimeout ? 'held' : args.outcome,
       now,
-      args.reason,
+      holdLargeHistoryTimeout ? LARGE_HISTORY_PDF_TIMEOUT_REASON : args.reason,
       {},
-      args.retryAfterMs,
+      holdLargeHistoryTimeout ? 0 : args.retryAfterMs,
     )
     return true
   },
@@ -718,7 +819,9 @@ export const refill = internalMutation({
     if (env.PIPELINE_SHADOW_ENABLED !== 'true') return 0
     const run = await getGeneration(ctx, args.generation)
     if (!run?.automatic || run.state !== 'running') return 0
-    return await dispatch(ctx, run, Date.now())
+    const now = Date.now()
+    await holdPreviouslyExpiredLargeHistoryPdfs(ctx, run, now)
+    return await dispatch(ctx, run, now)
   },
 })
 export const tick = internalMutation({
