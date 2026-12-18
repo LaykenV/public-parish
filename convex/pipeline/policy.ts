@@ -38,6 +38,8 @@ export type BackfillPolicy = {
   contextDays?: number
   includeUndated?: boolean
   includeContext?: boolean
+  paidUpcomingOnly?: boolean
+  paidSinceDay?: string
 }
 
 export const validDay = isCalendarDay
@@ -108,10 +110,59 @@ export function archiveOnlyReason(
   return 'outside_archive_only'
 }
 
+export function archiveOnlyForVersion(
+  version: Pick<
+    Discovery,
+    'publishedDate' | 'meetingDay' | 'postedDay' | 'revisedDay'
+  > & { selection: Infer<typeof selection> },
+  policy?: Pick<
+    BackfillPolicy,
+    'includeUndated' | 'includeContext' | 'paidUpcomingOnly' | 'paidSinceDay'
+  >,
+): string | null {
+  const base = archiveOnlyReason(version.selection, policy)
+  if (base) return base
+  if (
+    policy?.paidUpcomingOnly &&
+    version.selection !== 'upcoming' &&
+    version.selection !== 'unresolved'
+  ) {
+    return 'upcoming_only_archive'
+  }
+  if (
+    policy?.paidSinceDay &&
+    validDay(policy.paidSinceDay) &&
+    version.selection === 'current'
+  ) {
+    const dates = [
+      version.postedDay,
+      version.revisedDay,
+      version.meetingDay,
+      version.publishedDate,
+    ].filter(validDay)
+    if (dates.length && !dates.some((day) => day >= policy.paidSinceDay!)) {
+      return 'pre_cutover_archive_only'
+    }
+  }
+  return null
+}
+
+const HIGH_PRIORITY_TOPIC_RE =
+  /\b(?:tax(?:es|ation)?|millage|mills?|assessment|fee|rate|utility|utilities|water|sewer|electric|gas|power|lpsc|budget|bond|million|capital outlay|contract|bid|zoning|variance|rezon(?:e|ing)|public hearing|hearing|deadline|ordinance|settlement)\b/i
+
+export function isHighPriorityTopic(title: string, text?: string): boolean {
+  return (
+    HIGH_PRIORITY_TOPIC_RE.test(title) ||
+    (text !== undefined && HIGH_PRIORITY_TOPIC_RE.test(text.slice(0, 1200)))
+  )
+}
+
 export const ARCHIVE_ONLY_SKIP_REASONS = new Set([
   'undated_archive_only',
   'context_archive_only',
   'outside_archive_only',
+  'upcoming_only_archive',
+  'pre_cutover_archive_only',
 ])
 
 export function shouldForceExtract(

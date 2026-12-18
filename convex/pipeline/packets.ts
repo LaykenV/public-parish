@@ -1,7 +1,11 @@
 import { configuration } from './catalog'
 import { combinedMeetingDay } from './coverage/councilAgenda'
 import { chicagoDay } from './followups'
-import { archiveOnlyReason, selectForBackfill } from './policy'
+import {
+  archiveOnlyForVersion,
+  isHighPriorityTopic,
+  selectForBackfill,
+} from './policy'
 import { v } from 'convex/values'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx } from '../_generated/server'
@@ -266,6 +270,7 @@ async function fanOut(
   job: Job,
   reading: Doc<'pipelineReadings'>,
   skipReason: string | null,
+  versionTitle: string,
   now: number,
 ) {
   const rows = await ctx.db
@@ -290,13 +295,17 @@ async function fanOut(
       archived++
       continue
     }
+    const itemLane =
+      job.lane === 'current' && isHighPriorityTopic(versionTitle, item.itemText)
+        ? 'notice'
+        : job.lane
     await insertJob(
       ctx,
       {
         generation: job.generation,
         sourceSlug: job.sourceSlug,
         stage: 'model',
-        lane: job.lane,
+        lane: itemLane,
         scanId: job.scanId,
         targetId: job.targetId,
         versionId: job.versionId,
@@ -400,13 +409,19 @@ export const finish = internalMutation({
     const skipReason =
       run.mode === 'replay' || target?.unresolved || job.lane === 'followup'
         ? null
-        : archiveOnlyReason(currentSelection, {
-            includeUndated: run.includeUndatedPaid,
-            includeContext: run.includeContextPaid,
-          })
+        : archiveOnlyForVersion(
+            { ...version, selection: currentSelection },
+            {
+              includeUndated: run.includeUndatedPaid,
+              includeContext: run.includeContextPaid,
+              paidUpcomingOnly: run.paidUpcomingOnly,
+              paidSinceDay: run.paidSinceDay,
+            },
+          )
     if (
       reading.queuedThrough < reading.items &&
-      (await fanOut(ctx, job, reading, skipReason, now)) < reading.items
+      (await fanOut(ctx, job, reading, skipReason, version.title, now)) <
+        reading.items
     )
       return false
     await settle(

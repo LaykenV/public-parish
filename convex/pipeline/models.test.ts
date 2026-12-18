@@ -1793,3 +1793,422 @@ test('a single continuous shadow worker serving as both publisher and monitor do
   expect(result.disposition).toBe('verified')
   expect(calls).toHaveLength(3)
 })
+
+test('live shadow cutover reuses sealed backfill cache at zero spend and processes changed evidence once', async () => {
+  const { t, raw, input, patchRun, cloneRun } = await setup({
+    mode: 'backfill',
+    allowance: 50_000_000,
+  })
+  const calls = stub()
+  const original = await raw()
+  expect(original.disposition).toBe('verified')
+  expect(calls).toHaveLength(3)
+  const usageAfterBackfill = await t.run((ctx) =>
+    ctx.db.query('aiUsageLogs').take(20),
+  )
+  expect(usageAfterBackfill).toHaveLength(3)
+
+  // Seal the backfill generation and start a brand-new live shadow worker
+  await patchRun({ state: 'sealed', allowPaid: false, automatic: false })
+  const liveJobId = await cloneRun('prod-live-01', {
+    allowPaid: true,
+    cloneScan: true,
+  })
+  await t.run(async (ctx) => {
+    const liveRun = await ctx.db
+      .query('pipelineGenerations')
+      .withIndex('by_generation', (q) => q.eq('generation', 'prod-live-01'))
+      .unique()
+    await ctx.db.patch('pipelineGenerations', liveRun!._id, {
+      mode: 'shadow',
+      state: 'running',
+    })
+  })
+  await t.mutation(ledger.authorize, {
+    generation: 'prod-live-01',
+    enabled: true,
+    mode: 'monitor',
+    expiresAt: Date.now() + 30 * 86_400_000,
+    totalMicros: 30_000_000,
+    packetMicros: 1_000_000,
+    parishMicros: 10_000_000,
+    liveReserveMicros: 1_000,
+  })
+  const liveInput: ModelInput = {
+    ...input,
+    generation: 'prod-live-01',
+    jobId: liveJobId,
+    versionKey: 'pdf-live-1',
+    allowPaid: true,
+  }
+  await linkArchive(t, liveInput)
+
+  // Initial live sync on identical item incurs ZERO new paid calls
+  expect(await raw(liveInput)).toEqual(original)
+  // Repeated unchanged scan incurs ZERO new paid calls
+  expect(await raw(liveInput)).toEqual(original)
+  expect(calls).toHaveLength(3)
+  const usageAfterLiveSync = await t.run((ctx) =>
+    ctx.db.query('aiUsageLogs').take(20),
+  )
+  expect(usageAfterLiveSync).toHaveLength(3)
+  const liveStatus = await t.query(ledger.status, {
+    generation: 'prod-live-01',
+    state: 'cached',
+  })
+  expect(liveStatus.budget?.chargedMicros).toBe(0)
+  expect(liveStatus.stages.map((s) => s.cacheReuses)).toEqual([1, 1, 1])
+  const monthlyBeforeChange = await t.query(ledger.monthlyStatus, {})
+  expect(monthlyBeforeChange.chargedMicros).toBe(0)
+
+  // Genuinely changed evidence processes ONCE, then caches
+  const updatedText = text.replace('Fifth Avenue', 'Sixth Avenue')
+  const updatedInput: ModelInput = {
+    ...liveInput,
+    versionKey: 'pdf-live-2',
+    text: updatedText,
+  }
+  await linkArchive(t, updatedInput)
+  const baseDraft = cleanDraft()
+  const changedDraft: ReceiptDraft = {
+    ...baseDraft,
+    plainEnglishSummary: baseDraft.plainEnglishSummary.replace(
+      'Fifth Avenue',
+      'Sixth Avenue',
+    ),
+    tldrBullets: baseDraft.tldrBullets.map((b) =>
+      b.replace('Fifth Avenue', 'Sixth Avenue'),
+    ),
+    citations: baseDraft.citations.map((c) => ({
+      ...c,
+      quote: c.quote.replace('Fifth Avenue', 'Sixth Avenue'),
+    })),
+  }
+  const changedReview = supportedReview(changedDraft)
+  const updatedStub = stub({
+    writer: extracted([changedDraft]),
+    review: ({ body }) =>
+      chat(body.model, {
+        ...changedReview,
+        results: changedReview.results.map((r) => ({
+          ...r,
+          claims: r.claims.map((c) => ({
+            ...c,
+            supportingPassage: c.supportingPassage?.replace(
+              'Fifth Avenue',
+              'Sixth Avenue',
+            ),
+          })),
+        })),
+      }),
+  })
+  const changedRes = await raw(updatedInput)
+  expect(changedRes.disposition).toBe('verified')
+  expect(updatedStub).toHaveLength(3)
+  // Repeat of changed evidence reuses cache at $0
+  expect(await raw(updatedInput)).toEqual(changedRes)
+  expect(updatedStub).toHaveLength(3)
+  const monthlyAfterChange = await t.query(ledger.monthlyStatus, {})
+  expect(monthlyAfterChange.chargedMicros).toBeGreaterThan(0)
+  expect(monthlyAfterChange.calls).toBe(3)
+})
+
+test('global monthly monitoring cap persists across restarts, parallel runs and rolls over on a new month', async () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-12-18T18:00:00Z'))
+    const { t, raw, input, cloneRun } = await setup({
+      mode: 'shadow',
+      allowance: 80_000_000,
+    })
+    await t.run(async (ctx) => {
+      const allowance = await ctx.db.query('aiSpendingAllowances').unique()
+      await ctx.db.patch('aiSpendingAllowances', allowance!._id, {
+        expiresAt: Date.now() + 60 * 86_400_000,
+      })
+    })
+    // Configure a tight $0.05 monthly cap to exercise exact cap enforcement
+    await t.mutation(ledger.setMonthlyCap, {
+      limitUsd: 0.05,
+      month: '2026-12',
+    })
+    const status0 = await t.query(ledger.monthlyStatus, { month: '2026-12' })
+    expect(status0.limitMicros).toBe(50_000)
+
+    const reserveOne = async (
+      gen: string,
+      jobId: typeof input.jobId,
+      callKey: string,
+      micros: number,
+    ) => {
+      const digest = 'a'.repeat(64)
+      await t.run(async (ctx) => {
+        const job = await ctx.db.get('pipelineJobs', jobId)
+        await ctx.db.patch('pipelineJobs', jobId, {
+          state: 'running',
+          claimToken: input.claimToken,
+          expiresAt: Date.now() + 600_000,
+        })
+        if (job?.itemId) {
+          await ctx.db.patch('pipelineItems', job.itemId, {
+            disposition: 'pending',
+          })
+        }
+      })
+      const intent: ModelIntent = {
+        generation: gen,
+        jobId,
+        claimToken: input.claimToken,
+        itemKey: input.itemKey,
+        versionKey: input.versionKey,
+        sourceSlug: input.sourceSlug,
+        jurisdictionSlug: input.jurisdictionSlug,
+        readerVersion: input.readerVersion,
+        packetKey: await (await import('../lib/hashing')).sha256HexOfText(
+          JSON.stringify([input.sourceSlug, input.url]),
+        ),
+        evidenceDigest: await (await import('../lib/hashing')).sha256HexOfText(
+          input.text,
+        ),
+        bindingDigest: await (
+          await import('./modelCharges')
+        ).bindingDigest({
+          title: input.title,
+          url: input.url,
+          publishedDate: input.publishedDate,
+          recordKind: input.recordKind,
+          itemText: input.text,
+          text: input.text,
+          forceExtract: false,
+        }),
+        promptDigest: digest,
+        fingerprint: digest,
+        callKey,
+        wireDigest: digest,
+        wireModel: 'google/gemini-decision-1',
+        stage: 'triage',
+      }
+      return t.mutation(internal.ai.spendingLedger.reserve, {
+        scope: 'sources',
+        role: 'MODEL_DECISION',
+        purpose: 'document_triage',
+        route: 'direct_gemini',
+        requestedModel: 'google/gemini-decision-1',
+        micros,
+        pipeline: intent,
+      })
+    }
+
+    // Reserve $0.03 in generation 1 (unsettled / outstanding reservation!)
+    const log1 = await reserveOne(generation, input.jobId, 'call-1', 30_000)
+    expect(log1).not.toBeNull()
+
+    // Restart under a brand-new shadow generation name 'shadow-restart-2'
+    const job2 = await cloneRun('shadow-restart-2', {
+      allowPaid: true,
+      cloneScan: true,
+    })
+    await t.mutation(ledger.authorize, {
+      generation: 'shadow-restart-2',
+      enabled: true,
+      mode: 'monitor',
+      expiresAt: Date.now() + 30 * 86_400_000,
+      totalMicros: 30_000_000,
+      packetMicros: 1_000_000,
+      parishMicros: 10_000_000,
+      liveReserveMicros: 1_000,
+    })
+    await linkArchive(t, {
+      ...input,
+      generation: 'shadow-restart-2',
+      jobId: job2,
+    })
+
+    // Parallel reservation of $0.025 in gen 2 must fail ($0.03 + $0.025 > $0.05)
+    await expect(
+      reserveOne('shadow-restart-2', job2, 'call-2', 25_000),
+    ).rejects.toThrow(/Monthly monitoring AI limit/)
+
+    // $0.02 succeeds (brings Dec 2026 to exact $0.05 cap)
+    const log2 = await reserveOne('shadow-restart-2', job2, 'call-2', 20_000)
+    expect(log2).not.toBeNull()
+    expect(
+      (await t.query(ledger.monthlyStatus, { month: '2026-12' })).chargedMicros,
+    ).toBe(50_000)
+
+    // Advance into January 2027 (month rollover): inherits the configured cap cleanly
+    vi.setSystemTime(new Date('2027-01-02T18:00:00Z'))
+    const janBefore = await t.query(ledger.monthlyStatus, { month: '2027-01' })
+    expect(janBefore.limitMicros).toBe(50_000)
+    expect(janBefore.chargedMicros).toBe(0)
+
+    // Settling the December reservation in January adjusts Dec 2026, not Jan 2027!
+    await t.mutation(internal.ai.spendingLedger.settle, {
+      logId: log1!,
+      chargedMicros: 12_000,
+      pipelineReply: null,
+      outcome: 'success',
+      servedModel: 'google/gemini-decision-1',
+      latencyMs: 100,
+    })
+    expect(
+      (await t.query(ledger.monthlyStatus, { month: '2026-12' })).chargedMicros,
+    ).toBe(32_000)
+    expect(
+      (await t.query(ledger.monthlyStatus, { month: '2027-01' })).chargedMicros,
+    ).toBe(0)
+
+    // New reservation in Jan 2027 succeeds under Jan's fresh budget
+    const log3 = await reserveOne('shadow-restart-2', job2, 'call-3', 40_000)
+    expect(log3).not.toBeNull()
+    expect(
+      (await t.query(ledger.monthlyStatus, { month: '2027-01' })).chargedMicros,
+    ).toBe(40_000)
+    void raw
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('paidUpcomingOnly and paidSinceDay prevent historical backlog from spending while keeping upcoming items eligible', async () => {
+  const { archiveOnlyForVersion } = await import('./policy')
+  expect(
+    archiveOnlyForVersion(
+      { selection: 'current', meetingDay: '2026-12-10' },
+      { paidUpcomingOnly: true },
+    ),
+  ).toBe('upcoming_only_archive')
+  expect(
+    archiveOnlyForVersion(
+      { selection: 'upcoming', meetingDay: '2026-12-22' },
+      { paidUpcomingOnly: true },
+    ),
+  ).toBeNull()
+  expect(
+    archiveOnlyForVersion(
+      { selection: 'current', meetingDay: '2026-12-16', postedDay: '2026-12-16' },
+      { paidSinceDay: '2026-12-18' },
+    ),
+  ).toBe('pre_cutover_archive_only')
+  expect(
+    archiveOnlyForVersion(
+      { selection: 'current', meetingDay: '2026-12-16', postedDay: '2026-12-18' },
+      { paidSinceDay: '2026-12-18' },
+    ),
+  ).toBeNull()
+  expect(
+    archiveOnlyForVersion(
+      { selection: 'upcoming', meetingDay: '2026-12-22' },
+      { paidSinceDay: '2026-12-18' },
+    ),
+  ).toBeNull()
+})
+
+test('recheckHeldDrafts promotes fixed displayHold drafts at zero AI spend while keeping flagged drafts held', async () => {
+  const { t, input } = await setup({ mode: 'backfill' })
+  const baseDraft = cleanDraft()
+  await t.run(async (ctx) => {
+    const job = await ctx.db.get('pipelineJobs', input.jobId)
+    const item = await ctx.db.get('pipelineItems', job!.itemId!)
+    await ctx.db.patch('pipelineVersions', job!.versionId!, {
+      sourceSlug: 'rapides-parish',
+    })
+    await ctx.db.patch('pipelineItems', item!._id, {
+      disposition: 'held',
+      reason: 'unsupported_deadline',
+    })
+    const storedCitations = baseDraft.citations.map((c) => ({
+      quote: c.quote,
+      pageOrSection: 'Page 21',
+      url: input.url,
+    }))
+    await ctx.db.insert('pipelineDrafts', {
+      generation,
+      mode: 'backfill',
+      itemId: job!.itemId!,
+      versionId: job!.versionId!,
+      jurisdictionSlug: input.jurisdictionSlug,
+      verifiedAt: Date.now(),
+      receipt: {
+        headline: baseDraft.headline,
+        category: baseDraft.category,
+        tldrBullets: baseDraft.tldrBullets,
+        status: baseDraft.status,
+        citizenHeatScore: baseDraft.citizenHeatScore,
+        heatSignals: baseDraft.heatSignals,
+        heatReason: baseDraft.heatReason,
+        plainEnglishSummary: baseDraft.plainEnglishSummary,
+        whoIsAffected: baseDraft.whoIsAffected ?? undefined,
+        jurisdictionSlug: input.jurisdictionSlug,
+        heatModelScore: baseDraft.citizenHeatScore,
+        heatModelSignals: baseDraft.heatSignals,
+        citations: storedCitations,
+        reviewState: 'verified',
+        extractionModel: 'google/gemini-4-neon',
+        reviewModel: 'meta/muse-ember-1.1',
+        reviewNotes: '',
+        promptVersions: { extraction: 'test', review: 'test' },
+        searchText: '',
+        moneyImpact: {
+          amountUsd: baseDraft.moneyImpact.amountUsd ?? undefined,
+          summary: baseDraft.moneyImpact.summary,
+          items: baseDraft.moneyImpact.items,
+        },
+        nextDeadline: {},
+        videoBrief: { hook: '', beats: [] },
+      },
+      displayHold: 'unsupported_deadline',
+      status: 'held',
+      searchText: '',
+    })
+    await ctx.db.insert('pipelineDrafts', {
+      generation,
+      mode: 'backfill',
+      itemId: job!.itemId!,
+      versionId: job!.versionId!,
+      jurisdictionSlug: input.jurisdictionSlug,
+      receipt: {
+        headline: baseDraft.headline,
+        category: baseDraft.category,
+        tldrBullets: baseDraft.tldrBullets,
+        status: baseDraft.status,
+        citizenHeatScore: baseDraft.citizenHeatScore,
+        heatSignals: baseDraft.heatSignals,
+        heatReason: baseDraft.heatReason,
+        jurisdictionSlug: input.jurisdictionSlug,
+        heatModelScore: baseDraft.citizenHeatScore,
+        heatModelSignals: baseDraft.heatSignals,
+        citations: storedCitations,
+        reviewState: 'flagged',
+        extractionModel: 'google/gemini-4-neon',
+        reviewModel: 'meta/muse-ember-1.1',
+        reviewNotes: 'mismatch',
+        promptVersions: { extraction: 'test', review: 'test' },
+        searchText: '',
+        moneyImpact: { summary: '' },
+        nextDeadline: {},
+        videoBrief: { hook: '', beats: [] },
+      },
+      status: 'flagged',
+      searchText: '',
+    })
+  })
+  const res = await t.mutation(internal.pipeline.results.recheckHeldDrafts, {
+    generation,
+  })
+  expect(res.checked).toBe(1)
+  expect(res.promoted).toBe(1)
+  expect(res.isDone).toBe(true)
+  const drafts = await t.run((ctx) =>
+    ctx.db.query('pipelineDrafts').collect(),
+  )
+  expect(drafts.find((d) => d.receipt.reviewState === 'verified')?.status).toBe(
+    'verified',
+  )
+  expect(drafts.find((d) => d.receipt.reviewState === 'flagged')?.status).toBe(
+    'flagged',
+  )
+  expect(
+    await t.run((ctx) => ctx.db.query('aiUsageLogs').take(5)),
+  ).toHaveLength(0)
+})

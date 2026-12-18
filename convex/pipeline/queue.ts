@@ -50,6 +50,9 @@ export const start = internalMutation({
     backfillWindowDays: v.optional(v.number()),
     includeUndatedPaid: v.optional(v.boolean()),
     includeContextPaid: v.optional(v.boolean()),
+    paidUpcomingOnly: v.optional(v.boolean()),
+    paidSinceDay: v.optional(v.string()),
+    reuseFromGeneration: v.optional(v.string()),
   },
   returns: v.object({ generation, sources: v.number(), listings: v.number() }),
   handler: async (ctx, args) => {
@@ -70,6 +73,8 @@ export const start = internalMutation({
       args.backfillWindowDays !== undefined
         ? normalizeBackfillWindowDays(args.backfillWindowDays)
         : undefined
+    if (args.paidSinceDay !== undefined && !validDay(args.paidSinceDay))
+      throw new Error('Invalid paidSinceDay cutoff.')
     if (await getGeneration(ctx, args.generation))
       throw new Error(
         'This generation already exists. Resume it or use a new name.',
@@ -108,6 +113,11 @@ export const start = internalMutation({
       ...(backfillWindowDays !== undefined && { backfillWindowDays }),
       ...(args.includeUndatedPaid && { includeUndatedPaid: true }),
       ...(args.includeContextPaid && { includeContextPaid: true }),
+      ...(args.paidUpcomingOnly && { paidUpcomingOnly: true }),
+      ...(args.paidSinceDay !== undefined && { paidSinceDay: args.paidSinceDay }),
+      ...(args.reuseFromGeneration !== undefined && {
+        reuseFromGeneration: args.reuseFromGeneration,
+      }),
       cursor: 0,
     })
     await Promise.all(
@@ -233,6 +243,105 @@ export const setState = internalMutation({
       updatedAt: now,
     })
     return null
+  },
+})
+
+export const updatePolicy = internalMutation({
+  args: {
+    generation,
+    paidUpcomingOnly: v.optional(v.boolean()),
+    paidSinceDay: v.optional(v.union(v.string(), v.null())),
+    reuseFromGeneration: v.optional(v.union(v.string(), v.null())),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const run = await getGeneration(ctx, args.generation)
+    if (!run || run.state === 'sealed')
+      throw new Error('Generation is missing or sealed.')
+    if (
+      args.paidSinceDay !== undefined &&
+      args.paidSinceDay !== null &&
+      !validDay(args.paidSinceDay)
+    )
+      throw new Error('Invalid paidSinceDay cutoff.')
+    await ctx.db.patch('pipelineGenerations', run._id, {
+      ...(args.paidUpcomingOnly !== undefined && {
+        paidUpcomingOnly: args.paidUpcomingOnly,
+      }),
+      ...(args.paidSinceDay !== undefined && {
+        paidSinceDay: args.paidSinceDay ?? undefined,
+      }),
+      ...(args.reuseFromGeneration !== undefined && {
+        reuseFromGeneration: args.reuseFromGeneration ?? undefined,
+      }),
+      updatedAt: Date.now(),
+    })
+    return null
+  },
+})
+
+// Archive queued non-upcoming model jobs at zero spend when a backfill switches
+// to upcoming-only paid mode, keeping every item searchable in the archive.
+export const archiveQueuedNonUpcoming = internalMutation({
+  args: {
+    generation,
+    cursor: v.optional(v.union(v.string(), v.null())),
+    limit: v.optional(v.number()),
+  },
+  returns: v.object({
+    inspected: v.number(),
+    archived: v.number(),
+    continueCursor: v.union(v.string(), v.null()),
+    isDone: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
+    const run = await getGeneration(ctx, args.generation)
+    if (!run || run.state === 'sealed' || !run.paidUpcomingOnly)
+      throw new Error('Enable paidUpcomingOnly on an unsealed generation first.')
+    const numItems = clampInt(args.limit, 1, 100, 50)
+    const now = Date.now()
+    const page = await ctx.db
+      .query('pipelineJobs')
+      .withIndex('by_generation_and_state_and_expiresAt', (q) =>
+        q.eq('generation', args.generation).eq('state', 'queued'),
+      )
+      .paginate({ numItems, cursor: args.cursor ?? null })
+    let archived = 0
+    for (const job of page.page) {
+      if (job.stage !== 'model' || !job.versionId || !job.itemId) continue
+      const [version, target, item] = await Promise.all([
+        ctx.db.get('pipelineVersions', job.versionId),
+        job.targetId ? ctx.db.get('pipelineTargets', job.targetId) : null,
+        ctx.db.get('pipelineItems', job.itemId),
+      ])
+      if (
+        !version ||
+        version.selection === 'upcoming' ||
+        version.selection === 'unresolved' ||
+        target?.unresolved ||
+        job.lane === 'followup'
+      )
+        continue
+      await ctx.db.patch('pipelineJobs', job._id, {
+        state: 'done',
+        updatedAt: now,
+        reason: 'upcoming_only_archive',
+      })
+      if (item?.disposition === 'pending') {
+        await ctx.db.patch('pipelineItems', item._id, {
+          disposition: 'archived',
+          reason: 'upcoming_only_archive',
+        })
+      }
+      await bump(ctx, job.scanId, { pending: -1, archived: 1 }, now)
+      archived++
+    }
+    return {
+      inspected: page.page.length,
+      archived,
+      continueCursor: page.isDone ? null : page.continueCursor,
+      isDone: page.isDone,
+    }
   },
 })
 

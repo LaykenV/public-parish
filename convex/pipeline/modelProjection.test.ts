@@ -404,3 +404,244 @@ test('supports 2-digit slash dates, possessive proper nouns, dotted section numb
   )
   expect(asc.hold).toBeUndefined()
 })
+
+test('supports dotted a.m./p.m., leading-zero clocks, meeting addresses, middle civic words, unit forms, and yearless dates', () => {
+  // Ouachita Dec 7 courthouse annex restroom: dotted "TIME: 5:30 P.M." + Page 1 address
+  const ouachitaPrimary =
+    '[[Page 7]]\n2) DISCUSSION/ACTION: Substantial completion for courthouse annex restroom project'
+  const ouachitaEvidence =
+    '[[Page 1]]\nOUACHITA PARISH POLICE JURY\nDATE: December 7, 2026\nTIME: 5:30 P.M.\nPLACE: 100 Bry Street, Monroe, Louisiana\n\n' +
+    ouachitaPrimary
+  const ouachitaCitations = [
+    {
+      url,
+      pageOrSection: 'Page 7',
+      quote:
+        '2) DISCUSSION/ACTION: Substantial completion for courthouse annex restroom project',
+    },
+    { url, pageOrSection: 'Page 1', quote: 'DATE: December 7, 2026' },
+    { url, pageOrSection: 'Page 1', quote: 'TIME: 5:30 P.M.' },
+  ]
+  expect(
+    reviewedProjection(
+      {
+        ...draft,
+        jurisdictionSlug: 'ouachita-parish',
+        headline: 'Ouachita Police Jury considers courthouse annex restroom completion',
+        plainEnglishSummary:
+          'The Ouachita Parish Police Jury will consider substantial completion for the courthouse annex restroom project on December 7, 2026.',
+        tldrBullets: ['Meeting at 5:30 p.m. on December 7, 2026.'],
+        nextDeadline: {
+          date: '2026-12-07',
+          action: 'Ouachita Parish Police Jury meeting at 5:30 P.M., 100 Bry Street, Monroe',
+        },
+        citations: ouachitaCitations,
+      },
+      ouachitaCitations,
+      ouachitaPrimary,
+      ouachitaEvidence,
+    ).hold,
+  ).toBeUndefined()
+  // Wrong clock minute still rejected
+  expect(
+    reviewedProjection(
+      {
+        ...draft,
+        jurisdictionSlug: 'ouachita-parish',
+        nextDeadline: {
+          date: '2026-12-07',
+          action: 'Ouachita Parish Police Jury meeting at 5:31 P.M., 100 Bry Street, Monroe',
+        },
+        citations: ouachitaCitations,
+      },
+      ouachitaCitations,
+      ouachitaPrimary,
+      ouachitaEvidence,
+    ).hold,
+  ).toBe('unsupported_deadline')
+
+  // Plaquemines dotted p.m. + Hwy. 15 address + yearless Dec. 22 date (and strict year check)
+  const plaqPrimary =
+    '[[Page 3]]\nBids are scheduled to close on December 22.\nThe 2026 General Fund, Operating Revenue Budget covers Diamond Park.'
+  const plaqEvidence =
+    '[[Page 1]]\nNOTICE IS HEREBY GIVEN that a meeting of the Plaquemines Parish Council will be held at 18055 Hwy. 15, Pointe-a-la-Hache at 2:00 p.m. on December 10, 2026.\n\n' +
+    plaqPrimary
+  const plaqCitations = [
+    {
+      url,
+      pageOrSection: 'Page 3',
+      quote: 'Bids are scheduled to close on December 22.',
+    },
+    {
+      url,
+      pageOrSection: 'Page 3',
+      quote: 'The 2026 General Fund, Operating Revenue Budget covers Diamond Park.',
+    },
+    {
+      url,
+      pageOrSection: 'Page 1',
+      quote:
+        'NOTICE IS HEREBY GIVEN that a meeting of the Plaquemines Parish Council will be held at 18055 Hwy. 15, Pointe-a-la-Hache at 2:00 p.m. on December 10, 2026.',
+    },
+  ]
+  expect(
+    reviewedProjection(
+      {
+        ...draft,
+        jurisdictionSlug: 'plaquemines-parish',
+        headline: 'Diamond Park bids close Dec. 22',
+        plainEnglishSummary:
+          'The 2026 General Fund Operating Revenue Budget covers Diamond Park, and bids close December 22.',
+        tldrBullets: ['Bids close Dec. 22.'],
+        nextDeadline: {
+          date: '2026-12-10',
+          action: 'Council meeting at 2:00 p.m., 18055 Hwy. 15, Pointe-a-la-Hache',
+        },
+        citations: plaqCitations,
+      },
+      plaqCitations,
+      plaqPrimary,
+      plaqEvidence,
+    ).hold,
+  ).toBeUndefined()
+  // Invented year on a yearless source date must still fail
+  expect(
+    reviewedProjection(
+      {
+        ...draft,
+        jurisdictionSlug: 'plaquemines-parish',
+        plainEnglishSummary: 'Bids are scheduled to close on December 22, 2026.',
+        citations: plaqCitations,
+      },
+      plaqCitations,
+      plaqPrimary,
+      plaqEvidence,
+    ).hold,
+  ).toBe('unsupported_summary')
+
+  // Section 1 leading-zero clock + St. Bernard "Judge" in street address + middle civic words + unit forms + 45mph + 2027 contract + Increases FY
+  const mixedPrimary =
+    '[[Section 1]]\nVerot School Road and Arena Operations Special Revenue Fund and Civil Service Pay Plan.\n' +
+    'Raise speed limit to 45mph. 10 years, 11.09 mills tax, eight speakers, six projects, two-acre parcel, renew locations 29-36 for calendar year 2027, FY 26/27 operating budget.\n' +
+    'Andy Bajnauth, City Engineer, reviewed the plan.'
+  const mixedEvidence =
+    '[[Section 1]]\nJOINT GOVERNMENTAL AFFAIRS - COMMUNITY DEVELOPMENT COMMITTEE\nTHURSDAY, DECEMBER 10, 2026\n09:45 A.M.\n8201 West Judge Perez Drive, Chalmette, LA 70043\n\n' +
+    mixedPrimary
+  const mixedCitations = [
+    {
+      url,
+      pageOrSection: 'Section 1',
+      quote:
+        'Verot School Road and Arena Operations Special Revenue Fund and Civil Service Pay Plan.',
+    },
+    {
+      url,
+      pageOrSection: 'Section 1',
+      quote:
+        'Raise speed limit to 45mph. 10 years, 11.09 mills tax, eight speakers, six projects, two-acre parcel, renew locations 29-36 for calendar year 2027, FY 26/27 operating budget.',
+    },
+    {
+      url,
+      pageOrSection: 'Section 1',
+      quote: 'Andy Bajnauth, City Engineer, reviewed the plan.',
+    },
+    { url, pageOrSection: 'Section 1', quote: '09:45 A.M.' },
+  ]
+  expect(
+    reviewedProjection(
+      {
+        ...draft,
+        jurisdictionSlug: 'st-bernard-parish',
+        headline:
+          'Verot School Road 10-year 11.09-mill plan with 45mph limit and Arena Operations Special Revenue Fund',
+        plainEnglishSummary:
+          'City Engineer Andy Bajnauth reviewed the Civil Service Pay Plan, eight-speaker rule, six city projects, and two-acre parcel for the proposed 2027 contract renewal.',
+        tldrBullets: ['Joint Governmental Affairs - Community Development Committee meets at 9:45 a.m.'],
+        moneyImpact: { summary: 'Increases FY 26/27 operating budget.' },
+        nextDeadline: {
+          date: '2026-12-10',
+          action: 'Committee meeting at 9:45 a.m. at 8201 West Judge Perez Drive, Chalmette',
+        },
+        citations: mixedCitations,
+      },
+      mixedCitations,
+      mixedPrimary,
+      mixedEvidence,
+    ).hold,
+  ).toBeUndefined()
+})
+
+test('strict negative check: Calcasieu four properties with five structures rejects claim of four structures', () => {
+  const calcPrimary =
+    '[[Page 1]]\n1.A 910 Kingery Road (one house and one accessory building).\n' +
+    '1.B 7421 Andrew Lane (one manufactured home with addition).\n' +
+    '1.C 2231 Hillary Drive (one manufactured home).\n' +
+    '[[Page 2]]\n1.D 2235 Ethel Street (one house).'
+  const calcCitations = [
+    {
+      url,
+      pageOrSection: 'Page 1',
+      quote: '1.A 910 Kingery Road (one house and one accessory building).',
+    },
+    {
+      url,
+      pageOrSection: 'Page 1',
+      quote: '1.B 7421 Andrew Lane (one manufactured home with addition).',
+    },
+    {
+      url,
+      pageOrSection: 'Page 1',
+      quote: '1.C 2231 Hillary Drive (one manufactured home).',
+    },
+    {
+      url,
+      pageOrSection: 'Page 2',
+      quote: '1.D 2235 Ethel Street (one house).',
+    },
+  ]
+  expect(
+    reviewedProjection(
+      {
+        ...draft,
+        jurisdictionSlug: 'calcasieu-parish',
+        headline: 'Calcasieu Parish sets hearing to condemn four houses',
+        plainEnglishSummary: 'The hearing covers four houses.',
+        tldrBullets: ['Four houses listed.'],
+        citations: calcCitations,
+      },
+      calcCitations,
+      calcPrimary,
+    ).hold,
+  ).toBe('unsupported_headline')
+})
+
+test('primary citation stays valid when neighboring context repeats boilerplate on the same page', () => {
+  const nolaPrimary =
+    '[[Page 15]]\n33. CAL. NO. 35,641 - Capital Budget amendment.\n(This matter was introduced on 11/19/26).'
+  const nolaEvidence =
+    '[[Page 15]]\n32. CAL. NO. 35,640 - Unrelated item.\n(This matter was introduced on 11/19/26).\n\n' +
+    nolaPrimary
+  const nolaCitations = [
+    {
+      url,
+      pageOrSection: 'Page 15',
+      quote: '(This matter was introduced on 11/19/26).',
+    },
+  ]
+  expect(
+    reviewedProjection(
+      {
+        ...draft,
+        jurisdictionSlug: 'orleans-parish',
+        headline: 'Capital Budget amendment introduced Nov. 19',
+        plainEnglishSummary:
+          'The Capital Budget amendment was introduced on November 19, 2026.',
+        tldrBullets: ['Introduced November 19, 2026.'],
+        citations: nolaCitations,
+      },
+      nolaCitations,
+      nolaPrimary,
+      nolaEvidence,
+    ).hold,
+  ).toBeUndefined()
+})

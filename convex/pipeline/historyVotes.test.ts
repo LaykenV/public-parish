@@ -574,3 +574,42 @@ test('the quoted PSC 3:1 tally and named absence need no supplement', async () =
     ).hold,
   ).toBe('absence_needs_evidence')
 })
+
+test('strict negative check: Lafayette CR-019-2026 claiming 5-0 without citing NAYS is held', async () => {
+  const itemQuote =
+    'AGENDA ITEM NO. 4: CR-019-2026 A resolution of the Lafayette City Council approving water services outside of the corporate limits of the City of Lafayette.'
+  const yeasQuote = 'YEAS: Broussard, Naquin, Hebert, Hooks, Boudreaux'
+  const passQuote = 'Motion to adopt was approved.'
+  const itemText =
+    '[[Page 2]]\n' +
+    itemQuote +
+    '\n' +
+    yeasQuote +
+    '\nNAYS: None\nABSENT: None\nABSTAIN: None\n' +
+    passQuote
+  const input = {
+    ...council('54').record,
+    sourceSlug: 'lafayette-parish',
+    jurisdictionSlug: 'lafayette-parish',
+    url: 'https://apps.lafayettela.gov/obcouncil/api/Document/2602338/',
+    title: 'Lafayette City Council Minutes November 10, 2026',
+    meetingDate: '2026-11-10',
+    recordKind: 'minutes' as const,
+    itemText,
+    evidenceText: itemText,
+    receipt: cleanDraft({
+      headline: 'Lafayette City Council approves water services outside city limits',
+      plainEnglishSummary:
+        'Council members voted 5-0 to adopt CR-019-2026 on November 10, 2026.',
+      tldrBullets: ['Passed 5-0.'],
+      citations: [
+        { quote: itemQuote },
+        { quote: yeasQuote },
+        { quote: passQuote },
+      ],
+      moneyImpact: { amountUsd: null, summary: 'No dollar amount stated.' },
+      nextDeadline: { date: null, action: null },
+    }),
+  }
+  expect((await deriveEvent(input)).hold).toBe('tally_needs_evidence')
+})
