@@ -934,11 +934,22 @@ test('allows exact room numbers only from a cited schedule and rejects wrong, un
       .hold,
   ).toBeUndefined()
 
-  // 3. Reject wrong room numbers (different room, truncated, extended)
+  // 3. Reject wrong room numbers, suffixes on draft side, and shortcut bypasses
+  // (Case 42-26 figures, year 2027, Room No./# prefixes, and alphanumeric suffixes)
   for (const wrongAction of [
     'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 349',
     'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 34',
     'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 3480',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 348-B',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 348A',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 348 B',
+    'Planning and Zoning Commission meeting in Room 348 A at 5:00 P.M., 222 St. Louis Street',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 42',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 26',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 42-26',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room No. 42',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room #42',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 2027',
   ]) {
     expect(
       reviewedProjection(
@@ -951,6 +962,39 @@ test('allows exact room numbers only from a cited schedule and rejects wrong, un
         burbankEvidence,
       ).hold,
     ).toBe('unsupported_deadline')
+  }
+
+  // 3b. Reject truncated room when cited schedule carries a suffix (Room 348-B / 348A / 348 B)
+  for (const suffixedRoom of ['Room 348-B', 'Room 348A', 'Room 348 B']) {
+    const suffixedHeader = ebrHeader.replace('Room 348', suffixedRoom)
+    const suffixedEvidence = suffixedHeader + '\n\n' + burbankPrimary
+    const suffixedCits = burbankCits.map((c) => ({
+      ...c,
+      quote: c.quote.replace('Room 348', suffixedRoom),
+    }))
+    expect(
+      reviewedProjection(
+        { ...burbankDraft, citations: suffixedCits },
+        suffixedCits,
+        burbankPrimary,
+        suffixedEvidence,
+      ).hold,
+    ).toBe('unsupported_deadline')
+    expect(
+      reviewedProjection(
+        {
+          ...burbankDraft,
+          citations: suffixedCits,
+          nextDeadline: {
+            date: '2027-01-25',
+            action: `Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, ${suffixedRoom}`,
+          },
+        },
+        suffixedCits,
+        burbankPrimary,
+        suffixedEvidence,
+      ).hold,
+    ).toBeUndefined()
   }
 
   // 4. Reject uncited room even when Room 348 appears in opening-page evidence
