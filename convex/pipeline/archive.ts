@@ -13,6 +13,7 @@ import {
   isHighPriorityTopic,
   isPaidExtractionSelection,
   officialKey,
+  paidEligibilityHold,
   selectForBackfill,
   sameListingContext,
   toDiscovery,
@@ -237,6 +238,21 @@ export async function promoteUnresolvedTarget(
 ): Promise<number> {
   if (!target.currentVersionId) return 0
   const version = await ctx.db.get('pipelineVersions', target.currentVersionId)
+  if (
+    version &&
+    paidEligibilityHold(
+      version,
+      {
+        includeUndated: run.includeUndatedPaid,
+        includeContext: run.includeContextPaid,
+        paidUpcomingOnly: run.paidUpcomingOnly,
+        paidSinceDay: run.paidSinceDay,
+      },
+      { unresolved: true, isFollowup: true },
+    ) !== null
+  ) {
+    return 0
+  }
   if (
     version &&
     !isPaidExtractionSelection(version.selection, {

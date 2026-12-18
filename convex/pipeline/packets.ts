@@ -2,8 +2,8 @@ import { configuration } from './catalog'
 import { combinedMeetingDay } from './coverage/councilAgenda'
 import { chicagoDay } from './followups'
 import {
-  archiveOnlyForVersion,
   isHighPriorityTopic,
+  paidEligibilityHold,
   selectForBackfill,
 } from './policy'
 import { v } from 'convex/values'
@@ -407,15 +407,19 @@ export const finish = internalMutation({
       )
     }
     const skipReason =
-      run.mode === 'replay' || target?.unresolved || job.lane === 'followup'
+      run.mode === 'replay'
         ? null
-        : archiveOnlyForVersion(
+        : paidEligibilityHold(
             { ...version, selection: currentSelection },
             {
               includeUndated: run.includeUndatedPaid,
               includeContext: run.includeContextPaid,
               paidUpcomingOnly: run.paidUpcomingOnly,
               paidSinceDay: run.paidSinceDay,
+            },
+            {
+              unresolved: target?.unresolved,
+              isFollowup: job.lane === 'followup',
             },
           )
     if (

@@ -218,6 +218,10 @@ export const recheckHeldDrafts = internalMutation({
     let skipped = 0
     for (const draft of page.page) {
       checked++
+      if (draft.matterKey !== undefined || draft.eventKey !== undefined) {
+        historyHeld++
+        continue
+      }
       const { receipt } = draft
       if (
         receipt.reviewState !== 'verified' ||
@@ -241,22 +245,30 @@ export const recheckHeldDrafts = internalMutation({
         skipped++
         continue
       }
-      const [target, job] = await Promise.all([
+      const [target, jobs] = await Promise.all([
         ctx.db.get('pipelineTargets', version.targetId),
         ctx.db
           .query('pipelineJobs')
           .withIndex('by_itemId', (q) => q.eq('itemId', item._id))
-          .first(),
+          .take(10),
       ])
+      const job = jobs.find(
+        (j) =>
+          j.stage === 'model' &&
+          j.generation === run.generation &&
+          j.versionId === version._id,
+      )
+      const scan = job ? await ctx.db.get('pipelineScans', job.scanId) : null
       if (
         !target ||
+        !job ||
+        !scan ||
         target.currentVersionId !== version._id ||
         target.currentReadingId !== item.readingId
       ) {
         skipped++
         continue
       }
-      const scan = job ? await ctx.db.get('pipelineScans', job.scanId) : null
       const source = configuration(version.sourceSlug)
       if (receipt.jurisdictionSlug !== source.jurisdictionSlug) {
         skipped++
@@ -266,7 +278,7 @@ export const recheckHeldDrafts = internalMutation({
         generation: run.generation,
         sourceSlug: source.slug,
         jurisdictionSlug: source.jurisdictionSlug,
-        listingKey: scan?.listingKey,
+        listingKey: scan.listingKey,
         bodyKey: councilItemBody(source.slug, target.bodyKey, item.itemText),
         itemKey: item.itemKey,
         versionKey: version.versionKey,
@@ -298,10 +310,6 @@ export const recheckHeldDrafts = internalMutation({
         stillDisplayHeld++
         continue
       }
-      if (draft.matterKey && draft.eventKey && facts.hold) {
-        historyHeld++
-        continue
-      }
       const event = await recordVerifiedHistory(ctx, input, facts)
       if (event.held) {
         await ctx.db.patch('pipelineDrafts', draft._id, {
@@ -330,10 +338,18 @@ export const recheckHeldDrafts = internalMutation({
         ...(run.mode === 'shadow' && { updateDueAt: now }),
       })
       if (item.disposition === 'held') {
-        await ctx.db.patch('pipelineItems', item._id, {
-          disposition: 'verified',
-          reason: 'rechecked_verified',
-        })
+        const siblings = await ctx.db
+          .query('pipelineDrafts')
+          .withIndex('by_itemId', (q) => q.eq('itemId', item._id))
+          .collect()
+        if (
+          siblings.every((s) => s._id === draft._id || s.status === 'verified')
+        ) {
+          await ctx.db.patch('pipelineItems', item._id, {
+            disposition: 'verified',
+            reason: 'rechecked_verified',
+          })
+        }
       }
       promoted++
     }

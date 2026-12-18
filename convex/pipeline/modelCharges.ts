@@ -13,7 +13,7 @@ import type { ModelInput, ModelIntent } from './modelSchema'
 import { activePermit } from './liveDelivery'
 import { activeUpdates } from './updatePermit'
 import { getGeneration, owns } from './work'
-import { shouldForceExtract } from './policy'
+import { paidEligibilityHold, shouldForceExtract } from './policy'
 
 export const MODEL_TIMEOUT_MS = 75_000
 export const DEFAULT_MONTHLY_MONITOR_CAP_MICROS = 30 * MICROS_PER_DOLLAR
@@ -66,6 +66,29 @@ async function liveClaim(ctx: MutationCtx, intent: ModelIntent, now: number) {
     !generation.sourceSlugs.includes(job.sourceSlug)
   )
     return false
+  if (job.versionId) {
+    const [version, target] = await Promise.all([
+      ctx.db.get('pipelineVersions', job.versionId),
+      job.targetId ? ctx.db.get('pipelineTargets', job.targetId) : null,
+    ])
+    if (
+      !version ||
+      paidEligibilityHold(
+        version,
+        {
+          includeUndated: generation.includeUndatedPaid,
+          includeContext: generation.includeContextPaid,
+          paidUpcomingOnly: generation.paidUpcomingOnly,
+          paidSinceDay: generation.paidSinceDay,
+        },
+        {
+          unresolved: target?.unresolved,
+          isFollowup: job.lane === 'followup',
+        },
+      ) !== null
+    )
+      return false
+  }
   return matchesJob(ctx, job, intent)
 }
 
@@ -140,23 +163,28 @@ export async function matchesJob(
     version.versionKey !== intent.versionKey
   )
     return false
-  const [reading, evidenceHash, bindHash, packetHash] = await Promise.all([
+  const [run, reading, evidenceHash, packetHash] = await Promise.all([
+    getGeneration(ctx, job.generation),
     ctx.db.get('pipelineReadings', item.readingId),
     sha256HexOfText(item.evidence),
-    bindingDigest({
-      ...version,
-      publishedDate: version.postedDay ?? version.publishedDate,
-      itemText: item.itemText,
-      itemFingerprint: item.fingerprint,
-      text: item.evidence,
-      forceExtract: shouldForceExtract(
-        version.selection,
-        target.unresolved,
-        job.lane === 'followup',
-      ),
-    }),
     sha256HexOfText(JSON.stringify([version.sourceSlug, version.url])),
   ])
+  const bindHash = await bindingDigest({
+    ...version,
+    publishedDate: version.postedDay ?? version.publishedDate,
+    itemText: item.itemText,
+    itemFingerprint: item.fingerprint,
+    text: item.evidence,
+    forceExtract: shouldForceExtract(
+      version.selection,
+      target.unresolved,
+      job.lane === 'followup',
+      {
+        paidUpcomingOnly: run?.paidUpcomingOnly,
+        paidSinceDay: run?.paidSinceDay,
+      },
+    ),
+  })
   return (
     evidenceHash === intent.evidenceDigest &&
     !!reading?.sealedAt &&
@@ -284,12 +312,48 @@ export async function sealedSourceAttempt(
   const active = await owns(ctx, intent, 'model', now)
   if (!active || active.run.generation !== intent.generation) return null
   if (active.run.mode === 'replay') return null
-  const candidates = await ctx.db
+  // Prefer explicit generation lookup (reuseFromGeneration, active release)
+  // before falling back to newest cached attempts across sealed generations.
+  const explicitGens: string[] = []
+  if (
+    active.run.reuseFromGeneration &&
+    active.run.reuseFromGeneration !== intent.generation
+  ) {
+    explicitGens.push(active.run.reuseFromGeneration)
+  }
+  const activeSwitch = await ctx.db
+    .query('pipelineSwitch')
+    .withIndex('by_key', (q) => q.eq('key', 'read'))
+    .unique()
+  if (
+    activeSwitch?.generation &&
+    activeSwitch.generation !== intent.generation &&
+    !explicitGens.includes(activeSwitch.generation)
+  ) {
+    explicitGens.push(activeSwitch.generation)
+  }
+  const seenIds = new Set<string>()
+  const candidates: Doc<'pipelineModelAttempts'>[] = []
+  for (const gen of explicitGens) {
+    const row = await lastAttempt(ctx, gen, intent.callKey)
+    if (row?.state === 'cached' && !seenIds.has(row._id)) {
+      seenIds.add(row._id)
+      candidates.push(row)
+    }
+  }
+  const fallback = await ctx.db
     .query('pipelineModelAttempts')
     .withIndex('by_callKey_and_state', (q) =>
       q.eq('callKey', intent.callKey).eq('state', 'cached'),
     )
+    .order('desc')
     .take(12)
+  for (const row of fallback) {
+    if (!seenIds.has(row._id)) {
+      seenIds.add(row._id)
+      candidates.push(row)
+    }
+  }
   if (!candidates.length) return null
   let recipientChecked: boolean | undefined
   for (const row of candidates) {
@@ -379,10 +443,11 @@ export async function changeModelSpend(
     if (budget.chargedMicros + delta > budget.totalMicros)
       reject('Generation model limit reached.')
   }
-  const trackMonthly =
-    budgetMonth !== undefined ||
-    budget.mode === 'monitor' ||
-    run?.mode === 'shadow'
+  const trackMonthly = reserving
+    ? budgetMonth !== undefined ||
+      budget.mode === 'monitor' ||
+      run?.mode === 'shadow'
+    : budgetMonth !== undefined
   const month = trackMonthly
     ? (budgetMonth ?? chicagoDay(now).slice(0, 7))
     : undefined
@@ -497,7 +562,7 @@ export async function recordModelIntent(
     !(await liveClaim(ctx, intent, now))
   )
     reject('Paid processing is off or the worker lost its claim.')
-  const [prior, inFlight, uncertain, reuse] = await Promise.all([
+  const [prior, inFlight, uncertain, heldClosed, reuse] = await Promise.all([
     lastAttempt(ctx, intent.generation, intent.callKey),
     ctx.db
       .query('pipelineModelAttempts')
@@ -512,6 +577,12 @@ export async function recordModelIntent(
       )
       .first(),
     ctx.db
+      .query('pipelineModelAttempts')
+      .withIndex('by_callKey_and_state', (q) =>
+        q.eq('callKey', intent.callKey).eq('state', 'held_closed'),
+      )
+      .first(),
+    ctx.db
       .query('pipelineModelUses')
       .withIndex('by_jobId_and_callKey', (q) =>
         q.eq('jobId', intent.jobId).eq('callKey', intent.callKey),
@@ -522,8 +593,9 @@ export async function recordModelIntent(
     reject('Recheck the approval for the previously reused request.')
   if (prior && prior.state !== 'retry' && prior.state !== 'released')
     reject('This call already has a result, hold or reservation.')
-  // Starting another generation must not bypass a pending or uncertain bill.
-  if (inFlight || uncertain)
+  // Starting another generation must not bypass a pending, uncertain or
+  // conservatively closed bill.
+  if (inFlight || uncertain || heldClosed)
     reject('An earlier charge still needs reconciliation.')
   // The other worker or a sealed prior generation may have settled after our
   // last query. Checking both inside the reservation keeps commits serializable.

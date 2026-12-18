@@ -1137,4 +1137,262 @@ describe('tightened backfill scope and archive-only defaults', () => {
     })
     expect(replayDigest).toBe(liveDigest)
   })
+
+  test('follow-up scans, unresolved targets, already-queued jobs and spend boundary enforce paidSinceDay and paidUpcomingOnly', async () => {
+    const run = setup()
+    const gen = 'live-guard'
+    await run.t.mutation(pipe.queue.start, {
+      generation: gen,
+      sourceSlugs: [sourceSlug],
+      mode: 'shadow',
+      asOfDay: '2026-12-17',
+      backfillWindowDays: 3,
+      paidSinceDay: '2026-12-17',
+    })
+    await run.t.run(async (ctx) => {
+      await ctx.db.insert('aiSpendingAllowances', {
+        scope: 'sources',
+        enabled: true,
+        chargedMicros: 0,
+        allowanceMicros: 30_000_000,
+        expiresAt: Date.now() + 30 * 86_400_000,
+        updatedAt: Date.now(),
+      })
+    })
+    await run.t.mutation(pipe.modelLedger.authorize, {
+      generation: gen,
+      enabled: true,
+      mode: 'monitor',
+      expiresAt: Date.now() + 30 * 86_400_000,
+      totalMicros: 30_000_000,
+      packetMicros: 1_000_000,
+      parishMicros: 10_000_000,
+      liveReserveMicros: 1_000,
+    })
+    await run.t.mutation(pipe.queue.setState, {
+      generation: gen,
+      state: 'running',
+      allowPaid: true,
+    })
+
+    // Stage an old minutes packet (2026-12-05) marked unresolved and routed via followup lane
+    const origin = new URL(url).origin
+    const oldUrl = origin + '/minutes-2026-12-05.txt'
+    const newUrl = origin + '/minutes-2026-12-19.txt'
+    const oldScanId = await run.t.mutation(pipe.archive.stage, {
+      generation: gen,
+      listingKey,
+      unresolved: true,
+      document: {
+        url: oldUrl,
+        title: 'Police Jury Minutes December 5, 2026',
+        publishedDate: '2026-12-05',
+        meetingDay: '2026-12-05',
+        postedDay: '2026-12-05',
+        recordKind: 'minutes',
+      },
+    })
+    const newScanId = await run.t.mutation(pipe.archive.stage, {
+      generation: gen,
+      listingKey,
+      document: {
+        url: newUrl,
+        title: 'Police Jury Minutes December 19, 2026',
+        publishedDate: '2026-12-19',
+        meetingDay: '2026-12-19',
+        postedDay: '2026-12-19',
+        recordKind: 'minutes',
+      },
+    })
+    // Force both fetch jobs into the followup lane to simulate scheduleFollowups
+    await run.t.run(async (ctx) => {
+      const jobs = await ctx.db.query('pipelineJobs').collect()
+      for (const j of jobs) {
+        if (j.scanId === oldScanId || j.scanId === newScanId) {
+          await ctx.db.patch('pipelineJobs', j._id, { lane: 'followup' })
+        }
+      }
+    })
+    // Fetch and read both packets cleanly (mocking HTTP fetch with plain text)
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (targetUrl: string) => {
+        if (targetUrl === oldUrl || targetUrl === newUrl) {
+          return new Response(TEST_DOCUMENT_TEXT, {
+            status: 200,
+            headers: { 'content-type': 'text/plain' },
+          })
+        }
+        throw new Error('Unexpected paid model or network call: ' + targetUrl)
+      }),
+    )
+    // Run fetch + read steps (4 jobs total: 2 fetch + 2 read)
+    for (let i = 0; i < 4; i++) {
+      expect(await run.t.action(pipe.worker.step, { generation: gen })).toBe(true)
+    }
+
+    const afterRead = await run.inspect()
+    const oldVersion = afterRead.versions.find((v) => v.url === oldUrl)!
+    const newVersion = afterRead.versions.find((v) => v.url === newUrl)!
+    const oldItems = afterRead.items.filter(
+      (i) =>
+        i.disposition === 'archived' &&
+        i.reason === 'pre_cutover_archive_only',
+    )
+    expect(oldItems.length).toBeGreaterThan(0)
+    // Old minutes packet stayed archived at $0 and searchable (status === 'ready')
+    expect(oldItems.every((i) => i.status === 'ready')).toBe(true)
+    expect(
+      afterRead.jobs.filter((j) => j.versionId === oldVersion._id && j.stage === 'model'),
+    ).toHaveLength(0)
+    // Eligible new minutes packet (2026-12-19 >= paidSinceDay) DID enqueue a model job
+    const newModelJobs = afterRead.jobs.filter(
+      (j) => j.versionId === newVersion._id && j.stage === 'model',
+    )
+    expect(newModelJobs.length).toBeGreaterThan(0)
+
+    // Now test an ALREADY-QUEUED model job in followup lane for the old version:
+    // both the worker AND the spend boundary (aiSpendingLedger.reserve) must block spending!
+    const oldItem = oldItems[0]
+    const { queuedJobId, runningJobId, claimToken } = await run.t.run(async (ctx) => {
+      await ctx.db.patch('pipelineItems', oldItem._id, {
+        disposition: 'pending',
+        reason: undefined,
+      })
+      const scanRow = await ctx.db.get('pipelineScans', oldScanId)
+      await ctx.db.patch('pipelineScans', oldScanId, {
+        pending: (scanRow?.pending ?? 0) + 1,
+      })
+      const ts = Date.now()
+      const qId = await ctx.db.insert('pipelineJobs', {
+        generation: gen,
+        sourceSlug,
+        scanId: oldScanId,
+        stage: 'model',
+        lane: 'followup',
+        state: 'queued',
+        targetId: oldVersion.targetId,
+        versionId: oldVersion._id,
+        itemId: oldItem._id,
+        dueAt: ts,
+        createdAt: ts,
+        updatedAt: ts,
+        attempts: 0,
+      })
+      const token = 'boundary-token'
+      const rId = await ctx.db.insert('pipelineJobs', {
+        generation: gen,
+        sourceSlug,
+        scanId: oldScanId,
+        stage: 'model',
+        lane: 'followup',
+        state: 'running',
+        targetId: oldVersion.targetId,
+        versionId: oldVersion._id,
+        itemId: oldItem._id,
+        dueAt: ts,
+        createdAt: ts,
+        updatedAt: ts,
+        attempts: 1,
+        claimToken: token,
+        expiresAt: ts + 600_000,
+      })
+      return { queuedJobId: qId, runningJobId: rId, claimToken: token }
+    })
+
+    // Spend boundary must hard-reject reservation for the old version even in followup lane
+    const { sha256HexOfText } = await import('../lib/hashing')
+    await expect(
+      run.t.mutation(internal.ai.spendingLedger.reserve, {
+        scope: 'sources',
+        role: 'MODEL_DECISION',
+        purpose: 'document_triage',
+        route: 'direct_gemini',
+        requestedModel: 'google/gemini-decision-1',
+        micros: 1_000,
+        pipeline: {
+          generation: gen,
+          jobId: runningJobId,
+          claimToken,
+          itemKey: oldItem.itemKey,
+          versionKey: oldVersion.versionKey,
+          sourceSlug,
+          jurisdictionSlug: 'rapides-parish',
+          readerVersion: 'v1',
+          packetKey: await sha256HexOfText(JSON.stringify([sourceSlug, oldUrl])),
+          evidenceDigest: oldItem.digest,
+          bindingDigest: 'b'.repeat(64),
+          promptDigest: 'c'.repeat(64),
+          fingerprint: 'd'.repeat(64),
+          callKey: 'e'.repeat(64),
+          wireDigest: 'f'.repeat(64),
+          wireModel: 'gemini-decision-1',
+          stage: 'triage',
+        },
+      }),
+    ).rejects.toThrow(/Paid processing is off|lost its claim/)
+
+    // archiveQueuedNonUpcoming archives the already-queued old followup model job at $0
+    const archived = await run.t.mutation(pipe.queue.archiveQueuedNonUpcoming, {
+      generation: gen,
+      limit: 50,
+    })
+    expect(archived.archived).toBe(1)
+    const archivedJob = await run.t.run((ctx) =>
+      ctx.db.get('pipelineJobs', queuedJobId),
+    )
+    expect(archivedJob?.state).toBe('done')
+    expect(archivedJob?.reason).toBe('pre_cutover_archive_only')
+    expect(
+      await run.t.run((ctx) => ctx.db.query('aiUsageLogs').collect()),
+    ).toHaveLength(0)
+
+    // Backfill generation with due followups must NOT schedule followup scans in planDue
+    const bfGen = 'bf-no-followup'
+    await run.t.mutation(pipe.queue.start, {
+      generation: bfGen,
+      sourceSlugs: [sourceSlug],
+      mode: 'backfill',
+      asOfDay: '2026-12-17',
+      paidUpcomingOnly: true,
+    })
+    await run.t.run(async (ctx) => {
+      const listing = await ctx.db
+        .query('pipelineListings')
+        .withIndex('by_generation_and_listingKey', (q) =>
+          q.eq('generation', bfGen).eq('listingKey', listingKey),
+        )
+        .unique()
+      await ctx.db.patch('pipelineListings', listing!._id, {
+        nextAt: Number.MAX_SAFE_INTEGER,
+      })
+      await ctx.db.insert('historyFollowups', {
+        generation: bfGen,
+        matterKey: 'm1',
+        eventKey: 'e1',
+        sourceSlug,
+        listingKey,
+        state: 'open',
+        expected: 'result',
+        anchorDay: '2026-12-05',
+        dueAt: Date.now() - 60_000,
+        attempts: 0,
+        failures: 0,
+        token: 'tok-1',
+      })
+    })
+    const planned = await run.t.mutation(pipe.queue.planDue, {
+      generation: bfGen,
+    })
+    expect(planned.scheduled).toBe(0)
+    const bfScans = await run.t.run((ctx) =>
+      ctx.db
+        .query('pipelineScans')
+        .withIndex('by_generation_and_startedAt', (q) =>
+          q.eq('generation', bfGen),
+        )
+        .collect(),
+    )
+    expect(bfScans).toHaveLength(0)
+  })
 })

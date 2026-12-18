@@ -16,7 +16,7 @@ import {
   USER_AGENT,
 } from '../sources/http'
 import {
-  archiveOnlyForVersion,
+  paidEligibilityHold,
   sameListingContext,
   shouldForceExtract,
 } from './policy'
@@ -299,19 +299,30 @@ async function review(
     version.selection,
     target?.unresolved,
     job.lane === 'followup',
+    {
+      paidUpcomingOnly: run.paidUpcomingOnly,
+      paidSinceDay: run.paidSinceDay,
+    },
   )
   const archiveReason =
     target?.currentVersionId !== version._id ||
     target.currentReadingId !== reading._id
       ? 'superseded_input'
-      : run.mode === 'replay' || forceExtract
+      : run.mode === 'replay'
         ? null
-        : archiveOnlyForVersion(version, {
-            includeUndated: run.includeUndatedPaid,
-            includeContext: run.includeContextPaid,
-            paidUpcomingOnly: run.paidUpcomingOnly,
-            paidSinceDay: run.paidSinceDay,
-          })
+        : paidEligibilityHold(
+            version,
+            {
+              includeUndated: run.includeUndatedPaid,
+              includeContext: run.includeContextPaid,
+              paidUpcomingOnly: run.paidUpcomingOnly,
+              paidSinceDay: run.paidSinceDay,
+            },
+            {
+              unresolved: target.unresolved,
+              isFollowup: job.lane === 'followup',
+            },
+          )
   if (archiveReason) {
     // The mutation checks currency again after any concurrent version change.
     await ctx.runMutation(api.results.accept, {
