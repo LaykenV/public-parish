@@ -131,12 +131,13 @@ export async function observe(
       ...(carry && { unresolved: true }),
     })
   }
-  const asOf = run.mode === 'shadow' ? chicagoDay(now) : run.asOfDay
+  const today = chicagoDay(now)
+  const asOf = run.mode === 'shadow' ? today : run.asOfDay
   let selection = selectForBackfill(
     clean,
     asOf,
     carry || existing?.unresolved,
-    { windowDays: run.backfillWindowDays },
+    { windowDays: run.backfillWindowDays, today },
   )
   if (selection === 'outside' && options?.allowOutside) selection = 'context'
   const observationId = await ctx.db.insert('pipelineObservations', {
@@ -242,6 +243,9 @@ export async function promoteUnresolvedTarget(
 ): Promise<number> {
   if (!target.currentVersionId) return 0
   const version = await ctx.db.get('pipelineVersions', target.currentVersionId)
+  const today = chicagoDay(now)
+  const asOfDay =
+    run.mode === 'shadow' || today > run.asOfDay ? today : run.asOfDay
   if (
     version &&
     paidEligibilityHold(
@@ -252,7 +256,7 @@ export async function promoteUnresolvedTarget(
         paidUpcomingOnly: run.paidUpcomingOnly,
         paidSinceDay: run.paidSinceDay,
       },
-      { unresolved: true, isFollowup: true },
+      { unresolved: true, isFollowup: true, asOfDay },
     ) !== null
   ) {
     return 0
@@ -371,6 +375,7 @@ async function unchanged(
         target,
         versionId,
         priority,
+        now,
       )
     ) {
       return {
@@ -470,6 +475,18 @@ async function createVersion(
       JSON.stringify([sourceSlug, target.recordKey, observation.url, raw.digest, previous?.versionKey]),
     ),
   ])
+  const today = chicagoDay(now)
+  const asOfDay = run.mode === 'shadow' ? today : run.asOfDay
+  const selection =
+    observation.recordKind === 'minutes' &&
+    observation.selection === 'upcoming'
+      ? selectForBackfill(
+          metadata(observation),
+          asOfDay,
+          Boolean(target.unresolved),
+          { windowDays: run.backfillWindowDays, today },
+        )
+      : observation.selection
   const versionId = await ctx.db.insert('pipelineVersions', {
     ...metadata(observation),
     ...raw,
@@ -480,7 +497,7 @@ async function createVersion(
     versionKey,
     previousVersionId: target.currentVersionId,
     fetchedAt: now,
-    selection: observation.selection,
+    selection,
   })
   await Promise.all([
     ctx.db.patch('pipelineTargets', targetId, {

@@ -177,6 +177,16 @@ export async function discoverListing(
       const day = listingMeetingDay(source.slug, row, listing?.label)
       if (day) doc.meetingDay = day
     }
+    // Meeting minutes record past sessions. When no corroborated meetingDay was
+    // established (e.g. a listing typo like "October 14, 2027" on
+    // MINUTES-OCTOBER142026.pdf where label and filename conflict), never keep
+    // a future date hint that would mark past minutes as upcoming.
+    if (doc.recordKind === 'minutes' && !doc.meetingDay) {
+      if (doc.publishedDate && doc.publishedDate > asOfDay)
+        delete doc.publishedDate
+      if (doc.postedDay && doc.postedDay > asOfDay) delete doc.postedDay
+      if (doc.revisedDay && doc.revisedDay > asOfDay) delete doc.revisedDay
+    }
     if (!documents.has(doc.url)) documents.set(doc.url, doc)
   }
   const result = [...documents.values()]
