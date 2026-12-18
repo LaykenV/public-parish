@@ -21,7 +21,9 @@ import {
 import type { Discovery } from './policy'
 import { READER_VERSION } from './segments'
 import {
+  EXHAUSTED_ARCHIVE_READ_REASON,
   LARGE_HISTORY_PDF_TIMEOUT_REASON,
+  shouldPreserveExhaustedArchiveRead,
   shouldPreserveLargeHistoryPdfTimeoutHold,
 } from './queue'
 import { claim, discovered } from './tables'
@@ -382,6 +384,22 @@ async function unchanged(
         stored: false,
         delta: { unchanged: 1 },
         problem: LARGE_HISTORY_PDF_TIMEOUT_REASON,
+      }
+    }
+    if (
+      await shouldPreserveExhaustedArchiveRead(
+        ctx,
+        run,
+        target,
+        versionId,
+        priority,
+        now,
+      )
+    ) {
+      return {
+        stored: false,
+        delta: { unchanged: 1 },
+        problem: EXHAUSTED_ARCHIVE_READ_REASON,
       }
     }
   }

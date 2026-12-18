@@ -369,6 +369,7 @@ export const archiveQueuedNonUpcoming = internalMutation({
 
 export const LARGE_HISTORY_PDF_BYTES = 10 * 1024 * 1024
 export const LARGE_HISTORY_PDF_TIMEOUT_REASON = 'large_history_pdf_timeout'
+export const EXHAUSTED_ARCHIVE_READ_REASON = 'previous_read_exhausted'
 const PDF_MIME_RE = /application\/pdf/i
 const PDF_EXT_RE = /\.pdf(?:$|[?#])/i
 
@@ -416,7 +417,7 @@ async function hasSealedLargePdfTimeoutHold(
   return false
 }
 
-async function isEligibleLargeHistoryPdfVersion(
+async function isArchiveOnlyUnreadVersion(
   ctx: QueryCtx,
   run: Generation,
   versionId: Id<'pipelineVersions'>,
@@ -433,11 +434,6 @@ async function isEligibleLargeHistoryPdfVersion(
       .first(),
   ])
   if (!version || version.generation !== run.generation || reading) return null
-  const isPdf =
-    PDF_MIME_RE.test(version.contentType) ||
-    ((!version.contentType || /octet-stream/i.test(version.contentType)) &&
-      (PDF_EXT_RE.test(version.finalUrl) || PDF_EXT_RE.test(version.url)))
-  if (!isPdf || version.bytes < LARGE_HISTORY_PDF_BYTES) return null
   if (
     version.selection === 'upcoming' ||
     version.selection === 'current' ||
@@ -445,7 +441,9 @@ async function isEligibleLargeHistoryPdfVersion(
     target?.unresolved
   )
     return null
-  const asOfDay = run.mode === 'shadow' ? chicagoDay(now) : run.asOfDay
+  const today = chicagoDay(now)
+  const asOfDay =
+    run.mode === 'shadow' || today > run.asOfDay ? today : run.asOfDay
   if (
     paidEligibilityHold(
       version,
@@ -459,6 +457,29 @@ async function isEligibleLargeHistoryPdfVersion(
     ) === null
   )
     return null
+  return version
+}
+
+async function isEligibleLargeHistoryPdfVersion(
+  ctx: QueryCtx,
+  run: Generation,
+  versionId: Id<'pipelineVersions'>,
+  target: Doc<'pipelineTargets'> | null,
+  now: number,
+): Promise<Doc<'pipelineVersions'> | null> {
+  const version = await isArchiveOnlyUnreadVersion(
+    ctx,
+    run,
+    versionId,
+    target,
+    now,
+  )
+  if (!version) return null
+  const isPdf =
+    PDF_MIME_RE.test(version.contentType) ||
+    ((!version.contentType || /octet-stream/i.test(version.contentType)) &&
+      (PDF_EXT_RE.test(version.finalUrl) || PDF_EXT_RE.test(version.url)))
+  if (!isPdf || version.bytes < LARGE_HISTORY_PDF_BYTES) return null
   return version
 }
 
@@ -536,6 +557,100 @@ export async function shouldPreserveLargeHistoryPdfTimeoutHold(
     )
     .first()
   return Boolean(heldRead)
+}
+
+// Suppress automatic repeat reads on unchanged archive-only versions that have
+// already exhausted MAX_ATTEMPTS non-OCR read attempts with zero saved
+// readings. Preserves partial readings, manual retries, OCR, changed versions,
+// and all current/upcoming/paid/unresolved work.
+export async function shouldPreserveExhaustedArchiveRead(
+  ctx: QueryCtx,
+  run: Generation,
+  target: Doc<'pipelineTargets'>,
+  versionId: Id<'pipelineVersions'>,
+  lane: Job['lane'],
+  now: number,
+): Promise<boolean> {
+  if (
+    (run.mode !== 'backfill' && run.mode !== 'shadow') ||
+    lane !== 'history' ||
+    target.generation !== run.generation ||
+    target.unresolved
+  )
+    return false
+  const version = await isArchiveOnlyUnreadVersion(
+    ctx,
+    run,
+    versionId,
+    target,
+    now,
+  )
+  if (!version) return false
+  const [queuedRead, runningRead, deadReads] = await Promise.all([
+    ctx.db
+      .query('pipelineJobs')
+      .withIndex('by_targetId_and_state', (q) =>
+        q.eq('targetId', target._id).eq('state', 'queued'),
+      )
+      .filter((q) =>
+        q.and(
+          q.eq(q.field('generation'), run.generation),
+          q.eq(q.field('stage'), 'read'),
+          q.eq(q.field('versionId'), version._id),
+        ),
+      )
+      .first(),
+    ctx.db
+      .query('pipelineJobs')
+      .withIndex('by_targetId_and_state', (q) =>
+        q.eq('targetId', target._id).eq('state', 'running'),
+      )
+      .filter((q) =>
+        q.and(
+          q.eq(q.field('generation'), run.generation),
+          q.eq(q.field('stage'), 'read'),
+          q.eq(q.field('versionId'), version._id),
+        ),
+      )
+      .first(),
+    ctx.db
+      .query('pipelineJobs')
+      .withIndex('by_targetId_and_state', (q) =>
+        q.eq('targetId', target._id).eq('state', 'dead'),
+      )
+      .filter((q) =>
+        q.and(
+          q.eq(q.field('generation'), run.generation),
+          q.eq(q.field('stage'), 'read'),
+          q.eq(q.field('lane'), 'history'),
+          q.eq(q.field('ocrStorageId'), undefined),
+          q.eq(q.field('versionId'), version._id),
+          q.gte(q.field('attempts'), MAX_ATTEMPTS),
+        ),
+      )
+      .take(10),
+  ])
+  if (queuedRead || runningRead) return false
+  for (const deadRead of deadReads) {
+    const attempts = await ctx.db
+      .query('pipelineAttempts')
+      .withIndex('by_jobId_and_claimToken', (q) => q.eq('jobId', deadRead._id))
+      .take(50)
+    const latest = [...attempts]
+      .sort((a, b) => b.startedAt - a.startedAt)
+      .slice(0, MAX_ATTEMPTS)
+    if (
+      latest.length === MAX_ATTEMPTS &&
+      latest.every(
+        (a) =>
+          a.outcome === 'expired' ||
+          a.outcome === 'retry' ||
+          a.outcome === 'dead',
+      )
+    )
+      return true
+  }
+  return false
 }
 
 async function holdPreviouslyExpiredLargeHistoryPdfs(
