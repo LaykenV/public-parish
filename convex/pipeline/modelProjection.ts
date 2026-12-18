@@ -49,11 +49,11 @@ const VOTE_AROUND_RE =
   /\b(?:vote[sd]?|tally|approved|passed|adopted|denied|rejected|margin)\b/
 const YEAR_SCALAR_RE = /^(?:19|20)\d{2},?$/
 const DOC_PREFIX_RE =
-  /(?:\b(?:fy|docket|resolution|ordinance|section|sec\.?|article|art\.?|cal\.?|item|square|lot|ward|district|no\.?|hwy\.?|highway|route|la\.?|u\.?s\.?|parcels?|tract|basin|phase|tier|zone|precinct|ch\.?|chapter|case|project|amendment) |\b[a-z]-|\d\.)/
+  /(?:\b(?:fy|docket|resolution|ordinance|section|sec\.?|article|art\.?|cal\.?|item|square|lot|ward|district|no\.?|hwy\.?|highway|route|la\.?|u\.?s\.?|parcels?|tract|basin|phase|tier|zone|precinct|ch\.?|chapter|case|project|amendment) |\b[a-z]-|[a-z0-9]\.)$/
 const ABSENT_UNIT_RE = /^(?: members?| commissioners?) (?:were )?absent\b/
 const CLOCK_SPAN_RE = /\b\d{1,2}:\d{2}\s*[ap]\.?m\.?(?![a-z])/g
 const ATTACHED_UNIT_RE =
-  /(?<![\p{L}\p{N}$])(\d[\d,]*(?:\.\d+)?)(?:mph|kv|kw|mw)\b/giu
+  /(?<![\p{L}\p{N}$])(\d[\d,]*(?:\.\d+)?)(mph|kv|kw|mw)\b/giu
 const STREET_ADDR_RE =
   /^\d{1,6} (?:[nswe]\.? )?[a-z0-9'.-]+(?: [a-z0-9'.-]+){0,3}\b/
 function normClock(s: string) {
@@ -135,7 +135,7 @@ function datesSupported(text: string, days: Set<string>, suffixes: Set<string>) 
   return true
 }
 const units =
-  /^(?:\s+|-)\b((?:(?:local|area|parish|city|school|new|eligible|additional|other|nearby|affected|more) +)?(?:people|persons?|taxpayers?|users?|residents?|attendees?|speakers?|voters?|representatives?|employees?|workers?|teachers?|students?|children|families|households?|homeowners?|landowners?|customers?|participants?|witnesses?|jobs?|houses?|homes?|apartments?|units?|acres?|lots?|miles?|feet|days?|weeks?|months?|years?|hours?|minutes?|vehicles?|businesses?|projects?|grants?|contracts?|permits?|seats?|members?|commissioners?))\b/i
+  /^(?:\s+|-)\b((?:(?:local|area|parish|city|school|new|eligible|additional|other|nearby|affected|more) +)?(?:people|persons?|taxpayers?|users?|residents?|attendees?|speakers?|voters?|representatives?|employees?|workers?|teachers?|students?|children|families|households?|homeowners?|landowners?|customers?|participants?|witnesses?|jobs?|houses?|homes?|apartments?|units?|structures?|buildings?|properties|parcels?|acres?|lots?|miles?|feet|days?|weeks?|months?|years?|hours?|minutes?|vehicles?|businesses?|projects?|grants?|contracts?|permits?|seats?|members?|commissioners?|mph|kv|kw|mw|mg|mm|cm|gpm|gal|oz|lbs?))\b/i
 const countWord =
   /\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?)(?: (?:hundred|thousand|million))?\b/g
 const scalar =
@@ -145,8 +145,10 @@ function singularUnit(unit: string) {
   if (u === 'people' || u === 'persons' || u === 'person') return 'person'
   if (u === 'children') return 'child'
   if (u === 'families') return 'family'
+  if (u === 'properties') return 'property'
   if (u === 'businesses') return 'business'
   if (u === 'feet') return 'foot'
+  if (u === 'lbs' || u === 'lb') return 'lb'
   if (u.endsWith('s') && u.length > 2) return u.slice(0, -1)
   return u
 }
@@ -159,8 +161,10 @@ function unitForms(unit: string) {
     forms.add('persons')
   } else if (base === 'child') forms.add('children')
   else if (base === 'family') forms.add('families')
+  else if (base === 'property') forms.add('properties')
   else if (base === 'business') forms.add('businesses')
   else if (base === 'foot') forms.add('feet')
+  else if (base === 'lb') forms.add('lbs')
   else forms.add(base + 's')
   return [...forms]
 }
@@ -181,7 +185,9 @@ function quantities(body: string) {
     if (unit && !dateBefore.test(before)) found.add(measure(m[0], unit))
     found.add(measure(m[0]))
   }
-  for (const m of text.matchAll(ATTACHED_UNIT_RE)) found.add(measure(m[1]))
+  for (const m of text.matchAll(ATTACHED_UNIT_RE)) {
+    found.add(measure(m[1], m[2]))
+  }
   return found
 }
 
@@ -218,6 +224,9 @@ function quantitiesSupported(
       return VOTE_AROUND_RE.test(around) ? ' '.repeat(s.length) : s
     })
   let clocks: RegExpExecArray[] | undefined
+  for (const m of ordinary.matchAll(ATTACHED_UNIT_RE)) {
+    if (!figures.has(measure(m[1], m[2]))) return false
+  }
   for (const match of ordinary.matchAll(scalar)) {
     const at = match.index
     if (money.some((m) => at >= m.start && at < m.end)) continue
@@ -227,11 +236,22 @@ function quantitiesSupported(
     const singularYearAdjective =
       YEAR_SCALAR_RE.test(match[0]) &&
       (!unit || (!/s$/i.test(unit) && !/^(?:people|children|feet)$/i.test(unit)))
-    if (
-      singularYearAdjective ||
-      (!unit && (dateBefore.test(before) || DOC_PREFIX_RE.test(before)))
-    )
-      continue
+    if (singularYearAdjective || (!unit && dateBefore.test(before))) continue
+    if (!unit && DOC_PREFIX_RE.test(before)) {
+      const idToken = match[0]
+      const idRe = new RegExp(
+        '(?<![\\p{L}\\p{N}])' +
+          idToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') +
+          '(?![\\p{L}\\p{N}])',
+        'u',
+      )
+      const verifiedId =
+        figures.has(measure(idToken)) ||
+        quotes.some((q) => idRe.test(q)) ||
+        (primaryJoined && idRe.test(primaryJoined)) ||
+        (venue.length > 0 && venue.some((q) => idRe.test(q)))
+      if (verifiedId) continue
+    }
     if (unit && ABSENT_UNIT_RE.test(after)) continue
     if (figures.has(measure(match[0], unit))) continue
     // Match a complete time, street number with street name, or state
@@ -328,6 +348,7 @@ function namesSupported(
   venue: string[],
   primaryJoined = '',
   headerNonRoster = '',
+  strictSingle = false,
 ) {
   const place = new Set(jurisdiction.replace(/-parish$/, '').split('-'))
   const body = foldForMatch(text).replace(/'s\b/g, ' , ')
@@ -348,7 +369,8 @@ function namesSupported(
     const name = words.filter(
       (w) => !office.test(w) && !place.has(w.toLowerCase()) && w !== 'Louisiana',
     )
-    if (!name.length || (name.length === 1 && !titled && !actor)) continue
+    if (!name.length || (!strictSingle && name.length === 1 && !titled && !actor))
+      continue
     const rawPhrase = lower(words.join(' '))
     const edgeWords = trimCivicEdges(words, place)
     const edgePhrase = edgeWords.length ? lower(edgeWords.join(' ')) : ''
@@ -602,7 +624,9 @@ export function reviewedProjection(
           receipt.jurisdictionSlug,
           [],
           [],
-          primaryJoined,
+          '',
+          '',
+          true,
         )
       )
         return 'unsupported_money'

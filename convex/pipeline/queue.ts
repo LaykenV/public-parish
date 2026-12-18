@@ -17,7 +17,11 @@ import {
 import { KNOWN_GAP_SLUGS } from './launchScope'
 import { chicagoDay, dueFollowups, recordFollowupCheck } from './followups'
 import { checkedRecord, watchChannels } from './checks'
-import { normalizeBackfillWindowDays, validDay } from './policy'
+import {
+  normalizeBackfillWindowDays,
+  paidEligibilityHold,
+  validDay,
+} from './policy'
 import { claim, deploymentState, runMode } from './tables'
 import {
   bump,
@@ -280,8 +284,8 @@ export const updatePolicy = internalMutation({
   },
 })
 
-// Archive queued non-upcoming model jobs at zero spend when a backfill switches
-// to upcoming-only paid mode, keeping every item searchable in the archive.
+// Archive queued model jobs that are ineligible under paidUpcomingOnly or
+// paidSinceDay at zero spend, keeping every item searchable in the archive.
 export const archiveQueuedNonUpcoming = internalMutation({
   args: {
     generation,
@@ -296,8 +300,14 @@ export const archiveQueuedNonUpcoming = internalMutation({
   }),
   handler: async (ctx, args) => {
     const run = await getGeneration(ctx, args.generation)
-    if (!run || run.state === 'sealed' || !run.paidUpcomingOnly)
-      throw new Error('Enable paidUpcomingOnly on an unsealed generation first.')
+    if (
+      !run ||
+      run.state === 'sealed' ||
+      (!run.paidUpcomingOnly && !run.paidSinceDay)
+    )
+      throw new Error(
+        'Enable paidUpcomingOnly or paidSinceDay on an unsealed generation first.',
+      )
     const numItems = clampInt(args.limit, 1, 100, 50)
     const now = Date.now()
     const page = await ctx.db
@@ -314,23 +324,30 @@ export const archiveQueuedNonUpcoming = internalMutation({
         job.targetId ? ctx.db.get('pipelineTargets', job.targetId) : null,
         ctx.db.get('pipelineItems', job.itemId),
       ])
-      if (
-        !version ||
-        version.selection === 'upcoming' ||
-        version.selection === 'unresolved' ||
-        target?.unresolved ||
-        job.lane === 'followup'
+      if (!version) continue
+      const hold = paidEligibilityHold(
+        version,
+        {
+          includeUndated: run.includeUndatedPaid,
+          includeContext: run.includeContextPaid,
+          paidUpcomingOnly: run.paidUpcomingOnly,
+          paidSinceDay: run.paidSinceDay,
+        },
+        {
+          unresolved: target?.unresolved,
+          isFollowup: job.lane === 'followup',
+        },
       )
-        continue
+      if (!hold) continue
       await ctx.db.patch('pipelineJobs', job._id, {
         state: 'done',
         updatedAt: now,
-        reason: 'upcoming_only_archive',
+        reason: hold,
       })
       if (item?.disposition === 'pending') {
         await ctx.db.patch('pipelineItems', item._id, {
           disposition: 'archived',
-          reason: 'upcoming_only_archive',
+          reason: hold,
         })
       }
       await bump(ctx, job.scanId, { pending: -1, archived: 1 }, now)
@@ -437,7 +454,9 @@ async function scheduleFollowups(
 async function plan(ctx: MutationCtx, run: Generation, now: number) {
   const expired = await sweepExpired(ctx, run, now)
   if (run.mode === 'replay') return { expired, scheduled: 0 }
-  await scheduleFollowups(ctx, run, now)
+  if (run.mode !== 'backfill' && !run.paidUpcomingOnly) {
+    await scheduleFollowups(ctx, run, now)
+  }
   const due = await ctx.db
     .query('pipelineListings')
     .withIndex('by_generation_and_nextAt', (q) =>

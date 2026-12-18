@@ -571,7 +571,181 @@ test('supports dotted a.m./p.m., leading-zero clocks, meeting addresses, middle 
   ).toBeUndefined()
 })
 
-test('strict negative check: Calcasieu four properties with five structures rejects claim of four structures', () => {
+test('strict negative checks: attached unit mismatch (45mph vs 45 MW), anchored/verified document IDs, and Calcasieu four vs five structures', () => {
+  // 45mph must never pass "45 MW" or "45 residents", while passing "45 mph" / "45mph"
+  const speedCitation = {
+    url,
+    pageOrSection: 'Page 1',
+    quote: 'Adopt a resolution to raise the speed limit to 45mph.',
+  }
+  const speedPrimary = '[[Page 1]]\n' + speedCitation.quote
+  expect(
+    reviewedProjection(
+      {
+        ...draft,
+        headline: 'Council considers 45 MW limit',
+        plainEnglishSummary: 'Council considers a 45 MW rule.',
+        tldrBullets: ['Limit set at 45 MW.'],
+        citations: [speedCitation],
+      },
+      [speedCitation],
+      speedPrimary,
+    ).hold,
+  ).toBe('unsupported_headline')
+  expect(
+    reviewedProjection(
+      {
+        ...draft,
+        headline: 'Council considers 45 mph speed limit',
+        plainEnglishSummary: 'Council considers raising the speed limit to 45mph.',
+        tldrBullets: ['Speed limit raised to 45 mph.'],
+        citations: [speedCitation],
+      },
+      [speedCitation],
+      speedPrimary,
+    ).hold,
+  ).toBeUndefined()
+
+  // Citation with no number must reject "The board voted to approve project 54321."
+  const noNumCitation = {
+    url,
+    pageOrSection: 'Page 2',
+    quote: 'The board voted to approve the drainage project.',
+  }
+  const noNumPrimary = '[[Page 2]]\n' + noNumCitation.quote
+  expect(
+    reviewedProjection(
+      {
+        ...draft,
+        headline: 'The board voted to approve project 54321.',
+        plainEnglishSummary: 'The board approved the drainage project.',
+        tldrBullets: ['Drainage project approved.'],
+        citations: [noNumCitation],
+      },
+      [noNumCitation],
+      noNumPrimary,
+    ).hold,
+  ).toBe('unsupported_headline')
+  // Unanchored earlier prefix ("project ") must not allow an unsupported later count
+  expect(
+    reviewedProjection(
+      {
+        ...draft,
+        headline: 'The drainage project affects 54321 homes.',
+        plainEnglishSummary: 'The board approved the drainage project.',
+        tldrBullets: ['Drainage project approved.'],
+        citations: [noNumCitation],
+      },
+      [noNumCitation],
+      noNumPrimary,
+    ).hold,
+  ).toBe('unsupported_headline')
+  expect(
+    reviewedProjection(
+      {
+        ...draft,
+        headline: 'The project will add 450 parking spaces.',
+        plainEnglishSummary: 'The board approved the drainage project.',
+        tldrBullets: ['Drainage project approved.'],
+        citations: [noNumCitation],
+      },
+      [noNumCitation],
+      noNumPrimary,
+    ).hold,
+  ).toBe('unsupported_headline')
+
+  // Wrong-payee regression: moneyImpact.items must match names ONLY in the indexed quote
+  const acmeQuote = 'Approved $500,000 contract with Acme Paving LLC for road work.'
+  const betaQuote = 'Approved $200,000 contract with Beta Construction Inc for drainage.'
+  const multiPayeePrimary = '[[Page 4]]\n' + acmeQuote + '\n' + betaQuote
+  const multiPayeeCits = [
+    { url, pageOrSection: 'Page 4', quote: acmeQuote },
+    { url, pageOrSection: 'Page 4', quote: betaQuote },
+  ]
+  expect(
+    reviewedProjection(
+      {
+        ...draft,
+        headline: 'Board approves paving and drainage contracts',
+        plainEnglishSummary:
+          'Board approved $500,000 with Acme Paving LLC and $200,000 with Beta Construction Inc.',
+        tldrBullets: ['Two contracts approved.'],
+        moneyImpact: {
+          summary: '$500,000 and $200,000 contracts.',
+          items: [
+            {
+              label: 'Beta Construction Inc road work',
+              amount: '$500,000',
+              citationIndex: 0,
+            },
+          ],
+        },
+        citations: multiPayeeCits,
+      },
+      multiPayeeCits,
+      multiPayeePrimary,
+    ).hold,
+  ).toBe('unsupported_money')
+  expect(
+    reviewedProjection(
+      {
+        ...draft,
+        headline: 'Board approves paving and drainage contracts',
+        plainEnglishSummary:
+          'Board approved $500,000 with Acme Paving LLC and $200,000 with Beta Construction Inc.',
+        tldrBullets: ['Two contracts approved.'],
+        moneyImpact: {
+          summary: '$500,000 and $200,000 contracts.',
+          items: [
+            {
+              label: 'Acme Paving LLC road work',
+              amount: '$500,000',
+              citationIndex: 0,
+            },
+          ],
+        },
+        citations: multiPayeeCits,
+      },
+      multiPayeeCits,
+      multiPayeePrimary,
+    ).hold,
+  ).toBeUndefined()
+
+  // Single-word payee regression on moneyImpact.items: reject uncited single-word
+  // payees ("Entergy", "Entergy Louisiana", "SWEPCO") while accepting exact quote controls
+  const clecoQuote = 'Approved $500,000 contract with Cleco Power for road work.'
+  const clecoPrimary = '[[Page 4]]\n' + clecoQuote
+  const clecoCits = [{ url, pageOrSection: 'Page 4', quote: clecoQuote }]
+  const clecoItem = (label: string) =>
+    reviewedProjection(
+      {
+        ...draft,
+        jurisdictionSlug: 'rapides-parish',
+        headline: 'Board approves $500,000 Cleco Power road work contract',
+        plainEnglishSummary:
+          'Board approved a $500,000 contract with Cleco Power for road work.',
+        tldrBullets: ['Approved $500,000 contract with Cleco Power.'],
+        moneyImpact: {
+          summary: '$500,000 contract with Cleco Power for road work.',
+          items: [{ label, amount: '$500,000', citationIndex: 0 }],
+        },
+        citations: clecoCits,
+      },
+      clecoCits,
+      clecoPrimary,
+    ).hold
+  for (const wrongLabel of [
+    'Entergy road work',
+    'Entergy Louisiana road work',
+    'SWEPCO road work',
+  ]) {
+    expect(clecoItem(wrongLabel)).toBe('unsupported_money')
+  }
+  expect(clecoItem('Cleco Power road work')).toBeUndefined()
+  expect(clecoItem('Road work')).toBeUndefined()
+
+  // Calcasieu four properties with five structures: reject "four structures" verbatim
+  // and reject unstated "five structures", while accepting "five structures" when explicitly stated
   const calcPrimary =
     '[[Page 1]]\n1.A 910 Kingery Road (one house and one accessory building).\n' +
     '1.B 7421 Andrew Lane (one manufactured home with addition).\n' +
@@ -604,15 +778,50 @@ test('strict negative check: Calcasieu four properties with five structures reje
       {
         ...draft,
         jurisdictionSlug: 'calcasieu-parish',
-        headline: 'Calcasieu Parish sets hearing to condemn four houses',
-        plainEnglishSummary: 'The hearing covers four houses.',
-        tldrBullets: ['Four houses listed.'],
+        headline: 'Calcasieu Parish sets hearing to condemn four structures',
+        plainEnglishSummary: 'The hearing covers four structures.',
+        tldrBullets: ['Four structures listed.'],
         citations: calcCitations,
       },
       calcCitations,
       calcPrimary,
     ).hold,
   ).toBe('unsupported_headline')
+  expect(
+    reviewedProjection(
+      {
+        ...draft,
+        jurisdictionSlug: 'calcasieu-parish',
+        headline: 'Calcasieu Parish sets hearing to condemn five structures',
+        plainEnglishSummary: 'The hearing covers five structures.',
+        tldrBullets: ['Five structures listed.'],
+        citations: calcCitations,
+      },
+      calcCitations,
+      calcPrimary,
+    ).hold,
+  ).toBe('unsupported_headline')
+  const explicitFiveCitation = {
+    url,
+    pageOrSection: 'Page 1',
+    quote:
+      'Hold a public hearing to consider condemning five structures across four properties.',
+  }
+  expect(
+    reviewedProjection(
+      {
+        ...draft,
+        jurisdictionSlug: 'calcasieu-parish',
+        headline: 'Calcasieu Parish sets hearing to condemn five structures',
+        plainEnglishSummary:
+          'The hearing covers five structures across four properties.',
+        tldrBullets: ['Five structures across four properties.'],
+        citations: [explicitFiveCitation],
+      },
+      [explicitFiveCitation],
+      '[[Page 1]]\n' + explicitFiveCitation.quote,
+    ).hold,
+  ).toBeUndefined()
 })
 
 test('primary citation stays valid when neighboring context repeats boilerplate on the same page', () => {

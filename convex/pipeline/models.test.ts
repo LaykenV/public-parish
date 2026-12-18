@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { linkArchive } from '../../evals/v2-model-seed'
 import { internal } from '../_generated/api'
+import type { Id } from '../_generated/dataModel'
 import {
   GEMINI_CHAT_URL,
   GEMINI_DECISIONS_URL,
@@ -2104,16 +2105,17 @@ test('paidUpcomingOnly and paidSinceDay prevent historical backlog from spending
   ).toBeNull()
 })
 
-test('recheckHeldDrafts promotes fixed displayHold drafts at zero AI spend while keeping flagged drafts held', async () => {
+test('recheckHeldDrafts promotes fixed displayHold drafts at zero AI spend, preserves sibling holds, requires model job+scan, and skips existing history keys', async () => {
   const { t, input } = await setup({ mode: 'backfill' })
   const baseDraft = cleanDraft()
+  let itemId!: Id<'pipelineItems'>
   await t.run(async (ctx) => {
     const job = await ctx.db.get('pipelineJobs', input.jobId)
-    const item = await ctx.db.get('pipelineItems', job!.itemId!)
+    itemId = job!.itemId!
     await ctx.db.patch('pipelineVersions', job!.versionId!, {
       sourceSlug: 'rapides-parish',
     })
-    await ctx.db.patch('pipelineItems', item!._id, {
+    await ctx.db.patch('pipelineItems', itemId, {
       disposition: 'held',
       reason: 'unsupported_deadline',
     })
@@ -2122,10 +2124,11 @@ test('recheckHeldDrafts promotes fixed displayHold drafts at zero AI spend while
       pageOrSection: 'Page 21',
       url: input.url,
     }))
+    // 1. Clean verified draft held only by displayHold -> should promote
     await ctx.db.insert('pipelineDrafts', {
       generation,
       mode: 'backfill',
-      itemId: job!.itemId!,
+      itemId,
       versionId: job!.versionId!,
       jurisdictionSlug: input.jurisdictionSlug,
       verifiedAt: Date.now(),
@@ -2161,10 +2164,47 @@ test('recheckHeldDrafts promotes fixed displayHold drafts at zero AI spend while
       status: 'held',
       searchText: '',
     })
+    // 2. Draft with existing matterKey/eventKey -> must be skipped to avoid duplicate history
     await ctx.db.insert('pipelineDrafts', {
       generation,
       mode: 'backfill',
-      itemId: job!.itemId!,
+      itemId,
+      versionId: job!.versionId!,
+      matterKey: 'existing-matter-key',
+      eventKey: 'existing-event-key',
+      jurisdictionSlug: input.jurisdictionSlug,
+      verifiedAt: Date.now(),
+      receipt: {
+        headline: baseDraft.headline,
+        category: baseDraft.category,
+        tldrBullets: baseDraft.tldrBullets,
+        status: baseDraft.status,
+        citizenHeatScore: baseDraft.citizenHeatScore,
+        heatSignals: baseDraft.heatSignals,
+        heatReason: baseDraft.heatReason,
+        plainEnglishSummary: baseDraft.plainEnglishSummary,
+        jurisdictionSlug: input.jurisdictionSlug,
+        heatModelScore: baseDraft.citizenHeatScore,
+        heatModelSignals: baseDraft.heatSignals,
+        citations: storedCitations,
+        reviewState: 'verified',
+        extractionModel: 'google/gemini-4-neon',
+        reviewModel: 'meta/muse-ember-1.1',
+        reviewNotes: '',
+        promptVersions: { extraction: 'test', review: 'test' },
+        searchText: '',
+        moneyImpact: { summary: '' },
+        nextDeadline: {},
+        videoBrief: { hook: '', beats: [] },
+      },
+      status: 'held',
+      searchText: '',
+    })
+    // 3. Sibling flagged draft on the same item -> item.disposition must remain 'held'
+    await ctx.db.insert('pipelineDrafts', {
+      generation,
+      mode: 'backfill',
+      itemId,
       versionId: job!.versionId!,
       jurisdictionSlug: input.jurisdictionSlug,
       receipt: {
@@ -2196,19 +2236,166 @@ test('recheckHeldDrafts promotes fixed displayHold drafts at zero AI spend while
   const res = await t.mutation(internal.pipeline.results.recheckHeldDrafts, {
     generation,
   })
-  expect(res.checked).toBe(1)
+  expect(res.checked).toBe(2)
   expect(res.promoted).toBe(1)
+  expect(res.historyHeld).toBe(1)
   expect(res.isDone).toBe(true)
   const drafts = await t.run((ctx) =>
     ctx.db.query('pipelineDrafts').collect(),
   )
-  expect(drafts.find((d) => d.receipt.reviewState === 'verified')?.status).toBe(
-    'verified',
-  )
+  expect(
+    drafts.filter((d) => d.status === 'verified'),
+  ).toHaveLength(1)
+  expect(
+    drafts.find((d) => d.matterKey === 'existing-matter-key')?.status,
+  ).toBe('held')
   expect(drafts.find((d) => d.receipt.reviewState === 'flagged')?.status).toBe(
     'flagged',
   )
+  // Sibling held/flagged drafts exist on itemId -> item stays held!
+  const itemAfter = await t.run((ctx) => ctx.db.get('pipelineItems', itemId))
+  expect(itemAfter?.disposition).toBe('held')
   expect(
     await t.run((ctx) => ctx.db.query('aiUsageLogs').take(5)),
   ).toHaveLength(0)
+
+  // Missing model job skips promotion
+  const { t: t2, input: input2 } = await setup({ mode: 'backfill' })
+  await t2.run(async (ctx) => {
+    const job = await ctx.db.get('pipelineJobs', input2.jobId)
+    await ctx.db.patch('pipelineVersions', job!.versionId!, {
+      sourceSlug: 'rapides-parish',
+    })
+    await ctx.db.delete('pipelineJobs', input2.jobId)
+    await ctx.db.insert('pipelineDrafts', {
+      generation,
+      mode: 'backfill',
+      itemId: job!.itemId!,
+      versionId: job!.versionId!,
+      jurisdictionSlug: input2.jurisdictionSlug,
+      verifiedAt: Date.now(),
+      receipt: {
+        headline: baseDraft.headline,
+        category: baseDraft.category,
+        tldrBullets: baseDraft.tldrBullets,
+        status: baseDraft.status,
+        citizenHeatScore: baseDraft.citizenHeatScore,
+        heatSignals: baseDraft.heatSignals,
+        heatReason: baseDraft.heatReason,
+        plainEnglishSummary: baseDraft.plainEnglishSummary,
+        jurisdictionSlug: input2.jurisdictionSlug,
+        heatModelScore: baseDraft.citizenHeatScore,
+        heatModelSignals: baseDraft.heatSignals,
+        citations: baseDraft.citations.map((c) => ({
+          quote: c.quote,
+          pageOrSection: 'Page 21',
+          url: input2.url,
+        })),
+        reviewState: 'verified',
+        extractionModel: 'google/gemini-4-neon',
+        reviewModel: 'meta/muse-ember-1.1',
+        reviewNotes: '',
+        promptVersions: { extraction: 'test', review: 'test' },
+        searchText: '',
+        moneyImpact: {
+          amountUsd: baseDraft.moneyImpact.amountUsd ?? undefined,
+          summary: baseDraft.moneyImpact.summary,
+          items: baseDraft.moneyImpact.items,
+        },
+        nextDeadline: {},
+        videoBrief: { hook: '', beats: [] },
+      },
+      displayHold: 'unsupported_deadline',
+      status: 'held',
+      searchText: '',
+    })
+  })
+  const res2 = await t2.mutation(internal.pipeline.results.recheckHeldDrafts, {
+    generation,
+  })
+  expect(res2.skipped).toBe(1)
+  expect(res2.promoted).toBe(0)
+})
+
+test('resolve keep_held closes uncertain ledger attempts conservatively at full reservation and blocks cross-generation retry', async () => {
+  const { t, raw, rows, input, cloneRun } = await setup({ mode: 'backfill' })
+  const calls1 = stub({
+    triage: () => {
+      throw new Error('Lost acknowledgement')
+    },
+  })
+  expect((await raw()).disposition).toBe('blocked')
+  expect(calls1).toHaveLength(1)
+  const before = await rows()
+  const uncertain = before.attempts.find((a) => a.state === 'uncertain')!
+  expect(uncertain).toBeDefined()
+  const reserved = uncertain.reservedMicros
+  expect(before.budget?.chargedMicros).toBe(reserved)
+
+  // Must reject an invented confirmedMicros with keep_held
+  await expect(
+    t.mutation(ledger.resolve, {
+      attemptId: uncertain._id,
+      reference: 'rollout-dec17-close',
+      decision: 'keep_held',
+      confirmedMicros: 0,
+    }),
+  ).rejects.toThrow(/without an invoice confirmation/)
+
+  // Conservative keep_held keeps 100% of reservedMicros charged and sets state to 'held_closed'
+  await t.mutation(ledger.resolve, {
+    attemptId: uncertain._id,
+    reference: 'rollout-dec17-close',
+    decision: 'keep_held',
+  })
+  const after = await rows()
+  const closed = after.attempts.find((a) => a._id === uncertain._id)!
+  expect(closed.state).toBe('held_closed')
+  expect(closed.chargedMicros).toBe(reserved)
+  expect(closed.resolution).toBe('keep_held/rollout-dec17-close')
+  expect(after.budget?.chargedMicros).toBe(reserved)
+  expect(after.allowance.chargedMicros).toBe(reserved)
+  expect(after.usage[0]?.settledAt).toBeDefined()
+  expect(after.usage[0]?.chargedMicros).toBe(reserved)
+
+  // Starting a second live generation on the SAME input must incur ZERO additional calls
+  const liveJobId = await cloneRun('live-after-keep-held', {
+    allowPaid: true,
+    cloneScan: true,
+  })
+  await t.run(async (ctx) => {
+    const liveRun = await ctx.db
+      .query('pipelineGenerations')
+      .withIndex('by_generation', (q) =>
+        q.eq('generation', 'live-after-keep-held'),
+      )
+      .unique()
+    await ctx.db.patch('pipelineGenerations', liveRun!._id, {
+      mode: 'shadow',
+      state: 'running',
+    })
+  })
+  await t.mutation(ledger.authorize, {
+    generation: 'live-after-keep-held',
+    enabled: true,
+    mode: 'monitor',
+    expiresAt: Date.now() + 30 * 86_400_000,
+    totalMicros: 30_000_000,
+    packetMicros: 1_000_000,
+    parishMicros: 10_000_000,
+    liveReserveMicros: 1_000,
+  })
+  const liveInput: ModelInput = {
+    ...input,
+    generation: 'live-after-keep-held',
+    jobId: liveJobId,
+    allowPaid: true,
+  }
+  await linkArchive(t, liveInput)
+  const calls2 = stub()
+  expect((await raw(liveInput)).disposition).toBe('blocked')
+  expect(calls2).toHaveLength(0)
+  expect(
+    await t.run((ctx) => ctx.db.query('aiUsageLogs').collect()),
+  ).toHaveLength(1)
 })

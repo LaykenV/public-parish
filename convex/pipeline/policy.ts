@@ -110,6 +110,48 @@ export function archiveOnlyReason(
   return 'outside_archive_only'
 }
 
+export function paidEligibilityHold(
+  version: Pick<
+    Discovery,
+    'publishedDate' | 'meetingDay' | 'postedDay' | 'revisedDay'
+  > & { selection: Infer<typeof selection> },
+  policy?: Pick<
+    BackfillPolicy,
+    'includeUndated' | 'includeContext' | 'paidUpcomingOnly' | 'paidSinceDay'
+  >,
+  options?: { unresolved?: boolean; isFollowup?: boolean },
+): string | null {
+  if (policy?.paidUpcomingOnly) {
+    return version.selection === 'upcoming' ? null : 'upcoming_only_archive'
+  }
+  if (policy?.paidSinceDay && validDay(policy.paidSinceDay)) {
+    if (version.selection === 'upcoming') return null
+    const dates = [
+      version.postedDay,
+      version.revisedDay,
+      version.meetingDay,
+      version.publishedDate,
+    ].filter(validDay)
+    if (!dates.length) {
+      return policy.includeUndated ? null : 'undated_archive_only'
+    }
+    if (!dates.some((day) => day >= policy.paidSinceDay!)) {
+      return 'pre_cutover_archive_only'
+    }
+    if (
+      version.selection === 'current' ||
+      version.selection === 'unresolved' ||
+      options?.unresolved ||
+      options?.isFollowup
+    ) {
+      return null
+    }
+    return archiveOnlyReason(version.selection, policy)
+  }
+  if (options?.unresolved || options?.isFollowup) return null
+  return archiveOnlyReason(version.selection, policy)
+}
+
 export function archiveOnlyForVersion(
   version: Pick<
     Discovery,
@@ -120,31 +162,7 @@ export function archiveOnlyForVersion(
     'includeUndated' | 'includeContext' | 'paidUpcomingOnly' | 'paidSinceDay'
   >,
 ): string | null {
-  const base = archiveOnlyReason(version.selection, policy)
-  if (base) return base
-  if (
-    policy?.paidUpcomingOnly &&
-    version.selection !== 'upcoming' &&
-    version.selection !== 'unresolved'
-  ) {
-    return 'upcoming_only_archive'
-  }
-  if (
-    policy?.paidSinceDay &&
-    validDay(policy.paidSinceDay) &&
-    version.selection === 'current'
-  ) {
-    const dates = [
-      version.postedDay,
-      version.revisedDay,
-      version.meetingDay,
-      version.publishedDate,
-    ].filter(validDay)
-    if (dates.length && !dates.some((day) => day >= policy.paidSinceDay!)) {
-      return 'pre_cutover_archive_only'
-    }
-  }
-  return null
+  return paidEligibilityHold(version, policy)
 }
 
 const HIGH_PRIORITY_TOPIC_RE =
@@ -169,7 +187,11 @@ export function shouldForceExtract(
   versionSelection: Infer<typeof selection>,
   targetUnresolved?: boolean,
   isFollowup?: boolean,
+  policy?: Pick<BackfillPolicy, 'paidUpcomingOnly' | 'paidSinceDay'>,
 ): boolean {
+  if (policy?.paidUpcomingOnly || policy?.paidSinceDay) {
+    return versionSelection === 'unresolved' || Boolean(targetUnresolved)
+  }
   return (
     versionSelection === 'unresolved' ||
     Boolean(targetUnresolved) ||

@@ -114,6 +114,7 @@ export const modelAttemptState = literals(
   'retry',
   'blocked',
   'held',
+  'held_closed',
   'uncertain',
   'released',
 )

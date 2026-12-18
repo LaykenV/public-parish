@@ -176,6 +176,13 @@ async function lookup(ctx: QueryCtx, intent: ModelIntent) {
     .unique()
   if (!binding) {
     const now = Date.now()
+    const closed = await ctx.db
+      .query('pipelineModelAttempts')
+      .withIndex('by_callKey_and_state', (q) =>
+        q.eq('callKey', callKey).eq('state', 'held_closed'),
+      )
+      .first()
+    if (closed) return closed
     return (
       (await peerAttempt(ctx, intent, now)) ??
       (await sealedSourceAttempt(ctx, intent, now)) ??
@@ -394,7 +401,7 @@ export const resolve = internalMutation({
   args: {
     attemptId: v.id('pipelineModelAttempts'),
     reference: v.string(),
-    decision: literals('retry', 'use_reply'),
+    decision: literals('retry', 'use_reply', 'keep_held'),
     confirmedMicros: v.optional(v.number()),
   },
   returns: v.null(),
@@ -425,43 +432,62 @@ export const resolve = internalMutation({
     const now = Date.now()
     let chargedMicros = row.chargedMicros
     if (row.state === 'uncertain') {
-      if (
-        confirmedMicros === undefined ||
-        !Number.isSafeInteger(confirmedMicros) ||
-        confirmedMicros < 0
-      ) {
-        throw new Error(
-          'Check the provider invoice and supply the confirmed charge.',
-        )
-      }
-      const delta = confirmedMicros - chargedMicros
-      if (log.settledAt === undefined) {
-        // A crash after reservation left no settlement at all.
-        await ctx.runMutation(internal.ai.spendingLedger.settle, {
-          logId: row.logId,
-          outcome: 'network_error',
-          chargedMicros: confirmedMicros,
-          latencyMs: now - row.startedAt,
-          errorDetail: 'Cost confirmed after worker timeout.',
-        })
+      if (decision === 'keep_held') {
+        if (confirmedMicros !== undefined) {
+          throw new Error(
+            'keep_held preserves the full reservation without an invoice confirmation.',
+          )
+        }
+        if (log.settledAt === undefined) {
+          await ctx.runMutation(internal.ai.spendingLedger.settle, {
+            logId: row.logId,
+            outcome: 'network_error',
+            chargedMicros: row.reservedMicros,
+            latencyMs: now - row.startedAt,
+            errorDetail:
+              'Closed conservatively at full reservation without provider invoice.',
+          })
+        }
+        chargedMicros = row.reservedMicros
       } else {
-        // A timeout settled at the full reservation. Record the invoice
-        // adjustment without changing the original outcome or settlement.
-        const allowance = await ctx.db.get(
-          'aiSpendingAllowances',
-          log.allowanceId,
-        )
-        if (!allowance) throw new Error('Missing spending allowance.')
-        await ctx.db.patch('aiSpendingAllowances', allowance._id, {
-          chargedMicros: allowance.chargedMicros + delta,
-          updatedAt: now,
-        })
-        await ctx.db.patch('aiUsageLogs', row.logId, {
-          chargedMicros: confirmedMicros,
-        })
+        if (
+          confirmedMicros === undefined ||
+          !Number.isSafeInteger(confirmedMicros) ||
+          confirmedMicros < 0
+        ) {
+          throw new Error(
+            'Check the provider invoice and supply the confirmed charge.',
+          )
+        }
+        const delta = confirmedMicros - chargedMicros
+        if (log.settledAt === undefined) {
+          // A crash after reservation left no settlement at all.
+          await ctx.runMutation(internal.ai.spendingLedger.settle, {
+            logId: row.logId,
+            outcome: 'network_error',
+            chargedMicros: confirmedMicros,
+            latencyMs: now - row.startedAt,
+            errorDetail: 'Cost confirmed after worker timeout.',
+          })
+        } else {
+          // A timeout settled at the full reservation. Record the invoice
+          // adjustment without changing the original outcome or settlement.
+          const allowance = await ctx.db.get(
+            'aiSpendingAllowances',
+            log.allowanceId,
+          )
+          if (!allowance) throw new Error('Missing spending allowance.')
+          await ctx.db.patch('aiSpendingAllowances', allowance._id, {
+            chargedMicros: allowance.chargedMicros + delta,
+            updatedAt: now,
+          })
+          await ctx.db.patch('aiUsageLogs', row.logId, {
+            chargedMicros: confirmedMicros,
+          })
+        }
+        await changeModelSpend(ctx, row, delta, now, undefined, row.budgetMonth)
+        chargedMicros = confirmedMicros
       }
-      await changeModelSpend(ctx, row, delta, now, undefined, row.budgetMonth)
-      chargedMicros = confirmedMicros
     } else if (confirmedMicros !== undefined) {
       throw new Error('This charge was already known.')
     }
@@ -470,7 +496,12 @@ export const resolve = internalMutation({
       resolvedAt: now,
       settledAt: row.settledAt ?? now,
       resolution: decision + '/' + reference,
-      state: decision === 'retry' ? 'released' : 'cached',
+      state:
+        decision === 'retry'
+          ? 'released'
+          : decision === 'use_reply'
+            ? 'cached'
+            : 'held_closed',
     })
     return null
   },
