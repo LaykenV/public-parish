@@ -40,6 +40,7 @@ import {
   toDiscovery,
 } from './policy'
 import { bindingDigest } from './modelCharges'
+import { writePublication } from './releaseBuild'
 import {
   chatResponse,
   decisionResponse,
@@ -3387,10 +3388,30 @@ describe('tightened backfill scope and archive-only defaults', () => {
     )
     expect(openPub?.slug).toBe(slug)
     expect(openPub?.decision.recordDay).toBe('2026-10-14')
+    expect(openPub?.decision.recordDayCorrection).toMatchObject({
+      previousRecordDay: '2027-10-14',
+      recordDay: '2026-10-14',
+      reason: 'Page 1 minutes header states Wednesday, October 14, 2026',
+    })
     expect(openPub?.citations).toHaveLength(1)
     expect(openPub?.recordText).toContain('OCTOBER 14, 2026')
+    const auditRows = await run.t.run((ctx) =>
+      ctx.db
+        .query('pipelineRecordCorrections')
+        .withIndex('by_generation_and_slug', (q) =>
+          q.eq('generation', gen).eq('slug', slug),
+        )
+        .collect(),
+    )
+    expect(auditRows).toHaveLength(1)
+    expect(auditRows[0]).toMatchObject({
+      previousRecordDay: '2027-10-14',
+      recordDay: '2026-10-14',
+      reviewer: 'operator',
+      originalDigest: 'digest-pm',
+    })
 
-    // Reject second call once recordDay is no longer future-dated
+    // Reject second call once recordDayCorrection is already recorded
     await expect(
       run.t.mutation(internal.pipeline.revertUpdate.correctRecordDay, {
         generation: gen,
@@ -3400,6 +3421,39 @@ describe('tightened backfill scope and archive-only defaults', () => {
         reason: 'Duplicate correction',
       }),
     ).rejects.toThrow('future-dated minutes')
+
+    // Backfill audit + visible correction when recordDay was already fixed in-place
+    // (backed by a future-dated version) and recordDayCorrection is not yet set
+    await run.t.run(async (ctx) => {
+      const pub = (await ctx.db.get('pipelinePublications', openPubId))!
+      await ctx.db.patch('pipelinePublications', openPubId, {
+        decision: { ...pub.decision, recordDayCorrection: undefined },
+      })
+    })
+    const resBackfill = await run.t.mutation(
+      internal.pipeline.revertUpdate.correctRecordDay,
+      {
+        generation: gen,
+        slug,
+        recordDay: '2026-10-14',
+        reviewer: 'operator',
+        reason: 'Backfill visible audit note from page 1 header',
+      },
+    )
+    expect(resBackfill).toMatchObject({
+      previousRecordDay: '2027-10-14',
+      recordDay: '2026-10-14',
+      archived: false,
+      placementsUpdated: 0,
+    })
+    const afterBackfill = await run.t.run((ctx) =>
+      ctx.db.get('pipelinePublications', openPubId),
+    )
+    expect(afterBackfill?.decision.recordDayCorrection).toMatchObject({
+      previousRecordDay: '2027-10-14',
+      recordDay: '2026-10-14',
+      reason: 'Backfill visible audit note from page 1 header',
+    })
 
     // Correct closed old minutes publication: transitions to archived, retains URL & evidence
     const resClosed = await run.t.mutation(
@@ -3433,5 +3487,367 @@ describe('tightened backfill scope and archive-only defaults', () => {
     expect(afterClosed.rel?.visible).toBe(1)
     expect(afterClosed.rel?.archived).toBe(1)
     expect(afterClosed.rel?.channelCount).toBe(2)
+  })
+
+  test('writePublication never restores future minutes recordDay from stale drafts or rebuilds, applies audited corrections for matching digests, and preserves valid upcoming notices', async () => {
+    const run = setup()
+    const todayDay = chicagoDay(Date.now())
+    const gen = 'rebuild-future-minutes-guard'
+
+    await run.t.run(async (ctx) => {
+      const ts = Date.now()
+      const storageId = await ctx.storage.store(
+        new Blob(['test'], { type: 'text/plain' }),
+      )
+      const targetId = await ctx.db.insert('pipelineTargets', {
+        generation: gen,
+        sourceSlug: 'port-manchac',
+        recordKey: 'pm-rec-wb',
+        bodyKey: 'port-manchac',
+        url: 'https://portmanchac.com/wp-content/uploads/2026/11/MINUTES-OCTOBER142026.pdf',
+        firstSeenAt: ts,
+        lastSeenAt: ts,
+      })
+      const makeVersion = (digest: string, kind: 'minutes' | 'agenda', day: string) =>
+        ctx.db.insert('pipelineVersions', {
+          generation: gen,
+          sourceSlug: kind === 'minutes' ? 'port-manchac' : 'east-baton-rouge-parish',
+          targetId,
+          versionKey: 'vk-' + digest,
+          url:
+            kind === 'minutes'
+              ? 'https://portmanchac.com/wp-content/uploads/2026/11/MINUTES-OCTOBER142026.pdf'
+              : 'https://ebr.example.gov/agenda-2027-01-25.pdf',
+          finalUrl:
+            kind === 'minutes'
+              ? 'https://portmanchac.com/wp-content/uploads/2026/11/MINUTES-OCTOBER142026.pdf'
+              : 'https://ebr.example.gov/agenda-2027-01-25.pdf',
+          title:
+            kind === 'minutes'
+              ? 'October 14, 2027 (MINUTES-OCTOBER142026.pdf)'
+              : 'January 25, 2027 Agenda',
+          recordKind: kind,
+          ...(kind === 'agenda' ? { meetingDay: day } : {}),
+          publishedDate: day,
+          selection: 'upcoming',
+          digest,
+          storageId,
+          contentType: 'application/pdf',
+          bytes: 4,
+          fetchedAt: ts,
+        })
+      const staleMinVerId = await makeVersion('digest-pm-orig', 'minutes', '2027-10-14')
+      const changedMinVerId = await makeVersion('digest-pm-new', 'minutes', '2027-10-14')
+      const agendaVerId = await makeVersion('digest-ebr-agenda', 'agenda', '2027-01-25')
+
+      const readingId = await ctx.db.insert('pipelineReadings', {
+        generation: gen,
+        versionId: staleMinVerId,
+        readerVersion: READER_VERSION,
+        startedAt: ts,
+        complete: true,
+        totalPages: 1,
+        pages: 1,
+        totalItems: 1,
+        items: 1,
+        queuedThrough: 1,
+        issues: [],
+        sealedAt: ts,
+      })
+      const itemId = await ctx.db.insert('pipelineItems', {
+        generation: gen,
+        readingId,
+        ordinal: 1,
+        label: 'Item 1',
+        kind: 'item',
+        itemKey: 'wb-item-1',
+        fingerprint: 'wb-fp-1',
+        status: 'ready',
+        disposition: 'verified',
+        evidence: 'REGULAR MEETING WEDNESDAY, OCTOBER 14, 2026 9:00AM',
+        itemText: 'REGULAR MEETING WEDNESDAY, OCTOBER 14, 2026 9:00AM',
+        digest: 'wb-ev-digest',
+        spans: [{ page: 1, start: 0, end: 48, role: 'item' }],
+        issues: [],
+      })
+      const draftId = await ctx.db.insert('pipelineDrafts', {
+        generation: gen,
+        mode: 'backfill',
+        itemId,
+        versionId: staleMinVerId,
+        matterKey: 'pm-matter-open',
+        eventKey: 'pm-event-open',
+        jurisdictionSlug: 'tangipahoa-parish',
+        status: 'verified',
+        verifiedAt: ts,
+        searchText: 'Port drainage update',
+        receipt: {
+          jurisdictionSlug: 'tangipahoa-parish',
+          category: 'coastal_infra',
+          headline: 'Port drainage and paving hit 60% design',
+          plainEnglishSummary: 'On October 14, 2026, GIS Engineering updated the port.',
+          tldrBullets: ['60% design complete'],
+          moneyImpact: { summary: 'No dollar amount stated.' },
+          whoIsAffected: 'Port commission and tenant.',
+          status: 'ongoing',
+          nextDeadline: { action: 'Cost estimate due at next meeting' },
+          citizenHeatScore: 58,
+          heatSignals: ['infrastructure_project'],
+          heatReason: 'Infrastructure project.',
+          heatModelScore: 58,
+          heatModelSignals: ['infrastructure_project'],
+          videoBrief: { hook: 'Port drainage update', beats: [] },
+          reviewState: 'verified',
+          extractionModel: 'test',
+          reviewModel: 'test',
+          reviewNotes: 'ok',
+          promptVersions: { extraction: 'v1', review: 'v1' },
+          searchText: 'Port drainage update',
+          citations: [
+            {
+              url: 'https://portmanchac.com/wp-content/uploads/2026/11/MINUTES-OCTOBER142026.pdf',
+              pageOrSection: 'Page 2',
+              quote: '60% design',
+            },
+          ],
+        },
+      })
+      const insertOpenFollowup = (matterKey: string, eventKey: string) =>
+        ctx.db.insert('historyFollowups', {
+          generation: gen,
+          matterKey,
+          eventKey,
+          sourceSlug: 'port-manchac',
+          listingKey: 'port-manchac:1',
+          state: 'open',
+          expected: 'next_action',
+          dueAt: ts,
+          token: 'tok-' + matterKey,
+          anchorDay: todayDay,
+          attempts: 0,
+          failures: 0,
+        })
+      await insertOpenFollowup('pm-matter-open', 'pm-event-open')
+      await insertOpenFollowup('pm-matter-corrected', 'pm-event-corrected')
+      await insertOpenFollowup('pm-matter-changed-digest', 'pm-event-corrected')
+      await insertOpenFollowup('pm-matter-live-update', 'pm-event-live-update')
+
+      const relId = await ctx.db.insert('pipelineReleases', {
+        generation: gen,
+        state: 'building',
+        rehearsal: false,
+        phase: 'records',
+        assessed: 0,
+        claims: 0,
+        unresolved: 0,
+        day: todayDay,
+        startedAt: ts,
+        cursor: null,
+        problems: [],
+        through: ts,
+        scanned: 0,
+        visible: 0,
+        archived: 0,
+        skipped: 0,
+        digest: 'init',
+        sourceSlugs: [],
+        channelCount: 0,
+        overview: {
+          capped: false,
+          sources: 0,
+          cells: [],
+          places: [],
+          trackers: [],
+        },
+      })
+      const rel = (await ctx.db.get('pipelineReleases', relId))!
+      const staleMinVer = (await ctx.db.get('pipelineVersions', staleMinVerId))!
+      const changedMinVer = (await ctx.db.get('pipelineVersions', changedMinVerId))!
+      const agendaVer = (await ctx.db.get('pipelineVersions', agendaVerId))!
+      const itemDoc = (await ctx.db.get('pipelineItems', itemId))!
+      const draftDoc = (await ctx.db.get('pipelineDrafts', draftId))!
+
+      const makeCurrent = (opts: {
+        version: typeof staleMinVer
+        matterKey: string
+        eventKey: string
+        recordKind: 'minutes' | 'agenda'
+        status?: 'ongoing' | 'upcoming_vote'
+        deadlineDate?: string
+        jurisdictionSlug?: 'tangipahoa-parish' | 'east-baton-rouge-parish'
+      }) =>
+        ({
+          version: opts.version,
+          item: itemDoc,
+          draft: draftDoc,
+          matter: {
+            _id: 'fake' as never,
+            _creationTime: ts,
+            generation: gen,
+            matterKey: opts.matterKey,
+            question: 'Question for ' + opts.matterKey,
+          },
+          event: {
+            _id: 'fake' as never,
+            _creationTime: ts,
+            generation: gen,
+            matterKey: opts.matterKey,
+            originalMatterKey: opts.matterKey,
+            eventKey: opts.eventKey,
+            sourceSlug: opts.version.sourceSlug,
+            bodyKey: opts.version.sourceSlug,
+            listingKey: opts.version.sourceSlug + ':0',
+            recordKind: opts.recordKind,
+            action: opts.recordKind === 'agenda' ? 'scheduled' : 'ongoing',
+            headline: 'Headline for ' + opts.matterKey,
+            needsOrder: false,
+            firstSeenAt: ts,
+            verifiedAt: ts,
+            ...(opts.deadlineDate ? { scheduledDate: opts.deadlineDate } : {}),
+          },
+          delivery: {
+            verifiedAt: ts,
+            trackerSlugs: [],
+          },
+          view: {
+            citations: draftDoc.receipt.citations,
+            receipt: {
+              ...draftDoc.receipt,
+              jurisdictionSlug: opts.jurisdictionSlug ?? 'tangipahoa-parish',
+              status: opts.status ?? 'ongoing',
+              nextDeadline: opts.deadlineDate
+                ? { date: opts.deadlineDate, action: 'Vote' }
+                : { action: 'Next meeting' },
+            },
+          },
+        }) as unknown as Parameters<typeof writePublication>[2]
+
+      // 1. Stale open minutes without audited correction: NEVER restores 2027-10-14
+      rel.scanned++
+      const openUnfixedId = await writePublication(
+        ctx,
+        rel,
+        makeCurrent({
+          version: staleMinVer,
+          matterKey: 'pm-matter-open',
+          eventKey: 'pm-event-open',
+          recordKind: 'minutes',
+        }),
+      )
+      expect(openUnfixedId).toBeDefined()
+      const openUnfixed = await ctx.db.get('pipelinePublications', openUnfixedId!)
+      expect(openUnfixed?.decision.recordDay).toBeUndefined()
+      expect(openUnfixed?.citations).toHaveLength(1)
+      expect(openUnfixed?.recordText).toContain('OCTOBER 14, 2026')
+
+      // 2. Stale closed minutes without audited correction: skipped on rebuild, never writes 2027-10-14
+      const skippedBefore = rel.skipped
+      rel.scanned++
+      const closedUnfixedId = await writePublication(
+        ctx,
+        rel,
+        makeCurrent({
+          version: staleMinVer,
+          matterKey: 'pm-matter-closed',
+          eventKey: 'pm-event-closed',
+          recordKind: 'minutes',
+        }),
+      )
+      expect(closedUnfixedId).toBeUndefined()
+      expect(rel.skipped).toBe(skippedBefore + 1)
+
+      // 3. With audited correction matching (matterKey, eventKey, originalDigest): applies 2026-10-14 + visible note
+      await ctx.db.insert('pipelineRecordCorrections', {
+        generation: 'prod-dec1-v3',
+        publicationId: openUnfixedId!,
+        slug: 'decision-pm-matter-corrected',
+        matterKey: 'pm-matter-corrected',
+        eventKey: 'pm-event-corrected',
+        originalDigest: 'digest-pm-orig',
+        previousRecordDay: '2027-10-14',
+        recordDay: '2026-10-14',
+        reviewer: 'operator',
+        reason: 'Page 1 minutes header states Wednesday, October 14, 2026',
+        at: ts,
+      })
+      rel.scanned++
+      const rebuiltCorrectedId = await writePublication(
+        ctx,
+        rel,
+        makeCurrent({
+          version: staleMinVer,
+          matterKey: 'pm-matter-corrected',
+          eventKey: 'pm-event-corrected',
+          recordKind: 'minutes',
+        }),
+      )
+      const rebuiltCorrected = await ctx.db.get(
+        'pipelinePublications',
+        rebuiltCorrectedId!,
+      )
+      expect(rebuiltCorrected?.decision.recordDay).toBe('2026-10-14')
+      expect(rebuiltCorrected?.decision.recordDayCorrection).toMatchObject({
+        previousRecordDay: '2027-10-14',
+        recordDay: '2026-10-14',
+        reason: 'Page 1 minutes header states Wednesday, October 14, 2026',
+      })
+
+      // 4. Different PDF digest does NOT reuse old correction and still refuses 2027-10-14
+      rel.scanned++
+      const diffDigestId = await writePublication(
+        ctx,
+        rel,
+        makeCurrent({
+          version: changedMinVer,
+          matterKey: 'pm-matter-changed-digest',
+          eventKey: 'pm-event-corrected',
+          recordKind: 'minutes',
+        }),
+      )
+      const diffDigest = await ctx.db.get('pipelinePublications', diffDigestId!)
+      expect(diffDigest?.decision.recordDay).toBeUndefined()
+      expect(diffDigest?.decision.recordDayCorrection).toBeUndefined()
+
+      // 4b. Stale live update path (4th `update` arg): never restores 2027-10-14
+      rel.scanned++
+      const liveUpdateId = await writePublication(
+        ctx,
+        rel,
+        makeCurrent({
+          version: staleMinVer,
+          matterKey: 'pm-matter-live-update',
+          eventKey: 'pm-event-live-update',
+          recordKind: 'minutes',
+        }),
+        {
+          publisher: 'prod-live-01',
+          approval: 'test-live-update',
+          acceptedAt: ts,
+          action: 'ongoing',
+        },
+      )
+      const liveUpdatePub = await ctx.db.get('pipelinePublications', liveUpdateId!)
+      expect(liveUpdatePub?.decision.recordDay).toBeUndefined()
+
+      // 5. Positive control: valid upcoming agenda notice preserves 2027-01-25
+      rel.scanned++
+      const agendaPubId = await writePublication(
+        ctx,
+        rel,
+        makeCurrent({
+          version: agendaVer,
+          matterKey: 'ebr-upcoming-jan25',
+          eventKey: 'ebr-event-jan25',
+          recordKind: 'agenda',
+          status: 'upcoming_vote',
+          deadlineDate: '2027-01-25',
+          jurisdictionSlug: 'east-baton-rouge-parish',
+        }),
+      )
+      const agendaPub = await ctx.db.get('pipelinePublications', agendaPubId!)
+      expect(agendaPub?.decision.recordDay).toBe('2027-01-25')
+      expect(agendaPub?.decision.scheduledDate).toBe('2027-01-25')
+      expect(agendaPub?.nextDeadline.date).toBe('2027-01-25')
+    })
   })
 })
