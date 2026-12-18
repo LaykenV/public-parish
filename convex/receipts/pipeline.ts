@@ -7,6 +7,7 @@ import type { ActionCtx } from '../_generated/server'
 import { internalAction } from '../_generated/server'
 import { completeStructured } from '../ai/provider'
 import type { ReasoningEffort } from '../ai/types'
+import { hasPaymentDetails, PAYMENT_HOLD } from '../pipeline/segmentsSensitive'
 import type { ReceiptDraft } from '../validators'
 import { reviewState } from '../validators'
 import { triageDocument } from './triageGate'
@@ -55,8 +56,8 @@ type PipelineDocument = Infer<typeof documentForPipeline>
 // 'low' and 'medium'.
 export const EXTRACTION_REASONING_EFFORT: ReasoningEffort = 'low'
 export const REVIEW_REASONING_EFFORT: ReasoningEffort = 'high'
-const EXTRACTION_MAX_COMPLETION_TOKENS = 24_000
-const REVIEW_MAX_COMPLETION_TOKENS = 16_000
+export const EXTRACTION_MAX_COMPLETION_TOKENS = 24_000
+export const REVIEW_MAX_COMPLETION_TOKENS = 16_000
 
 export const pipelineSummary = v.object({
   status: v.union(
@@ -260,6 +261,8 @@ async function extract(
   | { kind: 'ok'; result: ExtractionResult; modelId: string }
   | { kind: 'failed'; detail: string }
 > {
+  if (hasPaymentDetails(document) || hasPaymentDetails(failed))
+    return { kind: 'failed', detail: PAYMENT_HOLD }
   const fence = randomCode()
   const outcome = await completeStructured({
     ctx,
@@ -323,10 +326,13 @@ export async function reviewAndDecide(
   options: { summaryOptional?: boolean } = {},
 ): Promise<ReviewedDraft> {
   const statements = draftStatements(draft)
-  const draftProblems = checkDraft(draft, document.text).filter(
-    (problem) =>
-      !(options.summaryOptional && problem === EMPTY_SUMMARY_PROBLEM),
-  )
+  const draftProblems =
+    hasPaymentDetails(document) || hasPaymentDetails(draft)
+      ? [PAYMENT_HOLD]
+      : checkDraft(draft, document.text).filter(
+          (problem) =>
+            !(options.summaryOptional && problem === EMPTY_SUMMARY_PROBLEM),
+        )
   const decide = (review: ReviewInput) =>
     decideReviewState({
       draft,
@@ -401,10 +407,26 @@ export function receiptFields(
   extractionModel: string,
   reviewed: ReviewedDraft,
 ) {
-  const { decision } = reviewed
   return {
     sourceId: document.sourceId,
     documentId: document.documentId,
+    ...reviewedFields(document, draft, extractionModel, reviewed),
+  }
+}
+
+// The shadow reader keeps evidence by version and span. Build the same
+// receipt without creating substitute public document or source IDs.
+export function reviewedFields(
+  document: Pick<
+    PipelineDocument,
+    'sourceName' | 'jurisdictionSlug' | 'title' | 'text' | 'url'
+  >,
+  draft: ReceiptDraft,
+  extractionModel: string,
+  reviewed: ReviewedDraft,
+) {
+  const { decision } = reviewed
+  return {
     jurisdictionSlug: document.jurisdictionSlug,
     category: draft.category,
     headline: draft.headline,
@@ -683,6 +705,8 @@ export const repairFlagged = internalAction({
     if (!document)
       return await release('The document or its source is missing.')
 
+    if (hasPaymentDetails(document) || hasPaymentDetails(receipt))
+      return await release(PAYMENT_HOLD)
     const oldDraft = draftFromReceipt(receipt)
     const problems = [
       ...checkDraft(oldDraft, document.text),
@@ -814,6 +838,8 @@ async function backfillSummaryFor(
     }
   }
   const { receipt, document } = found
+  if (hasPaymentDetails(found))
+    return { status: 'rejected', detail: PAYMENT_HOLD }
   const fence = randomCode()
   let summary: string
   try {

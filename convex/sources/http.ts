@@ -25,6 +25,7 @@ export function hostAllowed(url: string, allowedHosts: string[]): boolean {
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       return false
     }
+    if (parsed.username || parsed.password || parsed.port) return false
     const hostname = parsed.hostname.toLowerCase()
     return allowedHosts.some((entry) => {
       const normalized = entry.toLowerCase()
@@ -64,8 +65,10 @@ export async function fetchAllowed(
       redirect: 'manual',
       signal,
     })
+    if (response.status === 304) return { response, finalUrl: current }
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location')
+      await response.body?.cancel().catch(() => {})
       if (!location) {
         throw new Error(`${current} redirected without a Location header.`)
       }
@@ -81,7 +84,9 @@ export async function fetchAllowed(
 
 export class PayloadTooLargeError extends Error {
   constructor(url: string, maxBytes: number) {
-    super(`${url} exceeded the ${Math.round(maxBytes / (1024 * 1024))} MiB download limit.`)
+    super(
+      `${url} exceeded the ${Math.round(maxBytes / (1024 * 1024))} MiB download limit.`,
+    )
     this.name = 'PayloadTooLargeError'
   }
 }

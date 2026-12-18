@@ -138,7 +138,8 @@ async function setup() {
       heatModelScore: 90,
       citations: [
         {
-          quote: 'approved the rate increase',
+          quote:
+            'Residential bills rise by $5 a month starting January 1, 2027.',
           pageOrSection: 'Page 1',
           url: 'https://lpsc.louisiana.gov/docs/oct.pdf',
         },
@@ -624,7 +625,7 @@ describe('reply emails', () => {
         '',
         'Records cited:',
         '',
-        `Parish raises the sales tax\nReceipt: ${PUBLIC}/receipt/s\nOfficial record: https://parish.gov/agenda.pdf`,
+        `Parish raises the sales tax\nReceipt: ${PUBLIC}/receipt/s\nOfficial record: https://parish.gov/agenda.pdf\nReport an error: ${PUBLIC}/receipt/s#correction`,
         '',
         'You asked: "Who pays?"',
         '',
@@ -635,6 +636,36 @@ describe('reply emails', () => {
     expect(email.html).toContain(`href="${PUBLIC}/receipt/s"`)
     expect(email.html).toContain('Read the receipt')
     expect(email.html).toContain('Have a follow-up question?')
+  })
+
+  test('a reply drafted after midnight drops the invitation and keeps the evidence links', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(Date.parse('2026-12-17T06:00:00Z'))
+      const email = askReplyEmail(PUBLIC, 'When is the meeting?', {
+        outcome: 'answered',
+        answer: 'Vote coming. Sign up to speak tonight.',
+        citations: [
+          {
+            ...citation,
+            schedule: {
+              status: 'upcoming_vote',
+              publishedAt: Date.parse('2026-12-15T12:00Z'),
+              nextDeadline: { date: '2026-12-16' },
+            },
+          },
+        ],
+      })
+      for (const body of [email.text, email.html]) {
+        expect(body).toContain('Was scheduled for Dec. 16, 2026')
+        expect(body).toContain('verified the result.')
+        expect(body).toContain(citation.pdfUrl)
+        expect(body).toContain(citation.receiptUrl + '#correction')
+        expect(body).not.toMatch(/Vote coming|Sign up to speak/)
+      }
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   test('a refusal shows no background note', () => {

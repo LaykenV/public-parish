@@ -1,3 +1,8 @@
+import {
+  activeGeneration,
+  releasedBySlug,
+  previousPublication,
+} from '../pipeline/released'
 import type { OutboundId, OutboundStatus } from '@agentmail/convex'
 import { ConvexError, v } from 'convex/values'
 
@@ -75,11 +80,22 @@ export const submit = mutation({
     ) {
       throw reportError('description_bounds')
     }
-    const receipt = await ctx.db
+    const generation = await activeGeneration(ctx)
+    const released = generation
+      ? await releasedBySlug(ctx, generation, args.receiptSlug)
+      : null
+    const old = await ctx.db
       .query('receipts')
       .withIndex('by_slug', (q) => q.eq('slug', args.receiptSlug))
       .unique()
-    if (!receipt || receipt.reviewState !== 'verified') {
+    const receipt =
+      released ??
+      (old?.reviewState === 'verified' && old.publishedAt !== undefined
+        ? old
+        : !old
+          ? await previousPublication(ctx, args.receiptSlug)
+          : null)
+    if (!receipt) {
       throw reportError('receipt')
     }
     const officialUrl = args.officialUrl

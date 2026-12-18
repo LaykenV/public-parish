@@ -1677,3 +1677,97 @@ describe('decision triage gate and tiered routing', () => {
     ])
   })
 })
+
+describe('private payment details in older documents', () => {
+  const mockAccount = '97'.repeat(5)
+  const sensitive = 'Bank account number: ' + mockAccount
+  function providers() {
+    return stubModels({
+      google: extractionReply([cleanDraft()]),
+      openai: reviewReply(supportedReview()),
+      decision: decisionReply('standard', 0.95, 0.01),
+    })
+  }
+  test.each(['off', 'google/gemini-decision-1'])(
+    'holds the full document before truncation, including when triage is %s',
+    async (model) => {
+      vi.stubEnv('MODEL_DECISION_ID', model)
+      const { t, documentId, rows, run } = await setup()
+      const calls = providers()
+      await t.run(async (ctx) =>
+        ctx.db.patch('sourceDocuments', documentId, {
+          extractedText: TEST_DOCUMENT_TEXT + ' '.repeat(120_100) + sensitive,
+        }),
+      )
+      const result = await run()
+      expect(result.status).toBe('failed')
+      expect(result.detail).toContain('Payment details')
+      expect(JSON.stringify(result).includes(mockAccount)).toBe(false)
+      expect(calls).toHaveLength(0)
+      const stored = await rows()
+      expect(stored.receipts).toHaveLength(0)
+      expect(stored.usage).toHaveLength(0)
+      expect(stored.allowance.chargedMicros).toBe(0)
+    },
+  )
+  test('protects existing drafts during review retries, flagged repair and summary backfill', async () => {
+    const { t, run, rows, documentId } = await setup()
+    const calls = providers()
+    const receiptId = (await run()).receipts[0].receiptId
+    const initial = calls.length
+    await t.run(async (ctx) => {
+      await ctx.db.patch('sourceDocuments', documentId, {
+        extractedText: TEST_DOCUMENT_TEXT + '\n' + sensitive,
+      })
+      await ctx.db.patch('receipts', receiptId, {
+        plainEnglishSummary: undefined,
+      })
+    })
+    expect(
+      await t.action(internal.receipts.pipeline.backfillPlainSummary, {
+        receiptId,
+      }),
+    ).toMatchObject({
+      status: 'rejected',
+      detail: expect.stringContaining('Payment details'),
+    })
+    await t.run(async (ctx) =>
+      ctx.db.patch('receipts', receiptId, {
+        reviewState: 'pending',
+        publishedAt: undefined,
+      }),
+    )
+    const retried = await t.action(internal.receipts.pipeline.retryReview, {
+      receiptId,
+    })
+    expect(retried).toMatchObject({
+      status: 'reviewed',
+      reviewState: 'flagged',
+      reviewNotes: expect.stringContaining('Payment details'),
+    })
+    const repair = await t.action(internal.receipts.pipeline.repairFlagged, {
+      receiptId,
+    })
+    expect(repair).toMatchObject({
+      status: 'failed',
+      detail: expect.stringContaining('Payment details'),
+    })
+    expect(JSON.stringify([retried, repair]).includes(mockAccount)).toBe(false)
+    expect(calls.length).toBe(initial)
+    expect((await rows()).usage.length).toBe(initial)
+  })
+  test('a writer cannot pass invented details to another provider or usage log', async () => {
+    const { run, rows } = await setup()
+    const calls = stubModels({
+      google: extractionReply([cleanDraft({ headline: sensitive })]),
+      openai: reviewReply(supportedReview()),
+    })
+    const result = await run()
+    expect(result.status).toBe('failed')
+    const { usage, receipts } = await rows()
+    expect(receipts).toHaveLength(0)
+    expect(usage).toHaveLength(1)
+    expect(JSON.stringify([result, usage]).includes(mockAccount)).toBe(false)
+    expect(calls).toHaveLength(1)
+  })
+})

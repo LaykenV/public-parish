@@ -74,7 +74,7 @@ function checkSummary(checks: Checks | Error | undefined, slug: string) {
     summary,
     check.failed && 'The latest check failed.',
     check.partial && 'We couldn’t finish every part of the latest check.',
-    !check.scheduled && 'Automatic checks are off.',
+    !check.released && !check.scheduled && 'Automatic checks are off.',
   ]
     .filter(Boolean)
     .join(' ')
@@ -108,6 +108,24 @@ export function SourceLookup() {
     return requests
   }, [place, sources.length])
   const { checks }: { checks?: Checks | Error } = useQueries(queries)
+  const published = Array.isArray(checks)
+    ? checks.flatMap((row) =>
+        row.released ? [{ ...row.released, slug: row.slug }] : [],
+      )
+    : []
+  const knownGaps = Array.isArray(checks)
+    ? checks.flatMap((row) =>
+        'gap' in row && row.gap
+          ? [
+              {
+                slug: row.slug,
+                name: ('gapName' in row && row.gapName) || row.slug,
+                reason: row.gap,
+              },
+            ]
+          : [],
+      )
+    : []
   return (
     <div className="mt-5">
       <label className="block font-semibold" htmlFor="source-place">
@@ -140,7 +158,48 @@ export function SourceLookup() {
       </select>
       <div aria-live="polite">
         {place &&
-          (sources.length ? (
+          (published.length ? (
+            <>
+              <ul className="mt-2 divide-y divide-line">
+                {published.map((source) => (
+                  <li className="py-3" key={source.slug}>
+                    <ExternalLink
+                      className="inline-flex items-center gap-1 font-semibold"
+                      href={source.url}
+                    >
+                      {source.name}
+                      <Icon name="arrow" />
+                    </ExternalLink>
+                    <p className="mt-1 text-[15px] text-ink-soft">
+                      {checkSummary(checks, source.slug)}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-2 border-l-2 border-violet-line pl-3 text-ink-soft">
+                These dates cover the published records. We may miss later
+                changes, attachments or minutes. Check the agency site before a
+                hearing.
+              </p>
+              {knownGaps.length > 0 && (
+                <div className="mt-3 border-l-2 border-amber pl-3 text-[15px] text-ink-soft">
+                  <p className="font-semibold text-ink">
+                    Known coverage gaps in {PLACE_LABELS[place]}
+                  </p>
+                  <ul className="mt-1 space-y-1">
+                    {knownGaps.map((item) => (
+                      <li key={item.slug}>
+                        <span className="font-medium text-ink">
+                          {item.name}:
+                        </span>{' '}
+                        {item.reason}.
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </>
+          ) : sources.length ? (
             <ul className="mt-2 divide-y divide-line">
               {sources.map((source) => (
                 <li className="py-3" key={source.slug}>
@@ -185,7 +244,7 @@ export function SourceLookup() {
               State records may still mention the parish.
             </p>
           ))}
-        {place && gaps[place] && (
+        {place && !published.length && gaps[place] && (
           <p className="mt-2 border-l-2 border-violet-line pl-3 text-ink-soft">
             {gaps[place]}
           </p>

@@ -1,3 +1,4 @@
+import { changeReviewVersion } from '../pipeline/reviewVersion'
 import { v } from 'convex/values'
 
 import type { QueryCtx } from '../_generated/server'
@@ -192,6 +193,7 @@ export const apply = internalMutation({
         items,
       }
       if (commit) {
+        await changeReviewVersion(ctx)
         await ctx.db.patch('sourceDocuments', doc._id, { reparsedText: text })
         await ctx.db.patch('receipts', row._id, {
           citations,

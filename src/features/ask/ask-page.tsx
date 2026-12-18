@@ -8,6 +8,8 @@ import { ExternalLink } from '../../components/external-link'
 import { Spinner } from '../../components/spinner'
 import { browserToken, errorMessage } from '../../lib/browser'
 import { PLACE_LABELS } from '../../lib/labels'
+import { answerForDay } from '../../lib/receipt-display'
+import { useChicagoDay } from '../../lib/use-chicago-day'
 import type { AskResult } from '../../lib/types'
 import { plainQuote } from '../receipt/plain-quote'
 import { receiptStartersFor } from '../receipt/receipt-starters'
@@ -31,9 +33,10 @@ function Answer({
   follow?: (focus: Focus) => void
   close?: () => void
 }) {
+  const today = useChicagoDay()
   return (
     <>
-      <p className="ask-answer">{result.answer}</p>
+      <p className="ask-answer">{answerForDay(result, today)}</p>
       {result.outcome === 'answered' && !result.citations.length && (
         <p className="ask-note">{BACKGROUND_NOTE}</p>
       )}
@@ -46,7 +49,7 @@ function Answer({
                 <span>{headline}</span>
                 <Icon name="down" />
               </summary>
-              <blockquote>“{plainQuote(quote)}”</blockquote>
+              {quote && <blockquote>“{plainQuote(quote)}”</blockquote>}
               <div className="ask-links">
                 {slug && (
                   <Link to="/receipt/$slug" params={{ slug }} onClick={close}>
@@ -57,6 +60,16 @@ function Answer({
                   Official record
                   <Icon name="arrow" />
                 </ExternalLink>
+                {slug && (
+                  <Link
+                    to="/receipt/$slug"
+                    params={{ slug }}
+                    hash="correction"
+                    onClick={close}
+                  >
+                    Report an error
+                  </Link>
+                )}
                 {slug && follow && (
                   <button
                     type="button"

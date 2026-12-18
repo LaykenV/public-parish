@@ -1,9 +1,12 @@
 import type { ChatMessage, ReasoningEffort } from '../convex/ai/types'
 import { appearsInRecord } from '../convex/receipts/locators'
+import {
+  classifyTriageAnswers,
+  TRIAGE_QUESTIONS,
+} from '../convex/receipts/triageGate'
 import { checkDraft } from '../convex/receipts/validation'
 import type { ReceiptDraft } from '../convex/validators'
 import type { GateLane, GoldenDocument } from './goldenSet'
-import { TRIAGE_GATE_QUESTIONS } from './prompts'
 
 export type EvalModelId =
   | 'gemini-decision-1'
@@ -268,8 +271,8 @@ export type DecisionCallResult = {
 }
 
 // Direct Gemini Decisions API call (POST /v1beta/decisions).
-// Applies conservative safety floor: never drop a document to archive_only
-// unless has_consequential_impact < 0.30 AND lane === 'archive_only'.
+// Use the same questions and routing as document triage. The separate
+// packet replay exercises item-level overrides for notices and outcomes.
 export async function callGeminiDecision(
   apiKey: string,
   doc: Pick<GoldenDocument, 'sourceName' | 'title' | 'text'>,
@@ -287,7 +290,7 @@ export async function callGeminiDecision(
       body: JSON.stringify({
         model: 'gemini-decision-1',
         input,
-        questions: TRIAGE_GATE_QUESTIONS,
+        questions: TRIAGE_QUESTIONS,
       }),
     },
   )
@@ -310,30 +313,9 @@ export async function callGeminiDecision(
   }
   const hasImpact = body.answers?.has_consequential_impact?.noul ?? null
   const isRoutine = body.answers?.is_routine_or_ceremonial_only?.noul ?? null
-  const rawChoice = body.answers?.lane?.choice
   const impactScore = body.answers?.resident_impact?.score ?? null
 
-  let lane: GateLane =
-    rawChoice === 'high_heat' ||
-    rawChoice === 'standard' ||
-    rawChoice === 'archive_only'
-      ? rawChoice
-      : 'standard'
-
-  // Recall-first safety guard + high-confidence routine override:
-  // - Never skip if p(consequential impact) >= 0.30.
-  // - If p(consequential impact) < 0.25 AND p(routine/ceremonial only) > 0.85
-  //   (e.g. a clean small-district audit with zero findings), route to archive_only.
-  if (lane === 'archive_only' && hasImpact !== null && hasImpact >= 0.3) {
-    lane = 'standard'
-  } else if (
-    hasImpact !== null &&
-    isRoutine !== null &&
-    hasImpact < 0.25 &&
-    isRoutine > 0.85
-  ) {
-    lane = 'archive_only'
-  }
+  const { lane } = classifyTriageAnswers(body.answers ?? {})
 
   const inputTokens =
     body.usage?.total_input_tokens ?? body.usageMetadata?.inputTokenCount ?? 0

@@ -2,6 +2,7 @@ import { internal } from '../_generated/api'
 import type { Id } from '../_generated/dataModel'
 import type { ActionCtx } from '../_generated/server'
 import { env } from '../_generated/server'
+import type { ModelIntent } from '../pipeline/modelSchema'
 import type {
   AiCallOutcome,
   AiPurpose,
@@ -52,6 +53,7 @@ export type CallLabel = {
   role: ModelRole
   purpose: AiPurpose
   documentId?: Id<'sourceDocuments'>
+  pipeline?: ModelIntent
 }
 
 export async function reserveModelCall(
@@ -183,14 +185,37 @@ export async function settleModelCall(
   ctx: ActionCtx,
   logId: Id<'aiUsageLogs'>,
   settlement: Settlement,
+  journal?: { reply: unknown },
 ): Promise<void> {
-  const charge = chargeFor(settlement)
   const usage = settlement.usage
-  const detail = [settlement.errorDetail, charge.note]
+  // Missing token counts on the decisions endpoint historically read as
+  // zero. An item run must hold the reservation until the cost is known.
+  const missingUsage =
+    journal &&
+    !settlement.noInference &&
+    (!usage?.promptTokens ||
+      usage.promptTokens < 0 ||
+      (usage.completionTokens ?? 0) < 0) &&
+    validReportedCost(usage) === null
+  const charge = chargeFor(
+    missingUsage ? { ...settlement, usage: null } : settlement,
+  )
+  // A provider error can echo the request. Keep private attempt logs free
+  // of arbitrary response text and cap the cached parsed reply separately.
+  const detail = [journal ? null : settlement.errorDetail, charge.note]
     .filter((part): part is string => part !== null)
     .join(' ')
+  const reply = journal?.reply == null ? null : JSON.stringify(journal.reply)
   await ctx.runMutation(internal.ai.spendingLedger.settle, {
     logId,
+    ...(journal
+      ? {
+          pipelineReply:
+            reply && new TextEncoder().encode(reply).byteLength <= 192_000
+              ? reply
+              : null,
+        }
+      : {}),
     chargedMicros: charge.chargedMicros,
     outcome: settlement.outcome,
     ...(settlement.servedModel === null

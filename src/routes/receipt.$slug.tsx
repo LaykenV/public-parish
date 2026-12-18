@@ -1,3 +1,5 @@
+import { noticeHeadline, receiptDisplay } from '../lib/receipt-display'
+import { chicagoDay } from '../lib/chicago-day'
 import { createFileRoute } from '@tanstack/react-router'
 
 import { api } from '../../convex/_generated/api'
@@ -25,9 +27,14 @@ export const Route = createFileRoute('/receipt/$slug')({
   head: ({ loaderData }) => ({
     meta: [
       {
-        title: loaderData?.receipt
-          ? `${loaderData.receipt.headline} | Public Parish`
-          : 'Receipt | Public Parish',
+        title: loaderData?.receipt?.archive?.notices.length
+          ? 'Updated record | Public Parish'
+          : loaderData?.receipt?.archive ||
+              loaderData?.receipt?.decision?.archived
+            ? 'Archived record | Public Parish'
+            : loaderData?.receipt
+              ? `${noticeHeadline(loaderData.receipt.headline, receiptDisplay(loaderData.receipt, chicagoDay()))} | Public Parish`
+              : 'Receipt | Public Parish',
       },
     ],
   }),

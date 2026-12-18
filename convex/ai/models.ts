@@ -83,6 +83,28 @@ export function providerOf(modelId: string): string {
   return prefix.replace(/^~/, '')
 }
 
+// Stored receipts carry the name returned by the provider. Accept only the
+// exact canonical names and known wire forms, including the Muse free tier.
+// An unknown prefix or suffix cannot establish an independent review.
+export function hasIndependentReview(
+  extraction: string,
+  review: string | undefined,
+): boolean {
+  const writer = [
+    ...SUPPORTED_MODEL_IDS.MODEL_PRIMARY,
+    ...SUPPORTED_MODEL_IDS.MODEL_STANDARD,
+  ].find((id) => {
+    if (extraction === id) return true
+    if (providerOf(id) !== 'google') return false
+    const bare = id.slice('google/'.length)
+    return extraction === bare || extraction === 'models/' + bare
+  })
+  const reviewer = SUPPORTED_MODEL_IDS.MODEL_REVIEW.find(
+    (id) => review === id || review === id + ':free',
+  )
+  return !!writer && !!reviewer && providerOf(writer) !== providerOf(reviewer)
+}
+
 export function routeForModel(
   modelId: PricedModelId,
 ): 'direct_gemini' | 'openrouter' {

@@ -1,3 +1,4 @@
+import { changeReviewVersion } from '../pipeline/reviewVersion'
 import {
   paginationOptsValidator,
   paginationResultValidator,
@@ -165,6 +166,7 @@ export const completeDocument = internalMutation({
       }
     }
     if (publishedVerified) {
+      await changeReviewVersion(ctx)
       await scheduleOverviewRebuild(ctx)
     }
     await ctx.db.patch('sourceDocuments', document._id, {
@@ -254,6 +256,7 @@ export const setPlainSummary = internalMutation({
     ) {
       return false
     }
+    await changeReviewVersion(ctx)
     await ctx.db.patch('receipts', receipt._id, {
       plainEnglishSummary: args.plainEnglishSummary,
       searchText: `${receipt.searchText}\n${args.plainEnglishSummary}`,
@@ -363,6 +366,7 @@ export const applyRetriedReview = internalMutation({
     }
     const document = await ctx.db.get('sourceDocuments', receipt.documentId)
     if (!document) return false
+    await changeReviewVersion(ctx)
     await ctx.db.patch('receipts', receipt._id, {
       reviewState: args.reviewState,
       reviewNotes: args.reviewNotes,
@@ -475,6 +479,7 @@ export const applyRepairedDraft = internalMutation({
       receipt.slug === args.baseSlug || (suffix && /^\d+$/.test(suffix))
         ? receipt.slug
         : await uniqueSlug(ctx, args.baseSlug)
+    await changeReviewVersion(ctx)
     await ctx.db.patch('receipts', receipt._id, {
       // Fields the new draft may leave out must not keep the old value.
       plainEnglishSummary: undefined,

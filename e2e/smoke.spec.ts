@@ -984,7 +984,7 @@ test('landscape alert choices stay reachable above the keyboard', async ({
 }) => {
   await page.setViewportSize({ width: 667, height: 320 })
   await page.goto('/following')
-  await page.getByText('Choose places and trackers').click()
+  await page.getByRole('button', { name: 'Choose places and trackers' }).click()
   const done = page.getByRole('button', { name: 'Done' })
   await expect(done).toBeInViewport({ ratio: 1 })
   await page.setViewportSize({ width: 667, height: 215 })

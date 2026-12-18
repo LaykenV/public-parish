@@ -11,7 +11,7 @@ import {
   emailSubscriberState,
   filmedStatus,
   followCadence,
-  followTargetType,
+  followTargetWith,
   heatSignal,
   inboundEmailOutcome,
   ingestionRunStatus,
@@ -26,13 +26,30 @@ import {
   sourceStatus,
   spendingScope,
   storedCitation,
+  storedFollowWith,
   storedMoneyImpact,
   storedNextDeadline,
   storedVideoBrief,
   trackerRule,
 } from './validators'
 
+import { askArchiveTables } from './pipeline/askArchiveSchema'
+import { releaseReceiptId, releaseTables } from './pipeline/releaseSchema'
+import { liveDeliveryTables } from './pipeline/liveDeliverySchema'
+import { handoffTables } from './pipeline/handoffSchema'
+import { pipelineTables } from './pipeline/tables'
+import { historyTables } from './pipeline/historySchema'
+import { modelTables } from './pipeline/modelSchema'
+
 export default defineSchema({
+  ...pipelineTables,
+  ...askArchiveTables,
+  ...releaseTables,
+  ...handoffTables,
+  ...liveDeliveryTables,
+  ...historyTables,
+  ...modelTables,
+
   // Sources and ingestion
 
   sources: defineTable({
@@ -244,7 +261,8 @@ export default defineSchema({
     coverStorageId: v.optional(v.id('_storage')),
   })
     .index('by_slug', ['slug'])
-    .index('by_featuredRank', ['featuredRank']),
+    .index('by_featuredRank', ['featuredRank'])
+    .index('by_archivedAt_and_slug', ['archivedAt', 'slug']),
 
   // Convex cannot index an array field, so "receipts on this tracker" needs a
   // join row. Rows exist only while the receipt is verified.
@@ -319,13 +337,11 @@ export default defineSchema({
     managementTokenExpiresAt: v.optional(v.number()),
     // The one open email check. A new request replaces it.
     verification: v.optional(
-      v.object({
+      followTargetWith({
         challengeId: v.string(),
         codeHash: v.string(),
         expiresAt: v.number(),
         attempts: v.number(),
-        targetType: followTargetType,
-        targetKey: v.string(),
         cadence: followCadence,
       }),
     ),
@@ -337,14 +353,14 @@ export default defineSchema({
     .index('by_verification_challengeId', ['verification.challengeId'])
     .index('by_state_and_createdAt', ['state', 'createdAt']),
 
-  follows: defineTable({
-    subscriberId: v.id('emailSubscribers'),
-    targetType: followTargetType,
-    targetKey: v.string(),
-    cadence: followCadence,
-    createdAt: v.number(),
-    updatedAt: v.number(),
-  })
+  follows: defineTable(
+    storedFollowWith({
+      subscriberId: v.id('emailSubscribers'),
+      cadence: followCadence,
+      createdAt: v.number(),
+      updatedAt: v.number(),
+    }),
+  )
     .index('by_subscriberId_and_targetType_and_targetKey', [
       'subscriberId',
       'targetType',
@@ -390,7 +406,7 @@ export default defineSchema({
   askLogs: defineTable({
     question: v.string(),
     answer: v.optional(v.string()),
-    receiptIds: v.array(v.id('receipts')),
+    receiptIds: v.array(releaseReceiptId),
     outcome: v.union(
       v.literal('answered'),
       v.literal('no_receipts'),
@@ -447,7 +463,7 @@ export default defineSchema({
   }).index('by_createdAt', ['createdAt']),
 
   sourceProblemReports: defineTable({
-    receiptId: v.id('receipts'),
+    receiptId: releaseReceiptId,
     category: sourceReportCategory,
     submissionHash: v.string(),
     browserHash: v.string(),

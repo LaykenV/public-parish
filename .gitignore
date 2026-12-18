@@ -28,3 +28,6 @@ skills-lock.json
 _wave4*-shots/
 test-results/
 playwright-report/
+
+# Research leads and raw data. Leads are not receipts; keep them out of a public repo.
+research/private/

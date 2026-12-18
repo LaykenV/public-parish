@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest'
 import {
   checkModelConfig,
   costUsd,
+  hasIndependentReview,
   MODEL_COST_USD_PER_1M_TOKENS,
   pricedModelFor,
   providerOf,
@@ -224,4 +225,42 @@ describe('rates', () => {
     ).toBe(false)
     expect(servedModelAllowed('MODEL_REVIEW', 'openrouter', null)).toBe(false)
   })
+})
+
+describe('stored receipt review identity', () => {
+  const muse = 'meta/muse-ember-1.1'
+  test.each(['gemini-4-neon', 'gemini-4-hydrogen'])(
+    'recognizes the exact direct and canonical writer names for %s',
+    (writer) => {
+      for (const name of [writer, 'models/' + writer, 'google/' + writer]) {
+        expect(hasIndependentReview(name, muse)).toBe(true)
+        expect(hasIndependentReview(name, muse + ':free')).toBe(true)
+      }
+      expect(providerOf(writer)).toBe('')
+    },
+  )
+  test.each([
+    ['', muse],
+    ['gemini-4-neon', undefined],
+    ['gemini-4-neon', ''],
+    ['gemini-decision-1', muse],
+    ['google/gemini-decision-1', muse],
+    ['gemini-4-neon-20261217', muse],
+    ['gemini-4-neon-extra', muse],
+    ['models/google/gemini-4-neon', muse],
+    ['other/gemini-4-hydrogen', muse],
+    ['gemini-4-neon', 'google/gemini-4-hydrogen'],
+    ['gemini-4-neon', 'other/review'],
+    ['unknown/provider', muse],
+    ['gemini-4-neon', muse + ':other'],
+    ['gemini-4-neon', muse + ':free:extra'],
+    ['gemini-4-neon', muse + '-20261217'],
+    [muse, 'google/gemini-4-neon'],
+    [muse, muse],
+  ] as const)(
+    'rejects unknown or misplaced models %s and %s',
+    (writer, reviewer) => {
+      expect(hasIndependentReview(writer, reviewer)).toBe(false)
+    },
+  )
 })

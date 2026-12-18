@@ -5,12 +5,16 @@ import type { Doc } from './_generated/dataModel'
 import type { QueryCtx } from './_generated/server'
 import { query } from './_generated/server'
 import schema from './schema'
+import { activeGeneration, releasedTracker } from './pipeline/released'
 
-// A tracker as pages see it: the row plus a URL for its stored cover, when
-// it has one. Seeded trackers use the art in public/trackers instead.
-const publicTracker = schema.doc('trackers').extend({
-  coverUrl: v.optional(v.string()),
-})
+// Old rows can hold a mixed dollar sum, an expired vote label and a
+// milestone without a machine-readable day. Pages use dated receipts.
+const publicTracker = schema
+  .doc('trackers')
+  .omit('totalDollarsLabel', 'statusLabel', 'nextMilestone')
+  .extend({
+    coverUrl: v.optional(v.string()),
+  })
 
 type PublicTracker = Infer<typeof publicTracker>
 
@@ -18,9 +22,24 @@ async function withCover(
   ctx: QueryCtx,
   tracker: Doc<'trackers'>,
 ): Promise<PublicTracker> {
-  if (tracker.coverStorageId === undefined) return tracker
-  const coverUrl = await ctx.storage.getUrl(tracker.coverStorageId)
-  return coverUrl === null ? tracker : { ...tracker, coverUrl }
+  const {
+    totalDollarsLabel: _total,
+    statusLabel: _status,
+    nextMilestone: _milestone,
+    ...view
+  } = tracker
+  const generation = await activeGeneration(ctx)
+  if (generation) {
+    const latest = (await releasedTracker(ctx, generation, view.slug, 1)).at(0)
+    // Never surface an old rollup or infer a total across new events.
+    view.summaryPlainEnglish =
+      latest?.plainEnglishSummary ??
+      latest?.headline ??
+      'No verified update is available for this tracker.'
+  }
+  if (view.coverStorageId === undefined) return view
+  const coverUrl = await ctx.storage.getUrl(view.coverStorageId)
+  return coverUrl === null ? view : { ...view, coverUrl }
 }
 
 // Featured trackers for the home strip, lowest rank first. Trackers without a
@@ -35,7 +54,14 @@ export const featured = query({
       .take(6)
     const views = []
     for (const row of rows) {
-      if (row.archivedAt === undefined) views.push(await withCover(ctx, row))
+      if (row.archivedAt !== undefined) continue
+      const generation = await activeGeneration(ctx)
+      if (
+        generation &&
+        !(await releasedTracker(ctx, generation, row.slug, 1)).length
+      )
+        continue
+      views.push(await withCover(ctx, row))
     }
     return views
   },

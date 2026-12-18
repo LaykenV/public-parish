@@ -70,6 +70,7 @@ function recordText(
     ...bullets.map((bullet) => `- ${bullet}`),
     `Read the receipt: ${record.receiptUrl}`,
     record.sourceUrl && `Official record: ${record.sourceUrl}`,
+    `Report an error: ${record.receiptUrl}#correction`,
   ]
     .filter(Boolean)
     .join('\n')

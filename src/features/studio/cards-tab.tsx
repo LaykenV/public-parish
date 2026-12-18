@@ -3,6 +3,7 @@ import { useQuery } from 'convex/react'
 import { useEffect, useId, useRef, useState } from 'react'
 
 import { api } from '../../../convex/_generated/api'
+import { useChicagoDay } from '../../lib/use-chicago-day'
 import {
   canvasToPng,
   cardFromReceipt,
@@ -18,6 +19,7 @@ export function CardsTab({ slug }: { slug?: string }) {
   const [trackerSlug, setTrackerSlug] = useState<string | null>(null)
   const navigate = useNavigate({ from: '/studio' })
   const id = useId()
+  const today = useChicagoDay()
   const searched = useQuery(
     api.receipts.public.search,
     kind === 'receipt' && text.trim() ? { text } : 'skip',
@@ -38,13 +40,17 @@ export function CardsTab({ slug }: { slug?: string }) {
   )
   const receipts = text.trim() ? searched : latest?.page
   const tracker = trackers?.find((item) => item.slug === trackerSlug)
+  const linked = useQuery(
+    api.receipts.public.byTracker,
+    kind === 'tracker' && tracker ? { trackerSlug: tracker.slug } : 'skip',
+  )
   const card: ShareCardData | null =
     kind === 'receipt'
       ? receipt
-        ? cardFromReceipt(receipt)
+        ? cardFromReceipt(receipt, today)
         : null
-      : tracker
-        ? cardFromTracker(tracker)
+      : tracker && linked
+        ? cardFromTracker(tracker, linked, today)
         : null
   const name = kind === 'receipt' ? slug : trackerSlug
 

@@ -75,6 +75,11 @@ export function FollowingPage({
 }) {
   const trackers = useQuery(api.trackers.featured)
   const overview = useQuery(api.receipts.public.overview)
+  const live =
+    useQuery(
+      api.email.matterPublic.alertsEnabled,
+      overview?.hasQuestions ? {} : 'skip',
+    ) === true
   const [picks, setPicks] = useState<Array<FollowTarget>>(() => {
     const initial: Array<FollowTarget> = []
     if (place) initial.push({ targetType: 'jurisdiction', targetKey: place })
@@ -146,7 +151,7 @@ export function FollowingPage({
         preferences={
           <>
             <p className="lede mt-3">
-              Choose what to follow and how often we email you.
+              Pick what to follow and how often we email you.
             </p>
             <section className="mt-7">
               <h2 className="mb-3 text-lg font-bold tracking-tight">
@@ -219,6 +224,19 @@ export function FollowingPage({
           </>
         }
       />
+      {overview?.hasQuestions && (
+        <section className="mt-8 border-t border-line pt-5">
+          <h2 className="text-lg font-bold tracking-tight">
+            Following a question
+          </h2>
+          <p className="mt-2 text-ink-soft">
+            Look for “Follow this question” on a receipt to choose date changes,
+            outcomes or corrections.
+            {!live &&
+              ' Question alerts are paused. You can save your choices now.'}
+          </p>
+        </section>
+      )}
     </div>
   )
 }

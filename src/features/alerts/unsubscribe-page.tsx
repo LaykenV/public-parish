@@ -57,8 +57,9 @@ export function UnsubscribePage({ token }: { token: string }) {
       ) : (
         <>
           <p className="lede mt-4">
-            This removes every place and tracker you follow. You’ll stop getting
-            instant alerts and the Monday roundup.
+            This removes every question, place and tracker you follow. You’ll
+            stop getting instant alerts and the Monday roundup. Saved receipts
+            stay on this device.
           </p>
           <button
             className="btn btn-primary mt-8 w-full sm:w-auto"

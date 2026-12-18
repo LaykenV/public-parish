@@ -1,0 +1,558 @@
+{
+  "asOfDay": "2026-12-17",
+  "unknownPostingTimes": "These records date meetings and bid openings. None establishes the first public posting time.",
+  "documents": {
+    "novAgenda": {
+      "body": "Louisiana State Bond Commission",
+      "kind": "agenda",
+      "date": "2026-11-19",
+      "url": "https://d75eaf97-927f-4665-8e3c-5a161d28c0c0.usrfiles.com/ugd/d75eaf_302d5b69a4a3411d8467bd66ee48c42c.pdf",
+      "sha256": "551b9102190c151b742456c10412e6e2bfa50c32bed0f58e84e1cb85f4052db9",
+      "units": 8,
+      "ocrSha256": "2c0b1936def382bfb8716e678239568ada6e54cb76ecdeb0d29c52291388f7c9"
+    },
+    "novMinutes": {
+      "body": "Louisiana State Bond Commission",
+      "kind": "minutes",
+      "date": "2026-11-19",
+      "url": "https://a2512024-04cd-4079-91b4-8eaf7bc8a39f.usrfiles.com/ugd/a25120_378457413cab467e90417fb0165f4a62.pdf",
+      "sha256": "fbf5dcd7ade2616d2477bbf3a03df9afa9a808486b9d48e80b4fdbd913f623a8",
+      "units": 2
+    },
+    "novRescission": {
+      "body": "Louisiana State Bond Commission",
+      "kind": "certificate",
+      "date": "2026-11-19",
+      "url": "https://d75eaf97-927f-4665-8e3c-5a161d28c0c0.usrfiles.com/ugd/d75eaf_036bb97dcd24481db46bd84a0c573fdc.pdf",
+      "sha256": "2a725d5e2d8aebdf922720034ab094dcdc1f778c1e0829bb057d6b78b39afc74",
+      "units": 3,
+      "ocrSha256": "5011f4c15820a9c7643bcf9c041a621731db70021150ee26faa20cd6e6dd651a"
+    },
+    "decAgenda": {
+      "body": "Louisiana State Bond Commission",
+      "kind": "agenda",
+      "date": "2026-12-10",
+      "url": "https://a2512024-04cd-4079-91b4-8eaf7bc8a39f.usrfiles.com/ugd/a25120_0103ba97c34b4851a11d7bafe296ccd7.pdf",
+      "sha256": "390104f84e518fad1ed8c3a7103e618b16e2b5a2bc559278a11b0a12f07b0124",
+      "units": 3
+    },
+    "decMinutes": {
+      "body": "Louisiana State Bond Commission",
+      "kind": "minutes",
+      "date": "2026-12-10",
+      "url": "https://d765c587-fcfb-4cfd-afbd-2309d4554377.usrfiles.com/ugd/d765c5_678c3054772942d89b0073cc6458fe13.pdf",
+      "sha256": "1f39686ce9aaf36250752870c4177e594b3ff224e2b64e10f3042be4e8abcece",
+      "units": 2
+    },
+    "octCredit": {
+      "body": "Louisiana State Bond Commission",
+      "kind": "certificate",
+      "date": "2026-10-15",
+      "url": "https://a2512024-04cd-4079-91b4-8eaf7bc8a39f.usrfiles.com/ugd/a25120_79c8acbbcaaa4752bac958fe9c68eee5.pdf",
+      "sha256": "ea1709719943155202c136465018853f2371e39cb77985412c073751fbe02b8f",
+      "units": 6
+    },
+    "bids": {
+      "body": "Louisiana Department of Transportation and Development",
+      "kind": "tabulation",
+      "date": "2026-11-18",
+      "url": "https://wwwapps.dotd.la.gov/engineering/lettings/bidstabs/bthq20261118.aspx",
+      "sha256": "247cb2224127941d9998345dd08665ff9743679eeebff1c535d8d80eeaec45f3",
+      "units": 2
+    },
+    "pine": {
+      "body": "Louisiana Department of Transportation and Development",
+      "kind": "tabulation",
+      "date": "2026-11-18",
+      "url": "https://wwwapps.dotd.la.gov/engineering/lettings/bidstabs/tabulations/btitems.aspx?LetId=20261118&propid=H.014470.6",
+      "sha256": "dda2734b26ff333fc4468dd7feeeaecf570a5e9a473d3c0247306cbf7c00a331",
+      "units": 2
+    },
+    "natchitoches": {
+      "body": "Louisiana Department of Transportation and Development",
+      "kind": "tabulation",
+      "date": "2026-11-18",
+      "url": "https://wwwapps.dotd.la.gov/engineering/lettings/bidstabs/tabulations/btitems.aspx?LetId=20261118&propid=H.014350.6",
+      "sha256": "8bdf0ac683750a2776d8dc9234feecdf55a72ac285fb78de77eee68053bcefe4",
+      "units": 2
+    }
+  },
+  "targets": [
+    {
+      "parish": "ascension-parish",
+      "caseId": "L26-328",
+      "matter": "sbc-l26-328",
+      "stage": "ballot_authorized",
+      "action": "The commission cleared an April 17, 2027 vote on a 5-mill road lighting tax for District 7 in Ascension Parish.",
+      "unverified": "The election result remains unknown. Check the official results after April 17, 2027.",
+      "decision": {
+        "source": "novMinutes",
+        "locator": "Page 1, election items 3 through 27",
+        "quote": "Items 3 through 27 were approved."
+      },
+      "effect": {
+        "role": "service_area",
+        "source": "novAgenda",
+        "locator": "Page 1, item 3",
+        "quote": "3. L26-328 - Ascension Parish Council, Road Lighting District No. 7 - 5.0 mills tax, 10 years, 2027-2036"
+      },
+      "support": [
+        {
+          "source": "novMinutes",
+          "locator": "Page 1, election date",
+          "quote": "Items 3 through 27, Local Governmental Units - Elections (April 17, 2027)."
+        }
+      ]
+    },
+    {
+      "parish": "bossier-parish",
+      "caseId": "576769",
+      "matter": "sbc-act4-2026-576769",
+      "stage": "credit_rescinded",
+      "action": "The commission cut the Jimmie Davis Bridge project’s line of credit in Bossier Parish by $6 million.",
+      "unverified": "The record does not establish a change to the bridge construction schedule.",
+      "decision": {
+        "source": "novRescission",
+        "locator": "Page 2, certificate",
+        "quote": "Rescission of a Line of Credit is hereby approved at its meeting on November 19, 2026"
+      },
+      "effect": {
+        "role": "site",
+        "source": "novRescission",
+        "locator": "Page 3, Exhibit A, project 576769, parish column",
+        "quote": "Bossier 56,364,853 6,000,000"
+      },
+      "support": [
+        {
+          "source": "novRescission",
+          "locator": "Page 3, Exhibit A, project 576769",
+          "quote": "576769 07-270 ADMINISTRATION Jimmie Davis Bridge Rehabilitation and Lighting"
+        },
+        {
+          "source": "novMinutes",
+          "locator": "Page 2, lines of credit",
+          "quote": "Items 51 through 53 were approved."
+        },
+        {
+          "source": "novAgenda",
+          "locator": "Page 5, item 52",
+          "quote": "52. Priority 1 - Rescission of Cash Lines of Credit - State Projects"
+        }
+      ]
+    },
+    {
+      "parish": "calcasieu-parish",
+      "caseId": "L26-349",
+      "matter": "sbc-l26-349",
+      "stage": "ballot_authorized",
+      "action": "The commission cleared an April 17, 2027 vote on up to $84 million in school bonds for District 33 in Calcasieu Parish.",
+      "unverified": "The election result remains unknown. Check the official results after April 17, 2027.",
+      "decision": {
+        "source": "novMinutes",
+        "locator": "Page 1, election items 3 through 27",
+        "quote": "Items 3 through 27 were approved."
+      },
+      "effect": {
+        "role": "service_area",
+        "source": "novAgenda",
+        "locator": "Page 1, item 6",
+        "quote": "6. L26-349 - Calcasieu Parish School Board, School District No. 33 - Not exceeding $84,000,000 General Obligation Bonds"
+      },
+      "support": [
+        {
+          "source": "novMinutes",
+          "locator": "Page 1, election date",
+          "quote": "Items 3 through 27, Local Governmental Units - Elections (April 17, 2027)."
+        }
+      ]
+    },
+    {
+      "parish": "east-baton-rouge-parish",
+      "caseId": "L26-345",
+      "matter": "sbc-l26-345",
+      "stage": "ballot_authorized",
+      "action": "The commission cleared an April 17, 2027 vote on a 5-mill fire protection tax for District 6 in East Baton Rouge Parish.",
+      "unverified": "The election result remains unknown. Check the official results after April 17, 2027.",
+      "decision": {
+        "source": "novMinutes",
+        "locator": "Page 1, election items 3 through 27",
+        "quote": "Items 3 through 27 were approved."
+      },
+      "effect": {
+        "role": "service_area",
+        "source": "novAgenda",
+        "locator": "Page 1, item 10",
+        "quote": "10. L26-345 - East Baton Rouge Parish, Fire Protection District No. 6 - 5.0 mills tax, 10 years, 2027-2036"
+      },
+      "support": [
+        {
+          "source": "novMinutes",
+          "locator": "Page 1, election date",
+          "quote": "Items 3 through 27, Local Governmental Units - Elections (April 17, 2027)."
+        }
+      ]
+    },
+    {
+      "parish": "lafayette-parish",
+      "caseId": "H.014470.6",
+      "matter": "dotd-h-014470-6",
+      "stage": "low_bid",
+      "action": "DOTD listed a low bid of $624,287.56 for sidewalks on E. Pine Street in Lafayette Parish.",
+      "unverified": "The letting date is known. Check for a dated award or signed contract. The bid table gives no payment record.",
+      "decision": {
+        "source": "bids",
+        "locator": "Section 2, proposal H.014470.6, low bidder",
+        "quote": "Low Bidder:Progressive Construction Co., LLC Amount:$624,287.56"
+      },
+      "effect": {
+        "role": "site",
+        "source": "pine",
+        "locator": "Section 2, proposal and parish",
+        "quote": "Proposal:H.014470.6 Parish:Lafayette Description:E. PINE STREET SIDEWALKS"
+      },
+      "support": [
+        {
+          "source": "pine",
+          "locator": "Section 2, first-ranked construction bid",
+          "quote": "Progressive Construction Co., LLC $624,287.56"
+        },
+        {
+          "source": "bids",
+          "locator": "Section 2, proposal H.014470.6",
+          "quote": "Proposal:H.014470.6 Parish(es):Lafayette Description:E. PINE STREET SIDEWALKS"
+        }
+      ]
+    },
+    {
+      "parish": "lafayette-parish",
+      "caseId": "578664",
+      "matter": "sbc-act4-2026-578664",
+      "stage": "credit_approved",
+      "action": "The commission approved a $1 million line of credit to restore Holy Rosary Institute in Lafayette Parish.",
+      "unverified": "The credit approval does not show a payment or the start of construction.",
+      "decision": {
+        "source": "octCredit",
+        "locator": "Page 1, Priority 2 certificate",
+        "quote": "lines of credit are hereby granted and approved at its meeting on October 15, 2026"
+      },
+      "effect": {
+        "role": "site",
+        "source": "octCredit",
+        "locator": "Page 6, Exhibit A, project 578664",
+        "quote": "Holy Rosary Institute, Planning, Construction, and Restoration Lafayette 1,000,000 1,000,000"
+      },
+      "support": [
+        {
+          "source": "octCredit",
+          "locator": "Page 6, project identifier",
+          "quote": "578664 50-NYS HOLY ROSARY REDEVELOPMENT"
+        }
+      ]
+    },
+    {
+      "parish": "livingston-parish",
+      "caseId": "S26-031",
+      "matter": "sbc-s26-031",
+      "stage": "bonds_authorized",
+      "action": "The commission approved up to $50 million in mortgage bonds for the Capital Area Finance Authority. The home loan program serves Livingston and other parishes.",
+      "unverified": "The record gives no Livingston share, bond sale or individual loan decision.",
+      "decision": {
+        "source": "decMinutes",
+        "locator": "Page 2, item 18",
+        "quote": "Item 18 was approved."
+      },
+      "effect": {
+        "role": "service_area",
+        "source": "decAgenda",
+        "locator": "Page 2, item 18, home loan area",
+        "quote": "parishes of CAFA (Parishes of Ascension, East Baton Rouge, East Feliciana, Iberville, Livingston, Pointe Coupee"
+      },
+      "support": [
+        {
+          "source": "decAgenda",
+          "locator": "Page 2, item 18, proposed cap",
+          "quote": "18. S26-031 - Capital Area Finance Authority - Not exceeding $50,000,000 Single Family Mortgage Revenue Bonds"
+        }
+      ]
+    },
+    {
+      "parish": "orleans-parish",
+      "caseId": "L26-308A",
+      "matter": "sbc-l26-308",
+      "stage": "partial_approval",
+      "action": "The Orleans Parish School Board requested up to $50 million for operating expenses. The commission approved $30 million and asked the board to return in December for the remaining $20 million.",
+      "unverified": "The vote does not show how much the board borrowed. See the separate December withdrawal.",
+      "decision": {
+        "source": "novMinutes",
+        "locator": "Page 1, item 29, limited amount",
+        "quote": "approval of Item 29, for $30,000,000 and the entity return in December for the remaining $20,000,000"
+      },
+      "effect": {
+        "role": "service_area",
+        "source": "novAgenda",
+        "locator": "Page 3, item 29",
+        "quote": "29. L26-308A - Orleans Parish School Board - Not exceeding $50,000,000 Revenue Anticipation Notes"
+      },
+      "support": [
+        {
+          "source": "novMinutes",
+          "locator": "Page 1, item 29, disposition",
+          "quote": "without objection, the Item was approved."
+        },
+        {
+          "source": "novAgenda",
+          "locator": "Page 3, item 29, purpose",
+          "quote": "mature no later than June 25, 2027, operating expenses."
+        }
+      ]
+    },
+    {
+      "parish": "orleans-parish",
+      "caseId": "L26-308B",
+      "matter": "sbc-l26-308",
+      "stage": "withdrawn",
+      "action": "The Orleans Parish School Board’s request for the remaining $20 million was withdrawn at the December meeting.",
+      "unverified": "A later request or loan would need its own record. The withdrawal concerns only the remaining amount.",
+      "decision": {
+        "source": "decMinutes",
+        "locator": "Page 1, item 13",
+        "quote": "Item 13 was being withdrawn at the meeting."
+      },
+      "effect": {
+        "role": "service_area",
+        "source": "decAgenda",
+        "locator": "Page 2, item 13",
+        "quote": "13. L26-308B - Orleans Parish School Board - Not exceeding $20,000,000 Revenue Anticipation Notes"
+      },
+      "support": [
+        {
+          "source": "novMinutes",
+          "locator": "Page 1, item 29, return for balance",
+          "quote": "return in December for the remaining $20,000,000"
+        }
+      ]
+    },
+    {
+      "parish": "ouachita-parish",
+      "caseId": "H.014350.6",
+      "matter": "dotd-h-014350-6",
+      "stage": "low_bid",
+      "action": "DOTD listed a low bid of $1,888,957.64 for Old Natchitoches Road from Thomas to Stella in Ouachita Parish.",
+      "unverified": "The letting date is known. Check for a dated award or signed contract. The bid table gives no payment record.",
+      "decision": {
+        "source": "bids",
+        "locator": "Section 2, proposal H.014350.6, low bidder",
+        "quote": "Low Bidder:Diamond B Construction Co., L.L.C. Amount:$1,888,957.64"
+      },
+      "effect": {
+        "role": "site",
+        "source": "natchitoches",
+        "locator": "Section 2, proposal and parish",
+        "quote": "Proposal:H.014350.6 Parish:Ouachita Description:OLD NATCHITOCHES RD: THOMAS - STELLA"
+      },
+      "support": [
+        {
+          "source": "natchitoches",
+          "locator": "Section 2, first-ranked construction bid",
+          "quote": "Diamond B Construction Co., L.L.C. $1,888,957.64"
+        },
+        {
+          "source": "bids",
+          "locator": "Section 2, proposal H.014350.6",
+          "quote": "Proposal:H.014350.6 Parish(es):Ouachita Description:OLD NATCHITOCHES RD: THOMAS - STELLA"
+        }
+      ]
+    },
+    {
+      "parish": "ouachita-parish",
+      "caseId": "578143",
+      "matter": "sbc-act4-2026-578143",
+      "stage": "credit_approved",
+      "action": "The commission approved an $845,000 line of credit for drainage and road work in Millhaven Estates in Ouachita Parish.",
+      "unverified": "The credit approval does not show a payment or the start of construction.",
+      "decision": {
+        "source": "octCredit",
+        "locator": "Page 1, Priority 2 certificate",
+        "quote": "lines of credit are hereby granted and approved at its meeting on October 15, 2026"
+      },
+      "effect": {
+        "role": "site",
+        "source": "octCredit",
+        "locator": "Page 5, Exhibit A, project 578143",
+        "quote": "Millhaven Estates Drainage and Roadway Improvements, Planning, Right-of-Way, and Construction Ouachita 845,000 845,000"
+      },
+      "support": [
+        {
+          "source": "octCredit",
+          "locator": "Page 5, project identifier",
+          "quote": "578143 50-J37 OUACHITA PARISH"
+        }
+      ]
+    },
+    {
+      "parish": "plaquemines-parish",
+      "caseId": "576766",
+      "matter": "sbc-act4-2026-576766",
+      "stage": "credit_rescinded",
+      "action": "The commission cut the line of credit for Mississippi River Deepening, Phase 3, by $25 million across the project. The listed parishes include Plaquemines and St. Bernard.",
+      "unverified": "The certificate gives no parish-by-parish split or change to the construction schedule.",
+      "decision": {
+        "source": "novRescission",
+        "locator": "Page 2, certificate",
+        "quote": "Rescission of a Line of Credit is hereby approved at its meeting on November 19, 2026"
+      },
+      "effect": {
+        "role": "site",
+        "source": "novRescission",
+        "locator": "Page 3, Exhibit A, project 576766, parish column",
+        "quote": "Jefferson, Orleans, Plaquemines, St. Bernard, St. Charles, St. James"
+      },
+      "support": [
+        {
+          "source": "novRescission",
+          "locator": "Page 3, Exhibit A, project 576766",
+          "quote": "576766 07-274 PUBLIC IMPROVEMENTS Mississippi River Deepening, Phase 3"
+        },
+        {
+          "source": "novRescission",
+          "locator": "Page 3, Exhibit A, project 576766, total and rescission columns",
+          "quote": "30,500,000 25,000,000"
+        },
+        {
+          "source": "novMinutes",
+          "locator": "Page 2, lines of credit",
+          "quote": "Items 51 through 53 were approved."
+        },
+        {
+          "source": "novAgenda",
+          "locator": "Page 5, item 52",
+          "quote": "52. Priority 1 - Rescission of Cash Lines of Credit - State Projects"
+        }
+      ]
+    },
+    {
+      "parish": "rapides-parish",
+      "caseId": "L26-358",
+      "matter": "sbc-l26-358",
+      "stage": "conditional_approval",
+      "action": "The commission gave conditional approval for up to $4 million in bonds for site and road work in Rapides Parish. The district must provide a financing commitment letter.",
+      "unverified": "Check for the commitment letter. The minutes do not establish that the financing closed.",
+      "decision": {
+        "source": "decMinutes",
+        "locator": "Page 1, item 14",
+        "quote": "Item 14 was conditionally approved."
+      },
+      "effect": {
+        "role": "site",
+        "source": "decAgenda",
+        "locator": "Page 2, item 14",
+        "quote": "14. L26-358 - Rapides Parish, England Economic and Industrial Development District - Not exceeding $4,000,000 Lease Revenue Bonds"
+      },
+      "support": [
+        {
+          "source": "decMinutes",
+          "locator": "Page 1, item 14, financing condition",
+          "quote": "approval of Item 14 contingent upon receipt of a commitment letter for the financing."
+        },
+        {
+          "source": "decAgenda",
+          "locator": "Page 2, item 14, site work",
+          "quote": "installation of site and road improvements, pads, structures, utilities"
+        }
+      ]
+    },
+    {
+      "parish": "st-bernard-parish",
+      "caseId": "576766",
+      "matter": "sbc-act4-2026-576766",
+      "stage": "credit_rescinded",
+      "action": "The commission cut the line of credit for Mississippi River Deepening, Phase 3, by $25 million across the project. The listed parishes include Plaquemines and St. Bernard.",
+      "unverified": "The certificate gives no parish-by-parish split or change to the construction schedule.",
+      "decision": {
+        "source": "novRescission",
+        "locator": "Page 2, certificate",
+        "quote": "Rescission of a Line of Credit is hereby approved at its meeting on November 19, 2026"
+      },
+      "effect": {
+        "role": "site",
+        "source": "novRescission",
+        "locator": "Page 3, Exhibit A, project 576766, parish column",
+        "quote": "Jefferson, Orleans, Plaquemines, St. Bernard, St. Charles, St. James"
+      },
+      "support": [
+        {
+          "source": "novRescission",
+          "locator": "Page 3, Exhibit A, project 576766",
+          "quote": "576766 07-274 PUBLIC IMPROVEMENTS Mississippi River Deepening, Phase 3"
+        },
+        {
+          "source": "novRescission",
+          "locator": "Page 3, Exhibit A, project 576766, total and rescission columns",
+          "quote": "30,500,000 25,000,000"
+        },
+        {
+          "source": "novMinutes",
+          "locator": "Page 2, lines of credit",
+          "quote": "Items 51 through 53 were approved."
+        },
+        {
+          "source": "novAgenda",
+          "locator": "Page 5, item 52",
+          "quote": "52. Priority 1 - Rescission of Cash Lines of Credit - State Projects"
+        }
+      ]
+    },
+    {
+      "parish": "tangipahoa-parish",
+      "caseId": "L26-332",
+      "matter": "sbc-l26-332",
+      "stage": "ballot_authorized",
+      "action": "The commission cleared an April 17, 2027 vote on a 2-mill tax for Gravity Drainage District 4 in Tangipahoa Parish.",
+      "unverified": "The election result remains unknown. Check the official results after April 17, 2027.",
+      "decision": {
+        "source": "novMinutes",
+        "locator": "Page 1, election items 3 through 27",
+        "quote": "Items 3 through 27 were approved."
+      },
+      "effect": {
+        "role": "service_area",
+        "source": "novAgenda",
+        "locator": "Page 3, item 25",
+        "quote": "25. L26-332 - Tangipahoa Parish, Gravity Drainage District No. 4 - 2.0 mills tax, 5 years, 2028-2032"
+      },
+      "support": [
+        {
+          "source": "novMinutes",
+          "locator": "Page 1, election date",
+          "quote": "Items 3 through 27, Local Governmental Units - Elections (April 17, 2027)."
+        }
+      ]
+    },
+    {
+      "parish": "vermilion-parish",
+      "caseId": "L26-321",
+      "matter": "sbc-l26-321",
+      "stage": "ballot_authorized",
+      "action": "The commission cleared an April 17, 2027 vote on a 14.04-mill drainage tax for Gueydan Sub-District 5 in Vermilion Parish.",
+      "unverified": "The election result remains unknown. Check the official results after April 17, 2027.",
+      "decision": {
+        "source": "novMinutes",
+        "locator": "Page 1, election items 3 through 27",
+        "quote": "Items 3 through 27 were approved."
+      },
+      "effect": {
+        "role": "service_area",
+        "source": "novAgenda",
+        "locator": "Page 3, item 26",
+        "quote": "26. L26-321 - Vermilion Parish, Gueydan Drainage District, Sub-District No. 5 - 14.04 mills tax, 10 years, 2029-2038"
+      },
+      "support": [
+        {
+          "source": "novMinutes",
+          "locator": "Page 1, election date",
+          "quote": "Items 3 through 27, Local Governmental Units - Elections (April 17, 2027)."
+        }
+      ]
+    }
+  ]
+}

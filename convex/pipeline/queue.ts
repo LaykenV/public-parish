@@ -1,0 +1,615 @@
+import { Workpool } from '@convex-dev/workpool'
+import { literals } from 'convex-helpers/validators'
+import type { Infer } from 'convex/values'
+import { v } from 'convex/values'
+import { components, internal } from '../_generated/api'
+import type { Doc, Id } from '../_generated/dataModel'
+import { env, internalMutation, internalQuery } from '../_generated/server'
+import type { MutationCtx } from '../_generated/server'
+import schema from '../schema'
+import {
+  candidateSources,
+  configuration,
+  listingInfo,
+  MAX_LISTINGS,
+  PILOT,
+} from './catalog'
+import { KNOWN_GAP_SLUGS } from './launchScope'
+import { chicagoDay, dueFollowups, recordFollowupCheck } from './followups'
+import { checkedRecord, watchChannels } from './checks'
+import { normalizeBackfillWindowDays, validDay } from './policy'
+import { claim, deploymentState, runMode } from './tables'
+import {
+  bump,
+  clampInt,
+  getGeneration,
+  getListing,
+  newScan,
+  owns,
+  PARALLELISM,
+  settle,
+  takeJob,
+} from './work'
+import type { Generation } from './work'
+
+const pool = new Workpool(components.pipelinePool, {
+  maxParallelism: PARALLELISM,
+  retryActionsByDefault: false,
+})
+const generation = v.string()
+
+export const start = internalMutation({
+  args: {
+    generation,
+    mode: runMode,
+    sourceSlugs: v.optional(v.array(v.string())),
+    allSources: v.optional(v.boolean()),
+    includeKnownGaps: v.optional(v.boolean()),
+    automatic: v.optional(v.boolean()),
+    asOfDay: v.optional(v.string()),
+    backfillWindowDays: v.optional(v.number()),
+    includeUndatedPaid: v.optional(v.boolean()),
+    includeContextPaid: v.optional(v.boolean()),
+  },
+  returns: v.object({ generation, sources: v.number(), listings: v.number() }),
+  handler: async (ctx, args) => {
+    if (!/^[a-z0-9][a-z0-9-]{2,70}$/.test(args.generation))
+      throw new Error('Use a short unique lowercase generation name.')
+    if (args.allSources && args.sourceSlugs)
+      throw new Error('Choose all sources or an explicit list.')
+    if (
+      args.automatic &&
+      (env.PIPELINE_SHADOW_ENABLED !== 'true' || args.mode === 'replay')
+    )
+      throw new Error('Scheduled shadow work is disabled.')
+    const now = Date.now()
+    const asOfDay = args.asOfDay ?? chicagoDay(now)
+    if (!validDay(asOfDay) || asOfDay > chicagoDay(now))
+      throw new Error('Invalid backfill cutoff.')
+    const backfillWindowDays =
+      args.backfillWindowDays !== undefined
+        ? normalizeBackfillWindowDays(args.backfillWindowDays)
+        : undefined
+    if (await getGeneration(ctx, args.generation))
+      throw new Error(
+        'This generation already exists. Resume it or use a new name.',
+      )
+    const sourceSlugs = [
+      ...new Set(
+        args.allSources
+          ? candidateSources
+              .filter(
+                (s) => args.includeKnownGaps || !KNOWN_GAP_SLUGS.has(s.slug),
+              )
+              .map((s) => s.slug)
+          : (args.sourceSlugs ?? PILOT),
+      ),
+    ]
+    sourceSlugs.sort()
+    const listings = sourceSlugs.flatMap((slug) =>
+      listingInfo(configuration(slug)),
+    )
+    if (
+      !sourceSlugs.length ||
+      !listings.length ||
+      listings.length > MAX_LISTINGS
+    )
+      throw new Error('Choose between 1 and ' + MAX_LISTINGS + ' listings.')
+    await ctx.db.insert('pipelineGenerations', {
+      generation: args.generation,
+      mode: args.mode,
+      state: 'running',
+      sourceSlugs,
+      asOfDay,
+      startedAt: now,
+      updatedAt: now,
+      allowPaid: false,
+      automatic: args.automatic ?? false,
+      ...(backfillWindowDays !== undefined && { backfillWindowDays }),
+      ...(args.includeUndatedPaid && { includeUndatedPaid: true }),
+      ...(args.includeContextPaid && { includeContextPaid: true }),
+      cursor: 0,
+    })
+    await Promise.all(
+      listings.map((listing) =>
+        ctx.db.insert('pipelineListings', { generation: args.generation, ...listing, nextAt: now }),
+      ),
+    )
+    return { generation: args.generation, sources: sourceSlugs.length, listings: listings.length }
+  },
+})
+
+export const setState = internalMutation({
+  args: {
+    generation,
+    state: deploymentState,
+    allowPaid: v.optional(v.boolean()),
+    automatic: v.optional(v.boolean()),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const run = await getGeneration(ctx, args.generation)
+    if (!run || run.state === 'sealed')
+      throw new Error('Generation is missing or sealed.')
+    const now = Date.now()
+    const allowPaid = args.state === 'running' && (args.allowPaid ?? false)
+    const automatic = args.state === 'running' && (args.automatic ?? false)
+    if (run.mode === 'replay' && (allowPaid || automatic))
+      throw new Error('Offline replay cannot spend or run automatically.')
+    if (automatic && env.PIPELINE_SHADOW_ENABLED !== 'true')
+      throw new Error('Scheduled shadow work is disabled.')
+    if (allowPaid) {
+      const budget = await ctx.db
+        .query('pipelineModelBudgets')
+        .withIndex('by_generation', (q) => q.eq('generation', args.generation))
+        .unique()
+      if (
+        !budget?.enabled ||
+        budget.expiresAt <= now ||
+        budget.chargedMicros >= budget.totalMicros
+      )
+        throw new Error('Set a private model budget first.')
+    }
+    if (args.state === 'sealed') {
+      const [openJobs, openCalls, scans, listings, mark] = await Promise.all([
+        Promise.all(
+          (['queued', 'running'] as const).map((state) =>
+            ctx.db
+              .query('pipelineJobs')
+              .withIndex('by_generation_and_state_and_expiresAt', (q) =>
+                q.eq('generation', run.generation).eq('state', state),
+              )
+              .first(),
+          ),
+        ),
+        Promise.all(
+          (['in_flight', 'uncertain'] as const).map((state) =>
+            ctx.db
+              .query('pipelineModelAttempts')
+              .withIndex('by_generation_and_state', (q) =>
+                q.eq('generation', run.generation).eq('state', state),
+              )
+              .first(),
+          ),
+        ),
+        ctx.db
+          .query('pipelineScans')
+          .withIndex('by_generation_and_startedAt', (q) =>
+            q.eq('generation', run.generation),
+          )
+          .first(),
+        ctx.db
+          .query('pipelineListings')
+          .withIndex('by_generation_and_listingKey', (q) =>
+            q.eq('generation', run.generation),
+          )
+          .take(MAX_LISTINGS + 1),
+        ctx.db
+          .query('pipelineWatermarks')
+          .withIndex('by_generation', (q) =>
+            q.eq('generation', run.generation),
+          )
+          .unique(),
+      ])
+      if (openJobs.some(Boolean))
+        throw new Error('Resolve all work before sealing.')
+      if (openCalls.some(Boolean))
+        throw new Error(
+          'Reconcile outstanding provider calls before sealing.',
+        )
+      if (!scans) throw new Error('Resolve the empty inventory before sealing.')
+      if (run.mode === 'backfill') {
+        const unattempted = listings.filter((l) => l.lastAttemptAt === undefined)
+        for (const listing of unattempted) {
+          const seen = await ctx.db
+            .query('pipelineScans')
+            .withIndex('by_generation_and_listingKey_and_startedAt', (q) =>
+              q
+                .eq('generation', run.generation)
+                .eq('listingKey', listing.listingKey),
+            )
+            .first()
+          if (!seen)
+            throw new Error('Attempt every listing before sealing.')
+        }
+      }
+      if (mark && !mark.completedAt)
+        throw new Error('Finish the started archive inventory before sealing.')
+    }
+    if (args.state === 'paused' || (!allowPaid && run.allowPaid)) {
+      const active = await ctx.db
+        .query('pipelineJobs')
+        .withIndex('by_generation_and_state_and_expiresAt', (q) =>
+          q.eq('generation', args.generation).eq('state', 'running'),
+        )
+        .take(PARALLELISM + 1)
+      for (const job of active)
+        await settle(ctx, job, 'paused', now, 'operator_pause')
+    }
+    await ctx.db.patch('pipelineGenerations', run._id, {
+      state: args.state,
+      allowPaid,
+      automatic,
+      updatedAt: now,
+    })
+    return null
+  },
+})
+
+async function sweepExpired(ctx: MutationCtx, run: Generation, now: number) {
+  const expired = await ctx.db
+    .query('pipelineJobs')
+    .withIndex('by_generation_and_state_and_expiresAt', (q) =>
+      q
+        .eq('generation', run.generation)
+        .eq('state', 'running')
+        .lte('expiresAt', now),
+    )
+    .take(PARALLELISM)
+  for (const job of expired)
+    await settle(ctx, job, 'expired', now, 'lease_expired')
+  return expired.length
+}
+
+// At most one new discovery per interval per listing. A result search only
+// counts once its source was actually checked and all returned work settled.
+async function scheduleFollowups(
+  ctx: MutationCtx,
+  run: Generation,
+  now: number,
+) {
+  const due = await dueFollowups(ctx, {
+    generation: run.generation,
+    now,
+    limit: 20,
+  })
+  const visited = new Set<string>()
+  for (const watch of due) {
+    const match = await watchChannels(ctx, run, watch)
+    const listings = match?.channels ?? []
+    const scanIds: Id<'pipelineScans'>[] = []
+    let finished = true
+    let partial = false
+    let failed = !listings.length
+    let eligible = false
+    for (const row of listings) {
+      const listing = await getListing(ctx, run.generation, row.listingKey)
+      if (!listing) {
+        partial = true
+        continue
+      }
+      const scan =
+        listing.latestScanId &&
+        (await ctx.db.get('pipelineScans', listing.latestScanId))
+      if (!scan || scan.startedAt < watch.dueAt) {
+        finished = false
+        if (
+          !visited.has(row.listingKey) &&
+          !(scan?.pending && !scan.checkedAt)
+        ) {
+          await newScan(ctx, listing, now, 'followup')
+          visited.add(row.listingKey)
+        }
+        continue
+      }
+      scanIds.push(scan._id)
+      if (scan.pending) finished = false
+      if (scan.failed || !scan.checkedAt) failed = true
+      if (scan.problem || scan.held) partial = true
+      if (
+        !scan.pending &&
+        !partial &&
+        !failed &&
+        match &&
+        (await checkedRecord(ctx, watch, match.event, scan))
+      )
+        eligible = true
+    }
+    if (finished)
+      await recordFollowupCheck(ctx, {
+        generation: run.generation,
+        sourceSlug: watch.sourceSlug,
+        listingKey: watch.listingKey,
+        token: watch.token,
+        scanIds,
+        followupId: watch.followupId,
+        checkedAt: now,
+        outcome: failed
+          ? 'failed'
+          : partial
+            ? 'partial'
+            : eligible
+              ? 'checked'
+              : 'unavailable',
+      })
+  }
+}
+
+async function plan(ctx: MutationCtx, run: Generation, now: number) {
+  const expired = await sweepExpired(ctx, run, now)
+  if (run.mode === 'replay') return { expired, scheduled: 0 }
+  await scheduleFollowups(ctx, run, now)
+  const due = await ctx.db
+    .query('pipelineListings')
+    .withIndex('by_generation_and_nextAt', (q) =>
+      q.eq('generation', run.generation).lte('nextAt', now),
+    )
+    .take(16)
+  let scheduled = 0
+  for (const listing of due) {
+    // A backfill rereads a completed source only on an explicit refresh
+    // or when a new catch-up pass has requested every listing again.
+    if (
+      run.mode === 'backfill' &&
+      listing.latestScanId &&
+      !listing.refreshPending
+    ) {
+      await ctx.db.patch('pipelineListings', listing._id, {
+        nextAt: Number.MAX_SAFE_INTEGER,
+      })
+      continue
+    }
+    if (listing.latestScanId) {
+      const latest = await ctx.db.get('pipelineScans', listing.latestScanId)
+      if (latest?.pending && !latest.checkedAt) {
+        await ctx.db.patch('pipelineListings', listing._id, {
+          nextAt: now + 5 * 60_000,
+        })
+        continue
+      }
+    }
+    await newScan(ctx, listing, now, 'notice')
+    scheduled++
+  }
+  return { expired, scheduled }
+}
+
+export const planDue = internalMutation({
+  args: { generation },
+  returns: v.object({ scheduled: v.number(), expired: v.number() }),
+  handler: async (ctx, args) => {
+    const run = await getGeneration(ctx, args.generation)
+    if (!run || run.state !== 'running') return { scheduled: 0, expired: 0 }
+    return await plan(ctx, run, Date.now())
+  },
+})
+
+export const refresh = internalMutation({
+  args: { generation, sourceSlug: v.string() },
+  returns: v.number(),
+  handler: async (ctx, args) => {
+    const run = await getGeneration(ctx, args.generation)
+    if (
+      !run ||
+      run.state !== 'running' ||
+      run.mode === 'replay' ||
+      !run.sourceSlugs.includes(args.sourceSlug)
+    )
+      throw new Error('Source is not active in this run.')
+    const listings = listingInfo(configuration(args.sourceSlug))
+    const now = Date.now()
+    for (const row of listings) {
+      const listing = await getListing(ctx, args.generation, row.listingKey)
+      if (!listing) throw new Error('Missing listing.')
+      if (listing.latestScanId) {
+        const latest = await ctx.db.get('pipelineScans', listing.latestScanId)
+        if (latest && !latest.checkedAt && latest.pending > 0)
+          throw new Error('There is already an active check.')
+      }
+      await newScan(ctx, listing, now, 'notice')
+    }
+    return listings.length
+  },
+})
+
+export const claimNext = internalMutation({
+  args: { generation },
+  returns: v.union(claim, v.null()),
+  handler: async (ctx, args): Promise<Infer<typeof claim> | null> => {
+    const run = await getGeneration(ctx, args.generation)
+    return run ? await takeJob(ctx, run, Date.now()) : null
+  },
+})
+
+export const inspect = internalQuery({
+  args: { ...claim.fields, now: v.number() },
+  returns: v.union(
+    v.null(),
+    v.object({
+      job: schema.doc('pipelineJobs'),
+      run: schema.doc('pipelineGenerations'),
+      scan: schema.doc('pipelineScans'),
+      observation: v.union(schema.doc('pipelineObservations'), v.null()),
+      target: v.union(schema.doc('pipelineTargets'), v.null()),
+      version: v.union(schema.doc('pipelineVersions'), v.null()),
+      item: v.union(schema.doc('pipelineItems'), v.null()),
+      reading: v.union(schema.doc('pipelineReadings'), v.null()),
+    }),
+  ),
+  handler: async (ctx, args) => {
+    const active = await owns(ctx, args, null, args.now)
+    if (!active) return null
+    const { job } = active
+    const [scan, item, target, observation] = await Promise.all([
+      ctx.db.get('pipelineScans', job.scanId),
+      job.itemId ? ctx.db.get('pipelineItems', job.itemId) : null,
+      job.targetId ? ctx.db.get('pipelineTargets', job.targetId) : null,
+      job.observationId
+        ? ctx.db.get('pipelineObservations', job.observationId)
+        : null,
+    ])
+    if (!scan) return null
+    const versionId =
+      job.stage === 'fetch' ? target?.currentVersionId : job.versionId
+    const [version, reading] = await Promise.all([
+      versionId ? ctx.db.get('pipelineVersions', versionId) : null,
+      item ? ctx.db.get('pipelineReadings', item.readingId) : null,
+    ])
+    return { ...active, scan, observation, target, version, item, reading }
+  },
+})
+
+export const fail = internalMutation({
+  args: {
+    ...claim.fields,
+    outcome: literals('retry', 'held', 'dead'),
+    reason: v.string(),
+    retryAfterMs: v.optional(v.number()),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const now = Date.now()
+    const active = await owns(ctx, args, null, now)
+    if (!active) return false
+    await settle(
+      ctx,
+      active.job,
+      args.outcome,
+      now,
+      args.reason,
+      {},
+      args.retryAfterMs,
+    )
+    return true
+  },
+})
+
+// A person may resume unchanged inputs after recovering an upstream service.
+// An uncertain charge stays locked in modelLedger until reconciled separately.
+async function reopen(ctx: MutationCtx, job: Doc<'pipelineJobs'>, now: number) {
+  if (job.state !== 'held' && job.state !== 'dead')
+    throw new Error('This job is not on hold.')
+  if (job.itemId) {
+    const item = await ctx.db.get('pipelineItems', job.itemId)
+    if (!item || item.disposition !== 'blocked')
+      throw new Error('A flagged draft needs review.')
+    await ctx.db.patch('pipelineItems', job.itemId, {
+      disposition: 'pending',
+      reason: undefined,
+    })
+  }
+  await ctx.db.patch('pipelineJobs', job._id, {
+    state: 'queued',
+    dueAt: now,
+    attempts: 0,
+    updatedAt: now,
+    reason: undefined,
+  })
+  await bump(
+    ctx,
+    job.scanId,
+    {
+      pending: 1,
+      held: job.state === 'held' ? -1 : 0,
+      failed: job.state === 'dead' ? -1 : 0,
+    },
+    now,
+  )
+}
+
+export const retry = internalMutation({
+  args: {
+    generation,
+    jobId: v.id('pipelineJobs'),
+    ocrStorageId: v.optional(v.id('_storage')),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const [job, run] = await Promise.all([
+      ctx.db.get('pipelineJobs', args.jobId),
+      getGeneration(ctx, args.generation),
+    ])
+    if (!job || job.generation !== args.generation || !run || run.state !== 'running')
+      throw new Error('Missing active job.')
+    if (args.ocrStorageId) {
+      if (job.stage !== 'read' || !job.versionId || !job.targetId)
+        throw new Error('Only a reader accepts OCR.')
+      const target = await ctx.db.get('pipelineTargets', job.targetId)
+      if (!target || target.generation !== job.generation || target.currentVersionId !== job.versionId)
+        throw new Error('Attach OCR to the current version of this file.')
+      await ctx.db.patch('pipelineJobs', job._id, { ocrStorageId: args.ocrStorageId })
+    }
+    await reopen(ctx, job, Date.now())
+    return null
+  },
+})
+
+export const resumeBlocked = internalMutation({
+  args: { generation, reason: v.string(), limit: v.optional(v.number()) },
+  returns: v.number(),
+  handler: async (ctx, args) => {
+    const run = await getGeneration(ctx, args.generation)
+    if (!run?.allowPaid || run.state !== 'running')
+      throw new Error('Model processing is still off.')
+    const limit = clampInt(args.limit ?? 25, 1, 50)
+    const rows = await ctx.db
+      .query('pipelineJobs')
+      .withIndex('by_generation_and_state_and_reason', (q) =>
+        q.eq('generation', args.generation).eq('state', 'held').eq('reason', args.reason),
+      )
+      .take(limit)
+    const modelJobs = rows.filter((j) => j.stage === 'model' && j.itemId)
+    const items = await Promise.all(
+      modelJobs.map((j) => ctx.db.get('pipelineItems', j.itemId!)),
+    )
+    const now = Date.now()
+    let count = 0
+    for (let i = 0; i < modelJobs.length; i++) {
+      if (items[i]?.disposition !== 'blocked') continue
+      await reopen(ctx, modelJobs[i], now)
+      count++
+    }
+    return count
+  },
+})
+
+async function dispatch(ctx: MutationCtx, run: Generation, now: number) {
+  let launched = 0
+  while (launched < PARALLELISM) {
+    const ticket = await takeJob(
+      ctx,
+      { ...run, cursor: run.cursor + launched },
+      now,
+    )
+    if (!ticket) break
+    await pool.enqueueAction(ctx, internal.pipeline.worker.process, ticket, {
+      retry: false,
+    })
+    launched++
+  }
+  await ctx.db.patch('pipelineGenerations', run._id, { lastDispatchAt: now })
+  return launched
+}
+
+// The environment switch and the generation switch must both be on. Manual
+// work is always explicit and never enters this pool.
+export const refill = internalMutation({
+  args: { generation },
+  returns: v.number(),
+  handler: async (ctx, args): Promise<number> => {
+    if (env.PIPELINE_SHADOW_ENABLED !== 'true') return 0
+    const run = await getGeneration(ctx, args.generation)
+    if (!run?.automatic || run.state !== 'running') return 0
+    return await dispatch(ctx, run, Date.now())
+  },
+})
+export const tick = internalMutation({
+  args: {},
+  returns: v.number(),
+  handler: async (ctx): Promise<number> => {
+    if (env.PIPELINE_SHADOW_ENABLED !== 'true') return 0
+    const now = Date.now()
+    const active = await ctx.db
+      .query('pipelineGenerations')
+      .withIndex('by_state_and_automatic_and_lastDispatchAt', (q) =>
+        q.eq('state', 'running').eq('automatic', true),
+      )
+      .take(3)
+    let launched = 0
+    for (const run of active) {
+      await plan(ctx, run, now)
+      launched += await dispatch(ctx, run, now)
+    }
+    return launched
+  },
+})

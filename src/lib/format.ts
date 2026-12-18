@@ -1,3 +1,5 @@
+import { chicagoDay, formatCalendarDay } from './chicago-day'
+
 const whole = new Intl.NumberFormat('en-US', {
   style: 'currency',
   currency: 'USD',
@@ -57,29 +59,9 @@ export function formatAmountCompact(amountUsd: number): string {
   return `${sign}$${scaled.toFixed(1).replace(/\.0$/, '')}${unit.letter}`
 }
 
-const MONTHS = [
-  'Jan',
-  'Feb',
-  'Mar',
-  'Apr',
-  'May',
-  'Jun',
-  'Jul',
-  'Aug',
-  'Sep',
-  'Oct',
-  'Nov',
-  'Dec',
-]
-
-export function formatDay(year: number, monthIndex: number, day: number) {
-  return `${MONTHS[monthIndex]} ${day}, ${year}`
-}
-
-// "Dec 4, 2026" in the reader's own time zone.
+// Publication days use the same calendar as hearings and deadlines.
 export function formatTimestamp(timestamp: number): string {
-  const date = new Date(timestamp)
-  return formatDay(date.getFullYear(), date.getMonth(), date.getDate())
+  return formatCalendarDay(chicagoDay(timestamp))
 }
 
 // "3 hours ago" or "2 days ago". Studio only.

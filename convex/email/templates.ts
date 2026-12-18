@@ -91,6 +91,7 @@ function recordLinks(record: RecordLinks, primary = false): string {
   const links = [
     receipt ? (primary ? button : link)('Read the receipt', receipt) : '',
     source && source !== receipt ? link('Official record', source) : '',
+    receipt ? link('Report an error', receipt + '#correction') : '',
   ].filter(Boolean)
   if (!links.length) return ''
   return `<div style="margin-top:${primary ? 10 : 0}px;font-size:15px;font-weight:bold;line-height:1.5;">${links.map((item) => `<span style="display:inline-block;margin:12px 16px 0 0;">${item}</span>`).join(' ')}</div>`
@@ -184,18 +185,25 @@ ${footerLinks ? `<p style="margin:10px 0 0;">${footerLinks}</p>` : ''}
 </td></tr></table></body></html>`
 }
 
-export function verificationEmail(siteUrl: string, code: string) {
+export function verificationEmail(
+  siteUrl: string,
+  code: string,
+  forQuestion = false,
+) {
   const help = 'If you didn’t request a code, you can ignore this email.'
+  const pause = forQuestion ? 'Question alerts are paused. ' : ''
   return {
     subject: 'Your Public Parish code',
-    text: `Your Public Parish code is ${code}. It expires in 10 minutes. ${help}`,
+    text: `Your Public Parish code is ${code}. It expires in 10 minutes. ${pause}${help}`,
     html: renderEmail({
       siteUrl,
       edition: 'Email alerts',
       title: 'Confirm your email',
       preview: 'Your code for Public Parish alerts expires in 10 minutes.',
       paragraphs: [
-        'Enter this code on Public Parish within 10 minutes to start getting alerts.',
+        forQuestion
+          ? 'Enter this code on Public Parish within 10 minutes to save your choices. Question alerts are paused.'
+          : 'Enter this code on Public Parish within 10 minutes to start getting alerts.',
       ],
       code,
       footer: help,

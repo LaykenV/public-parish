@@ -1,3 +1,5 @@
+import { noticeHeadline, receiptDisplay } from '../../lib/receipt-display'
+import { chicagoDay } from '../../lib/chicago-day'
 import { useEffect, useRef, useState } from 'react'
 
 import type { PublicReceipt } from '../../lib/types'
@@ -37,7 +39,13 @@ export function ShareActions({ receipt }: { receipt: PublicReceipt }) {
       const file = new File([blob], filename, { type: 'image/png' })
       if ('canShare' in navigator && navigator.canShare({ files: [file] })) {
         try {
-          await navigator.share({ files: [file], title: receipt.headline })
+          await navigator.share({
+            files: [file],
+            title: noticeHeadline(
+              receipt.headline,
+              receiptDisplay(receipt, chicagoDay()),
+            ),
+          })
           flash('Shared')
           return
         } catch (error) {
@@ -70,33 +78,36 @@ export function ShareActions({ receipt }: { receipt: PublicReceipt }) {
 
   return (
     <div className="mt-14 border-t border-line pt-8">
-      <div className="flex flex-wrap items-center gap-3">
-        <button
-          className="btn btn-secondary"
-          disabled={busy}
-          onClick={() => void share()}
-          type="button"
-        >
-          Share card
-        </button>
-        {canCopy ? (
+      {!receipt.archive && !receipt.decision?.archived && (
+        <div className="flex flex-wrap items-center gap-3">
           <button
             className="btn btn-secondary"
-            onClick={() => void copy()}
+            disabled={busy}
+            onClick={() => void share()}
             type="button"
           >
-            Copy image
+            Share card
           </button>
-        ) : null}
-        <span
-          aria-live="polite"
-          className="text-[15px] font-[550] text-ink-soft empty:sr-only"
-          role="status"
-        >
-          {note}
-        </span>
-      </div>
+          {canCopy ? (
+            <button
+              className="btn btn-secondary"
+              onClick={() => void copy()}
+              type="button"
+            >
+              Copy image
+            </button>
+          ) : null}
+          <span
+            aria-live="polite"
+            className="text-[15px] font-[550] text-ink-soft empty:sr-only"
+            role="status"
+          >
+            {note}
+          </span>
+        </div>
+      )}
       <button
+        id="correction"
         className="link-quiet mt-3"
         onClick={() => setReporting(true)}
         type="button"

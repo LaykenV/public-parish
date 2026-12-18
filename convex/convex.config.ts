@@ -3,6 +3,7 @@ import auth from '@convex-dev/auth/core/convex.config.js'
 import oauth from '@convex-dev/auth/providers/oauth/convex.config.js'
 import rateLimiter from '@convex-dev/rate-limiter/convex.config'
 import staticHosting from '@convex-dev/static-hosting/convex.config'
+import workpool from '@convex-dev/workpool/convex.config'
 import { v } from 'convex/values'
 import { defineApp } from 'convex/server'
 
@@ -31,6 +32,10 @@ const app = defineApp({
     EMAIL_ENCRYPTION_KEY: v.optional(v.string()),
     FIRECRAWL_API_KEY: v.optional(v.string()),
     FIRECRAWL_MONTHLY_CREDIT_CAP: v.optional(v.string()),
+    PIPELINE_SHADOW_ENABLED: v.optional(v.string()),
+    PIPELINE_UPDATES_SHA256: v.optional(v.string()),
+    PIPELINE_RELEASE_SHA256: v.optional(v.string()),
+    PIPELINE_DELIVERY_SHA256: v.optional(v.string()),
     SOURCE_MONITORING_ENABLED: v.optional(v.string()),
     STUDIO_API_KEY: v.optional(v.string()),
     PUBLIC_SITE_URL: v.optional(v.string()),
@@ -58,6 +63,8 @@ app.use(oauth, {
 app.use(staticHosting)
 
 app.use(rateLimiter)
+
+app.use(workpool, { name: 'pipelinePool' })
 
 app.use(agentmail, {
   env: {
