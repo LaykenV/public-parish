@@ -134,11 +134,11 @@ function reviewProblems(
   // A withdrawal or deferral heading may explain why a proposal remains
   // undecided. It cannot establish approval, denial, a figure or a subject.
   const scope =
-    status === 'upcoming_vote'
+    status === 'upcoming_vote' ||
+    status === 'proposed' ||
+    status === 'ongoing'
       ? input.text
-      : status === 'proposed' || status === 'ongoing'
-        ? statusEvidence(input.text, primary)
-        : primary
+      : primary
   const missing = review.results.some(
     ({ id, verdict, claims }) =>
       verdict === 'supported' &&

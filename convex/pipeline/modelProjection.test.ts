@@ -371,4 +371,36 @@ test('supports 2-digit slash dates, possessive proper nouns, dotted section numb
     lpscEvidence,
   )
   expect(lpsc.hold).toBeUndefined()
+
+  const ascPrimary =
+    '[[Page 4]]\nApproval to select the lowest responsive bid of $318,737.00 submitted by C&O Marine Construction, LLC for the Improvements to Roddy Road and Expansion to the Amite River Boat Launch Dock - A motion to approve forwarding to the full Council for approval was made by Councilman Todd Varnado.\nThe motion passed with no objection.'
+  const ascEvidence =
+    '[[Page 1]]\nASCENSION PARISH FINANCE COMMITTEE\nMINUTES\nDecember 8, 2026 - 5:30 PM\n\n' +
+    ascPrimary
+  const ascCitations = [
+    {
+      url,
+      pageOrSection: 'Page 4',
+      quote:
+        'Approval to select the lowest responsive bid of $318,737.00 submitted by C&O Marine Construction, LLC for the Improvements to Roddy Road and Expansion to the Amite River Boat Launch Dock - A motion to approve forwarding to the full Council for approval was made by Councilman Todd Varnado.',
+    },
+    { url, pageOrSection: 'Page 4', quote: 'The motion passed with no objection.' },
+  ]
+  const asc = reviewedProjection(
+    {
+      ...draft,
+      jurisdictionSlug: 'ascension-parish',
+      headline:
+        'Ascension committee advances $318,737 Roddy Road and boat launch contract',
+      plainEnglishSummary:
+        'On December 8, 2026, the Ascension Parish Finance Committee voted to forward a $318,737.00 contract to the full Council. The contract would go to C&O Marine Construction, LLC for Roddy Road improvements and the Amite River Boat Launch Dock expansion.',
+      tldrBullets: ['Committee forwarded the $318,737.00 contract.'],
+      moneyImpact: { summary: '$318,737.00 contract', amountUsd: 318737 },
+      citations: ascCitations,
+    },
+    ascCitations,
+    ascPrimary,
+    ascEvidence,
+  )
+  expect(asc.hold).toBeUndefined()
 })
