@@ -54,6 +54,23 @@ const ABSENT_UNIT_RE = /^(?: members?| commissioners?) (?:were )?absent\b/
 const CLOCK_SPAN_RE = /\b\d{1,2}:\d{2} (?:am|pm)\b/g
 const STREET_ADDR_RE =
   /^\d{1,6} (?:[nswe]\.? )?[a-z0-9'-]+(?: [a-z0-9'-]+){0,2}\b/
+const STREET_SUFFIX_RE =
+  /\b(street|st\.?|road|rd\.?|avenue|ave\.?|boulevard|blvd\.?|drive|dr\.?|lane|ln\.?|parkway|pkwy\.?)\b/g
+const STREET_SUFFIX_NORM: Record<string, string> = {
+  st: 'street',
+  rd: 'road',
+  ave: 'avenue',
+  blvd: 'boulevard',
+  dr: 'drive',
+  ln: 'lane',
+  pkwy: 'parkway',
+}
+function normStreet(s: string) {
+  return s.replace(
+    STREET_SUFFIX_RE,
+    (m) => STREET_SUFFIX_NORM[m.replace(/\.$/, '')] ?? m.replace(/\.$/, ''),
+  )
+}
 const LA_PREFIX_RE = /\bla $/
 const ZIP5_RE = /^\d{5}$/
 const TITLED_WORDS_RE =
@@ -179,7 +196,12 @@ function quantitiesSupported(
     // and ZIP. A clock, suite or street number cannot prove a count.
     if (!unit && primaryJoined) {
       const street = STREET_ADDR_RE.exec(ordinary.slice(at))?.[0]
-      if (street && appearsVerbatim(street, primaryJoined)) continue
+      if (
+        street &&
+        (appearsVerbatim(street, primaryJoined) ||
+          appearsVerbatim(normStreet(street), normStreet(primaryJoined)))
+      )
+        continue
     }
     if (!unit && venue.length) {
       clocks ??= [...ordinary.matchAll(CLOCK_SPAN_RE)]
@@ -194,7 +216,15 @@ function quantitiesSupported(
         ZIP5_RE.test(match[0]) &&
         'la ' + match[0]
       const piece = clock || street || zip
-      if (piece && venue.some((q) => appearsVerbatim(piece, q))) continue
+      if (
+        piece &&
+        venue.some(
+          (q) =>
+            appearsVerbatim(piece, q) ||
+            (street && appearsVerbatim(normStreet(street), normStreet(q))),
+        )
+      )
+        continue
     }
     return false
   }
@@ -238,7 +268,12 @@ function namesSupported(
     if (!name.length || (name.length === 1 && !titled && !actor)) continue
     const phrase = lower(name.join(' '))
     if (quotes.some((q) => appearsVerbatim(phrase, q))) continue
-    if (primaryJoined && appearsVerbatim(phrase, primaryJoined)) continue
+    if (
+      primaryJoined &&
+      (appearsVerbatim(phrase, primaryJoined) ||
+        appearsVerbatim(normStreet(phrase), normStreet(primaryJoined)))
+    )
+      continue
     const surname = lower(name[name.length - 1])
     if (
       name.length > 1 &&
@@ -299,12 +334,11 @@ export function reviewedProjection(
     const hit = full.filter(
       (s) => s.locator === pageOrSection && appearsVerbatim(quote, s.text),
     )
-    if (
-      hit.length !== 1 ||
-      boundaryMatches(hit[0].folded, foldForMatch(quote)).length !== 1
-    )
-      continue
+    if (hit.length !== 1) continue
+    const matchesOnPage = boundaryMatches(hit[0].folded, foldForMatch(quote)).length
+    if (matchesOnPage < 1) continue
     const normalized = lower(quote)
+    if (ROSTER_LINE_RE.test(normalized) && matchesOnPage !== 1) continue
     if (primarySet.has(pageOrSection + '\0' + hit[0].text.trimEnd())) {
       own.add(JSON.stringify([pageOrSection, quote]))
       quotes.push(normalized)

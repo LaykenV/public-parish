@@ -94,12 +94,12 @@ function evidenceProblems(
   if (
     citations.some(({ quote }) => {
       const needle = foldForMatch(quote)
-      let count = 0
+      let hits = 0
       for (const s of segments) {
-        count += boundaryMatches(s.folded, needle).length
-        if (count > 1) return true
+        if (boundaryMatches(s.folded, needle).length > 0) hits++
+        if (hits > 1) return true
       }
-      return count !== 1
+      return hits !== 1
     })
   )
     problems.push('A quote has no unique source passage.')
