@@ -117,6 +117,9 @@ export const pipelineTables = {
     backfillWindowDays: v.optional(v.number()),
     includeUndatedPaid: v.optional(v.boolean()),
     includeContextPaid: v.optional(v.boolean()),
+    paidUpcomingOnly: v.optional(v.boolean()),
+    paidSinceDay: v.optional(v.string()),
+    reuseFromGeneration: v.optional(v.string()),
     // Used for fair rotation between sources even when one listing has a
     // multi-year archive. The separate stage lanes reserve space for notices.
     cursor: v.number(),

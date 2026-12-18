@@ -8,7 +8,7 @@ import { deriveEvent } from './matterEvidence'
 import { present } from './presentation'
 import { modelResult } from './modelSchema'
 import { claim } from './tables'
-import { owns, settle } from './work'
+import { clampInt, getGeneration, owns, settle } from './work'
 
 // A model callback is not a publication API. Recheck the lease, reading and
 // review state and write the candidate, citation history and result together.
@@ -178,5 +178,173 @@ export const accept = internalMutation({
       archived: Number(disposition === 'archived'),
     })
     return true
+  },
+})
+
+// Deterministically re-evaluate already independently reviewed held drafts
+// after projection or citation-validation fixes at zero AI cost. Never touches
+// flagged drafts and never weakens evidence or review independence checks.
+export const recheckHeldDrafts = internalMutation({
+  args: {
+    generation: v.string(),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    limit: v.optional(v.number()),
+  },
+  returns: v.object({
+    checked: v.number(),
+    promoted: v.number(),
+    stillDisplayHeld: v.number(),
+    historyHeld: v.number(),
+    skipped: v.number(),
+    continueCursor: v.union(v.string(), v.null()),
+    isDone: v.boolean(),
+  }),
+  handler: async (ctx, args) => {
+    const run = await getGeneration(ctx, args.generation)
+    if (!run || run.state === 'sealed')
+      throw new Error('Generation is missing or sealed.')
+    const numItems = clampInt(args.limit, 1, 25, 15)
+    const page = await ctx.db
+      .query('pipelineDrafts')
+      .withIndex('by_generation_and_status_and_verifiedAt', (q) =>
+        q.eq('generation', args.generation).eq('status', 'held'),
+      )
+      .paginate({ numItems, cursor: args.cursor ?? null })
+    const now = Date.now()
+    let checked = 0
+    let promoted = 0
+    let stillDisplayHeld = 0
+    let historyHeld = 0
+    let skipped = 0
+    for (const draft of page.page) {
+      checked++
+      const { receipt } = draft
+      if (
+        receipt.reviewState !== 'verified' ||
+        !receipt.reviewModel ||
+        !receipt.citations.length ||
+        !hasIndependentReview(receipt.extractionModel, receipt.reviewModel)
+      ) {
+        skipped++
+        continue
+      }
+      const [item, version] = await Promise.all([
+        ctx.db.get('pipelineItems', draft.itemId),
+        ctx.db.get('pipelineVersions', draft.versionId),
+      ])
+      if (
+        !item ||
+        !version ||
+        item.generation !== run.generation ||
+        version.generation !== run.generation
+      ) {
+        skipped++
+        continue
+      }
+      const [target, job] = await Promise.all([
+        ctx.db.get('pipelineTargets', version.targetId),
+        ctx.db
+          .query('pipelineJobs')
+          .withIndex('by_itemId', (q) => q.eq('itemId', item._id))
+          .first(),
+      ])
+      if (
+        !target ||
+        target.currentVersionId !== version._id ||
+        target.currentReadingId !== item.readingId
+      ) {
+        skipped++
+        continue
+      }
+      const scan = job ? await ctx.db.get('pipelineScans', job.scanId) : null
+      const source = configuration(version.sourceSlug)
+      if (receipt.jurisdictionSlug !== source.jurisdictionSlug) {
+        skipped++
+        continue
+      }
+      const input = {
+        generation: run.generation,
+        sourceSlug: source.slug,
+        jurisdictionSlug: source.jurisdictionSlug,
+        listingKey: scan?.listingKey,
+        bodyKey: councilItemBody(source.slug, target.bodyKey, item.itemText),
+        itemKey: item.itemKey,
+        versionKey: version.versionKey,
+        url: version.url,
+        title: version.title,
+        recordKind: version.recordKind,
+        meetingDate: version.meetingDay,
+        publishedDate: version.postedDay,
+        observedAt: version.fetchedAt,
+        verifiedAt: draft.verifiedAt ?? now,
+        receipt,
+        evidenceText: item.evidence,
+        itemText: item.itemText,
+      }
+      const facts = await deriveEvent(input)
+      const projection = present(
+        receipt,
+        facts.citations,
+        source.slug,
+        item,
+        version.url,
+      )
+      if (projection.hold) {
+        await ctx.db.patch('pipelineDrafts', draft._id, {
+          displayHold: projection.hold,
+          omittedBullets: projection.omittedBullets,
+          contextCitation: projection.contextCitation,
+        })
+        stillDisplayHeld++
+        continue
+      }
+      if (draft.matterKey && draft.eventKey && facts.hold) {
+        historyHeld++
+        continue
+      }
+      const event = await recordVerifiedHistory(ctx, input, facts)
+      if (event.held) {
+        await ctx.db.patch('pipelineDrafts', draft._id, {
+          displayHold: undefined,
+          matterKey: event.matterKey,
+          eventKey: event.eventKey,
+          omittedBullets: projection.omittedBullets,
+          contextCitation: projection.contextCitation,
+        })
+        historyHeld++
+        continue
+      }
+      const searchText = [
+        projection.receipt.searchText,
+        ...projection.citations.map((c) => c.quote),
+      ].join(' ')
+      await ctx.db.patch('pipelineDrafts', draft._id, {
+        status: 'verified',
+        displayHold: undefined,
+        matterKey: event.matterKey,
+        eventKey: event.eventKey,
+        omittedBullets: projection.omittedBullets,
+        contextCitation: projection.contextCitation,
+        searchText,
+        verifiedAt: draft.verifiedAt ?? now,
+        ...(run.mode === 'shadow' && { updateDueAt: now }),
+      })
+      if (item.disposition === 'held') {
+        await ctx.db.patch('pipelineItems', item._id, {
+          disposition: 'verified',
+          reason: 'rechecked_verified',
+        })
+      }
+      promoted++
+    }
+    return {
+      checked,
+      promoted,
+      stillDisplayHeld,
+      historyHeld,
+      skipped,
+      continueCursor: page.isDone ? null : page.continueCursor,
+      isDone: page.isDone,
+    }
   },
 })

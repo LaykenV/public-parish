@@ -15,11 +15,14 @@ import {
 import schema from '../schema'
 import {
   changeModelSpend,
+  DEFAULT_MONTHLY_MONITOR_CAP_MICROS,
   lastAttempt,
   matchesJob,
   modelBudget,
   peerAttempt,
+  sealedSourceAttempt,
 } from './modelCharges'
+import { chicagoDay } from './followups'
 import type { ModelIntent } from './modelSchema'
 import { modelAttemptState, modelIntent } from './modelSchema'
 import { clampInt, getGeneration, owns } from './work'
@@ -171,7 +174,14 @@ async function lookup(ctx: QueryCtx, intent: ModelIntent) {
     .query('pipelineModelReplays')
     .withIndex('by_generation', (q) => q.eq('generation', generation))
     .unique()
-  if (!binding) return (await peerAttempt(ctx, intent, Date.now())) ?? own
+  if (!binding) {
+    const now = Date.now()
+    return (
+      (await peerAttempt(ctx, intent, now)) ??
+      (await sealedSourceAttempt(ctx, intent, now)) ??
+      own
+    )
+  }
   const original = await lastAttempt(ctx, binding.sourceGeneration, callKey)
   if (
     original?.state !== 'cached' ||
@@ -450,7 +460,7 @@ export const resolve = internalMutation({
           chargedMicros: confirmedMicros,
         })
       }
-      await changeModelSpend(ctx, row, delta, now)
+      await changeModelSpend(ctx, row, delta, now, undefined, row.budgetMonth)
       chargedMicros = confirmedMicros
     } else if (confirmedMicros !== undefined) {
       throw new Error('This charge was already known.')
@@ -463,5 +473,101 @@ export const resolve = internalMutation({
       state: decision === 'retry' ? 'released' : 'cached',
     })
     return null
+  },
+})
+
+const MONTH_RE = /^\d{4}-\d{2}$/
+
+export const setMonthlyCap = internalMutation({
+  args: {
+    limitUsd: v.number(),
+    month: v.optional(v.string()),
+  },
+  returns: v.object({ month: v.string(), limitMicros: v.number() }),
+  handler: async (ctx, args) => {
+    const now = Date.now()
+    const limitMicros = amount(
+      Math.floor(args.limitUsd * MICROS_PER_DOLLAR),
+      MAX_ALLOWANCE_USD * MICROS_PER_DOLLAR,
+    )
+    const month = args.month ?? chicagoDay(now).slice(0, 7)
+    if (!MONTH_RE.test(month)) throw new Error('Use YYYY-MM month format.')
+    const [config, row] = await Promise.all([
+      ctx.db
+        .query('pipelineMonthlyConfig')
+        .withIndex('by_scope', (q) => q.eq('scope', 'monitor'))
+        .unique(),
+      ctx.db
+        .query('pipelineMonthlyCaps')
+        .withIndex('by_scope_and_month', (q) =>
+          q.eq('scope', 'monitor').eq('month', month),
+        )
+        .unique(),
+    ])
+    if (config)
+      await ctx.db.patch('pipelineMonthlyConfig', config._id, {
+        limitMicros,
+        updatedAt: now,
+      })
+    else
+      await ctx.db.insert('pipelineMonthlyConfig', {
+        scope: 'monitor',
+        limitMicros,
+        updatedAt: now,
+      })
+    if (row)
+      await ctx.db.patch('pipelineMonthlyCaps', row._id, {
+        limitMicros,
+        updatedAt: now,
+      })
+    else
+      await ctx.db.insert('pipelineMonthlyCaps', {
+        scope: 'monitor',
+        month,
+        limitMicros,
+        chargedMicros: 0,
+        calls: 0,
+        updatedAt: now,
+      })
+    return { month, limitMicros }
+  },
+})
+
+export const monthlyStatus = internalQuery({
+  args: { month: v.optional(v.string()) },
+  returns: v.object({
+    month: v.string(),
+    limitMicros: v.number(),
+    chargedMicros: v.number(),
+    remainingMicros: v.number(),
+    calls: v.number(),
+  }),
+  handler: async (ctx, args) => {
+    const month = args.month ?? chicagoDay(Date.now()).slice(0, 7)
+    if (!MONTH_RE.test(month)) throw new Error('Use YYYY-MM month format.')
+    const [config, row] = await Promise.all([
+      ctx.db
+        .query('pipelineMonthlyConfig')
+        .withIndex('by_scope', (q) => q.eq('scope', 'monitor'))
+        .unique(),
+      ctx.db
+        .query('pipelineMonthlyCaps')
+        .withIndex('by_scope_and_month', (q) =>
+          q.eq('scope', 'monitor').eq('month', month),
+        )
+        .unique(),
+    ])
+    const limitMicros =
+      row?.limitMicros ??
+      config?.limitMicros ??
+      DEFAULT_MONTHLY_MONITOR_CAP_MICROS
+    const chargedMicros = row?.chargedMicros ?? 0
+    return {
+      month,
+      limitMicros,
+      chargedMicros,
+      remainingMicros: Math.max(0, limitMicros - chargedMicros),
+      calls: row?.calls ?? 0,
+    }
   },
 })

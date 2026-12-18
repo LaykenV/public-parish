@@ -6,7 +6,9 @@ import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { env } from '../_generated/server'
 import { sha256HexOfText } from '../lib/hashing'
+import { MICROS_PER_DOLLAR } from '../ai/spending'
 import type { AiCallOutcome } from '../validators'
+import { chicagoDay } from './followups'
 import type { ModelInput, ModelIntent } from './modelSchema'
 import { activePermit } from './liveDelivery'
 import { activeUpdates } from './updatePermit'
@@ -14,6 +16,7 @@ import { getGeneration, owns } from './work'
 import { shouldForceExtract } from './policy'
 
 export const MODEL_TIMEOUT_MS = 75_000
+export const DEFAULT_MONTHLY_MONITOR_CAP_MICROS = 30 * MICROS_PER_DOLLAR
 const MAX_ATTEMPTS = 3
 
 export function modelBudget(ctx: QueryCtx, generation: string) {
@@ -269,6 +272,77 @@ export async function peerAttempt(
   return row
 }
 
+// Reuse an identical settled reply from a sealed prior generation (such as the
+// sealed backfill at cutover) or an explicitly bound prior generation so live
+// monitoring never pays twice for unchanged evidence while still validating
+// every citation, evidence digest and review locally.
+export async function sealedSourceAttempt(
+  ctx: QueryCtx,
+  intent: ModelIntent,
+  now: number,
+): Promise<Doc<'pipelineModelAttempts'> | null> {
+  const active = await owns(ctx, intent, 'model', now)
+  if (!active || active.run.generation !== intent.generation) return null
+  if (active.run.mode === 'replay') return null
+  const candidates = await ctx.db
+    .query('pipelineModelAttempts')
+    .withIndex('by_callKey_and_state', (q) =>
+      q.eq('callKey', intent.callKey).eq('state', 'cached'),
+    )
+    .take(12)
+  if (!candidates.length) return null
+  let recipientChecked: boolean | undefined
+  for (const row of candidates) {
+    if (
+      row.generation === intent.generation ||
+      row.sourceSlug !== intent.sourceSlug ||
+      active.job.sourceSlug !== row.sourceSlug ||
+      row.jurisdictionSlug !== intent.jurisdictionSlug ||
+      row.stage !== intent.stage ||
+      row.wireModel !== intent.wireModel ||
+      row.readerVersion !== intent.readerVersion ||
+      row.packetKey !== intent.packetKey ||
+      row.evidenceDigest !== intent.evidenceDigest ||
+      row.bindingDigest !== intent.bindingDigest ||
+      row.promptDigest !== intent.promptDigest ||
+      row.fingerprint !== intent.fingerprint ||
+      !row.responseJson ||
+      !row.responseDigest ||
+      row.settledAt === undefined ||
+      row.settledAt > now
+    )
+      continue
+    const source = await getGeneration(ctx, row.generation)
+    if (
+      !source ||
+      source.mode === 'replay' ||
+      (source.state !== 'sealed' &&
+        active.run.reuseFromGeneration !== row.generation)
+    )
+      continue
+    recipientChecked ??= await matchesJob(ctx, active.job, intent, 'recipient')
+    if (!recipientChecked) return null
+    const [usage, responseDigest] = await Promise.all([
+      ctx.db.get('aiUsageLogs', row.logId),
+      sha256HexOfText(row.responseJson),
+    ])
+    if (
+      usage?.scope !== 'sources' ||
+      usage.outcome !== 'success' ||
+      usage.settledAt !== row.settledAt ||
+      usage.chargedMicros !== row.chargedMicros ||
+      usage.route !== row.route ||
+      usage.role !== row.role ||
+      usage.requestedModel !== row.requestedModel ||
+      usage.servedModel !== row.servedModel ||
+      responseDigest !== row.responseDigest
+    )
+      continue
+    return row
+  }
+  return null
+}
+
 function reject(reason: string): never {
   throw new ConvexError({ code: 'MODEL_STOP', reason })
 }
@@ -289,8 +363,12 @@ export async function changeModelSpend(
   delta: number,
   now: number,
   remaining?: number,
+  budgetMonth?: string,
 ) {
-  const budget = await modelBudget(ctx, generation)
+  const [budget, run] = await Promise.all([
+    modelBudget(ctx, generation),
+    getGeneration(ctx, generation),
+  ])
   if (!budget) reject('No model budget for this generation.')
   const reserving = remaining !== undefined
   if (reserving) {
@@ -300,6 +378,51 @@ export async function changeModelSpend(
       reject('Reserved for routine monitoring.')
     if (budget.chargedMicros + delta > budget.totalMicros)
       reject('Generation model limit reached.')
+  }
+  const trackMonthly =
+    budgetMonth !== undefined ||
+    budget.mode === 'monitor' ||
+    run?.mode === 'shadow'
+  const month = trackMonthly
+    ? (budgetMonth ?? chicagoDay(now).slice(0, 7))
+    : undefined
+  if (month) {
+    const [monthlyRow, monthlyConfig] = await Promise.all([
+      ctx.db
+        .query('pipelineMonthlyCaps')
+        .withIndex('by_scope_and_month', (q) =>
+          q.eq('scope', 'monitor').eq('month', month),
+        )
+        .unique(),
+      ctx.db
+        .query('pipelineMonthlyConfig')
+        .withIndex('by_scope', (q) => q.eq('scope', 'monitor'))
+        .unique(),
+    ])
+    const limitMicros =
+      monthlyRow?.limitMicros ??
+      monthlyConfig?.limitMicros ??
+      DEFAULT_MONTHLY_MONITOR_CAP_MICROS
+    const nextMonthly = (monthlyRow?.chargedMicros ?? 0) + delta
+    if (reserving && nextMonthly > limitMicros) {
+      reject('Monthly monitoring AI limit reached.')
+    }
+    if (monthlyRow) {
+      await ctx.db.patch('pipelineMonthlyCaps', monthlyRow._id, {
+        chargedMicros: Math.max(0, nextMonthly),
+        calls: monthlyRow.calls + Number(reserving),
+        updatedAt: now,
+      })
+    } else if (reserving) {
+      await ctx.db.insert('pipelineMonthlyCaps', {
+        scope: 'monitor',
+        month,
+        limitMicros,
+        chargedMicros: Math.max(0, nextMonthly),
+        calls: 1,
+        updatedAt: now,
+      })
+    }
   }
   const buckets = [
     ['packet', packetKey, budget.packetMicros],
@@ -402,11 +525,21 @@ export async function recordModelIntent(
   // Starting another generation must not bypass a pending or uncertain bill.
   if (inFlight || uncertain)
     reject('An earlier charge still needs reconciliation.')
-  // The other worker may have settled after our last query. Reading its
-  // journal inside the reservation keeps concurrent commits serializable.
+  // The other worker or a sealed prior generation may have settled after our
+  // last query. Checking both inside the reservation keeps commits serializable.
   if (await peerAttempt(ctx, intent, now))
     reject('A paired monitor already recorded this request.')
-  await changeModelSpend(ctx, intent, micros, now, charge.remaining)
+  if (await sealedSourceAttempt(ctx, intent, now))
+    reject('A sealed or prior generation already recorded this request.')
+  const [run, budget] = await Promise.all([
+    getGeneration(ctx, intent.generation),
+    modelBudget(ctx, intent.generation),
+  ])
+  const budgetMonth =
+    run?.mode === 'shadow' || budget?.mode === 'monitor'
+      ? chicagoDay(now).slice(0, 7)
+      : undefined
+  await changeModelSpend(ctx, intent, micros, now, charge.remaining, budgetMonth)
   await ctx.db.insert('pipelineModelAttempts', {
     ...intent,
     logId,
@@ -418,6 +551,7 @@ export async function recordModelIntent(
     attempt: prior?.state === 'retry' ? prior.attempt + 1 : 1,
     reservedMicros: micros,
     chargedMicros: micros,
+    ...(budgetMonth !== undefined && { budgetMonth }),
     startedAt: now,
     expiresAt: now + MODEL_TIMEOUT_MS + 30_000,
   })
@@ -450,6 +584,8 @@ export async function recordModelSettlement(
     attempt,
     chargedMicros - attempt.reservedMicros,
     now,
+    undefined,
+    attempt.budgetMonth,
   )
 
   // Losing a claim prevents saving a result, never recording the charge.

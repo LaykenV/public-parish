@@ -156,6 +156,21 @@ export const modelTables = {
     reusedAt: v.number(),
   }).index('by_jobId_and_callKey', ['jobId', 'callKey']),
 
+  pipelineMonthlyConfig: defineTable({
+    scope: literals('monitor'),
+    limitMicros: v.number(),
+    updatedAt: v.number(),
+  }).index('by_scope', ['scope']),
+
+  pipelineMonthlyCaps: defineTable({
+    scope: literals('monitor'),
+    month: v.string(),
+    limitMicros: v.number(),
+    chargedMicros: v.number(),
+    calls: v.number(),
+    updatedAt: v.number(),
+  }).index('by_scope_and_month', ['scope', 'month']),
+
   pipelineModelAttempts: defineTable({
     ...modelIntent.fields,
     logId: v.id('aiUsageLogs'),
@@ -168,6 +183,7 @@ export const modelTables = {
     attempt: v.number(),
     reservedMicros: v.number(),
     chargedMicros: v.number(),
+    budgetMonth: v.optional(v.string()),
     startedAt: v.number(),
     expiresAt: v.number(),
     settledAt: v.optional(v.number()),

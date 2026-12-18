@@ -2475,4 +2475,88 @@ describe('legacy links and unsupported claims', () => {
     }
     expect(matters.size).toBe(2)
   })
+
+  test('strict negative check: committee motion to deny forwarding cannot publish as final council denial', async () => {
+    const q0 =
+      'Approval to proceed with the Introduction of Ordinance to add the LUCCC fee of $10.00 per permit.'
+    const q1 =
+      'A motion to deny forwarding to the full Council for approval was made by Councilman Chase Melancon.'
+    const q2 =
+      'The motion to deny was seconded by Councilman Joel Robert and passed with no objection.'
+    const itemText = '[[Page 5]]\n' + q0 + '\n' + q1 + '\n' + q2
+    const url =
+      'https://ascensionparishla.api.civicclerk.com/v1/Meetings/GetMeetingFileStream(fileId=10282,plainText=false)'
+    const event = await deriveEvent({
+      generation: 'test-gen',
+      sourceSlug: 'ascension-parish',
+      jurisdictionSlug: 'ascension-parish',
+      itemKey: 'asc-fee',
+      versionKey: 'v1',
+      url,
+      title: 'Finance Committee Minutes December 8, 2026',
+      meetingDate: '2026-12-08',
+      recordKind: 'minutes',
+      verifiedAt: Date.now(),
+      itemText,
+      evidenceText: itemText,
+      receipt: cleanDraft({
+        status: 'denied',
+        headline: 'Ascension Finance Committee blocks proposed $10 permit fee',
+        plainEnglishSummary:
+          'The committee voted to deny forwarding the $10.00 per permit fee to the full Council.',
+        tldrBullets: ['Motion to deny forwarding passed without objection.'],
+        citations: [{ quote: q0 }, { quote: q1 }, { quote: q2 }],
+        moneyImpact: { amountUsd: 10, summary: '$10.00 per permit fee' },
+        nextDeadline: { date: null, action: null },
+      }),
+    })
+    expect(event.hold).toBe('result_needs_evidence')
+  })
+
+  test('unique primary-item citation clears when context repeats boilerplate, while duplicate inside the item stays held', async () => {
+    const uniqueLine = '(This matter was introduced on 11/19/26).'
+    const body = '33. CAL. NO. 35,641 - Capital Budget amendment.'
+    const itemText = '[[Page 15]]\n' + body + '\n' + uniqueLine
+    const evidenceText =
+      '[[Page 15]]\n32. CAL. NO. 35,640 - Neighboring item.\n' +
+      uniqueLine +
+      '\n\n' +
+      itemText
+    const url = 'https://council.nola.gov/agenda-dec17.pdf'
+    const base = {
+      generation: 'test-gen',
+      sourceSlug: 'orleans-parish',
+      jurisdictionSlug: 'orleans-parish',
+      itemKey: 'nola-35641',
+      versionKey: 'v1',
+      url,
+      title: 'Regular Meeting Agenda December 17, 2026',
+      meetingDate: '2026-12-17',
+      recordKind: 'agenda' as const,
+      verifiedAt: Date.now(),
+      itemText,
+      evidenceText,
+      receipt: {
+        ...cleanDraft({
+          status: 'upcoming_vote',
+          headline: 'New Orleans council could vote Dec. 17 on Capital Budget',
+          plainEnglishSummary: 'Introduced 11/19/26 for Dec. 17 agenda.',
+          tldrBullets: ['On Dec. 17 agenda.'],
+          moneyImpact: { amountUsd: null, summary: 'No amount stated.' },
+          nextDeadline: { date: '2026-12-17', action: null },
+        }),
+        citations: [
+          { quote: body, pageOrSection: 'Page 15', url },
+          { quote: uniqueLine, pageOrSection: 'Page 15', url },
+        ],
+      } as unknown as Parameters<typeof deriveEvent>[0]['receipt'],
+    }
+    expect((await deriveEvent(base)).hold).toBeUndefined()
+    // Repeated inside the primary item itself remains ambiguous
+    const dupItem = itemText + '\n' + uniqueLine
+    expect(
+      (await deriveEvent({ ...base, itemText: dupItem, evidenceText: dupItem }))
+        .hold,
+    ).toBe('missing_or_ambiguous_locator')
+  })
 })

@@ -10,6 +10,7 @@ import { chicagoDay } from './followups'
 import {
   ARCHIVE_ONLY_SKIP_REASONS,
   authority,
+  isHighPriorityTopic,
   isPaidExtractionSelection,
   officialKey,
   selectForBackfill,
@@ -54,7 +55,8 @@ export function lane(
     return 'followup'
   if (
     selection === 'upcoming' ||
-    (doc.recordKind === 'agenda' && selection === 'current')
+    (doc.recordKind === 'agenda' && selection === 'current') ||
+    (selection === 'current' && isHighPriorityTopic(doc.title))
   )
     return 'notice'
   if (selection === 'context' || selection === 'undated') return 'history'

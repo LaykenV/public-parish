@@ -175,30 +175,61 @@ function validateCitations(
     )
       return null
     let found: CitedSpan | null = null
-    for (const segment of segments) {
-      if (
-        segment.locator === NOT_STATED ||
-        (declared && declared.pageOrSection !== segment.locator)
-      )
-        continue
-      const hits = boundaryMatches(segment.folded, quote)
-      if (!hits.length) continue
-      // A locator plus a repeated row is still ambiguous. A reconstructed
-      // legacy receipt must be checked against the new reading first.
-      if (hits.length > 1 || found) return null
-      const at = hits[0]
-      found = {
-        citation: {
-          quote: c.quote,
-          pageOrSection: segment.locator,
-          url: input.url,
-        },
-        prefix: segment.folded.slice(Math.max(0, at - 100), at).trim(),
-        suffix: segment.folded.slice(at + quote.length, at + quote.length + 75),
-        inItem:
-          primarySet === null ||
-          primarySet.has(segment.locator + '\0' + segment.text.trimEnd()),
-        folded: quote,
+    if (declared && primarySet !== null) {
+      let itemAmbiguous = false
+      for (const segment of itemParsed.segments) {
+        if (
+          segment.locator === NOT_STATED ||
+          declared.pageOrSection !== segment.locator
+        )
+          continue
+        const hits = boundaryMatches(segment.folded, quote)
+        if (!hits.length) continue
+        if (hits.length > 1 || found) {
+          itemAmbiguous = true
+          break
+        }
+        const at = hits[0]
+        found = {
+          citation: {
+            quote: c.quote,
+            pageOrSection: segment.locator,
+            url: input.url,
+          },
+          prefix: segment.folded.slice(Math.max(0, at - 100), at).trim(),
+          suffix: segment.folded.slice(at + quote.length, at + quote.length + 75),
+          inItem: true,
+          folded: quote,
+        }
+      }
+      if (itemAmbiguous) return null
+    }
+    if (!found) {
+      for (const segment of segments) {
+        if (
+          segment.locator === NOT_STATED ||
+          (declared && declared.pageOrSection !== segment.locator)
+        )
+          continue
+        const hits = boundaryMatches(segment.folded, quote)
+        if (!hits.length) continue
+        // A locator plus a repeated row is still ambiguous. A reconstructed
+        // legacy receipt must be checked against the new reading first.
+        if (hits.length > 1 || found) return null
+        const at = hits[0]
+        found = {
+          citation: {
+            quote: c.quote,
+            pageOrSection: segment.locator,
+            url: input.url,
+          },
+          prefix: segment.folded.slice(Math.max(0, at - 100), at).trim(),
+          suffix: segment.folded.slice(at + quote.length, at + quote.length + 75),
+          inItem:
+            primarySet === null ||
+            primarySet.has(segment.locator + '\0' + segment.text.trimEnd()),
+          folded: quote,
+        }
       }
     }
     if (!found) return null

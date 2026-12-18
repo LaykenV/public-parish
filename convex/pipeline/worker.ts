@@ -16,7 +16,7 @@ import {
   USER_AGENT,
 } from '../sources/http'
 import {
-  archiveOnlyReason,
+  archiveOnlyForVersion,
   sameListingContext,
   shouldForceExtract,
 } from './policy'
@@ -306,9 +306,11 @@ async function review(
       ? 'superseded_input'
       : run.mode === 'replay' || forceExtract
         ? null
-        : archiveOnlyReason(version.selection, {
+        : archiveOnlyForVersion(version, {
             includeUndated: run.includeUndatedPaid,
             includeContext: run.includeContextPaid,
+            paidUpcomingOnly: run.paidUpcomingOnly,
+            paidSinceDay: run.paidSinceDay,
           })
   if (archiveReason) {
     // The mutation checks currency again after any concurrent version change.

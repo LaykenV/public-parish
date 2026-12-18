@@ -44,16 +44,21 @@ const SLASH_DATE_RE = /\b(\d{1,2})[/-](\d{1,2})[/-]((?:19|20)\d{2}|\d{2})\b/g
 const ISO_DATE_RE = /\b(?:19|20)\d{2}-\d{2}-\d{2}\b/g
 const NON_ASCII_DIGIT_RE = /(?![0-9])\p{Nd}/u
 const RATIO_SPAN_RE = /\b(?:\d{1,2}\s*(?:-|:|to)\s*\d{1,2})\b/g
-const AM_PM_START_RE = /^ (?:am|pm)\b/
+const AM_PM_START_RE = /^\s*[ap]\.?m\.?(?![a-z])/
 const VOTE_AROUND_RE =
   /\b(?:vote[sd]?|tally|approved|passed|adopted|denied|rejected|margin)\b/
 const YEAR_SCALAR_RE = /^(?:19|20)\d{2},?$/
 const DOC_PREFIX_RE =
-  /(?:\b(?:fy|docket|resolution|ordinance|section|sec\.?|article|art\.?|cal\.?|item|square|lot|ward|district|no\.?) |\b[a-z]-|\d\.)/
+  /(?:\b(?:fy|docket|resolution|ordinance|section|sec\.?|article|art\.?|cal\.?|item|square|lot|ward|district|no\.?|hwy\.?|highway|route|la\.?|u\.?s\.?|parcels?|tract|basin|phase|tier|zone|precinct|ch\.?|chapter|case|project|amendment) |\b[a-z]-|\d\.)/
 const ABSENT_UNIT_RE = /^(?: members?| commissioners?) (?:were )?absent\b/
-const CLOCK_SPAN_RE = /\b\d{1,2}:\d{2} (?:am|pm)\b/g
+const CLOCK_SPAN_RE = /\b\d{1,2}:\d{2}\s*[ap]\.?m\.?(?![a-z])/g
+const ATTACHED_UNIT_RE =
+  /(?<![\p{L}\p{N}$])(\d[\d,]*(?:\.\d+)?)(?:mph|kv|kw|mw)\b/giu
 const STREET_ADDR_RE =
-  /^\d{1,6} (?:[nswe]\.? )?[a-z0-9'-]+(?: [a-z0-9'-]+){0,2}\b/
+  /^\d{1,6} (?:[nswe]\.? )?[a-z0-9'.-]+(?: [a-z0-9'.-]+){0,3}\b/
+function normClock(s: string) {
+  return s.replace(/\b0?(\d{1,2}:\d{2})\s*([ap])\.?m\.?(?![a-z])/g, '$1 $2m')
+}
 const STREET_SUFFIX_RE =
   /\b(street|st\.?|road|rd\.?|avenue|ave\.?|boulevard|blvd\.?|drive|dr\.?|lane|ln\.?|parkway|pkwy\.?)\b/g
 const STREET_SUFFIX_NORM: Record<string, string> = {
@@ -110,6 +115,16 @@ function printedDays(text: string) {
   for (const m of text.matchAll(ISO_DATE_RE)) days.add(m[0])
   return [...days].filter(isCalendarDay)
 }
+function printedDaySuffixes(text: string) {
+  const suffixes = new Set<string>()
+  for (const m of lower(text).matchAll(namedDate)) {
+    const month = monthMap.get(m[1].slice(0, 3)) ?? 0
+    const suffix =
+      '-' + String(month).padStart(2, '0') + '-' + m[2].padStart(2, '0')
+    if (isCalendarDay('2024' + suffix)) suffixes.add(suffix)
+  }
+  return suffixes
+}
 function datesSupported(text: string, days: Set<string>, suffixes: Set<string>) {
   for (const m of lower(text).matchAll(namedDate)) {
     const month = monthMap.get(m[1].slice(0, 3)) ?? 0
@@ -125,12 +140,36 @@ const countWord =
   /\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?)(?: (?:hundred|thousand|million))?\b/g
 const scalar =
   /(?<![\p{L}\p{N}$])(?:[+-]?\d[\d,]*(?:\.\d+)?|\.\d+)(?:\s*(?:%|percent\b))?(?![\p{L}\p{N}])/giu
+function singularUnit(unit: string) {
+  const u = unit.toLowerCase()
+  if (u === 'people' || u === 'persons' || u === 'person') return 'person'
+  if (u === 'children') return 'child'
+  if (u === 'families') return 'family'
+  if (u === 'businesses') return 'business'
+  if (u === 'feet') return 'foot'
+  if (u.endsWith('s') && u.length > 2) return u.slice(0, -1)
+  return u
+}
+function unitForms(unit: string) {
+  const u = unit.toLowerCase()
+  const base = singularUnit(u)
+  const forms = new Set([u, base])
+  if (base === 'person') {
+    forms.add('people')
+    forms.add('persons')
+  } else if (base === 'child') forms.add('children')
+  else if (base === 'family') forms.add('families')
+  else if (base === 'business') forms.add('businesses')
+  else if (base === 'foot') forms.add('feet')
+  else forms.add(base + 's')
+  return [...forms]
+}
 function measure(raw: string, unit?: string) {
   const value = raw.replaceAll(',', '').replace(/\s*(?:percent|%)$/i, '%')
   const normalized = value
     .replace(/(\.\d*?)0+(?=%?$)/, '$1')
     .replace(/\.(?=%?$)/, '')
-  return normalized + (unit ? ' ' + unit.replace(/^acres$/, 'acre') : '')
+  return normalized + (unit ? ' ' + singularUnit(unit) : '')
 }
 function quantities(body: string) {
   const text = lower(body)
@@ -142,6 +181,7 @@ function quantities(body: string) {
     if (unit && !dateBefore.test(before)) found.add(measure(m[0], unit))
     found.add(measure(m[0]))
   }
+  for (const m of text.matchAll(ATTACHED_UNIT_RE)) found.add(measure(m[1]))
   return found
 }
 
@@ -156,6 +196,7 @@ function quantitiesSupported(
   venue: string[],
   fiscal: Set<string>,
   primaryJoined = '',
+  headerNonRoster = '',
 ) {
   const folded = lower(text)
   if (NON_ASCII_DIGIT_RE.test(folded)) return false
@@ -183,11 +224,12 @@ function quantitiesSupported(
     const before = ordinary.slice(0, at)
     const after = ordinary.slice(at + match[0].length)
     const unit = units.exec(after)?.[1]
+    const singularYearAdjective =
+      YEAR_SCALAR_RE.test(match[0]) &&
+      (!unit || (!/s$/i.test(unit) && !/^(?:people|children|feet)$/i.test(unit)))
     if (
-      !unit &&
-      (dateBefore.test(before) ||
-        YEAR_SCALAR_RE.test(match[0]) ||
-        DOC_PREFIX_RE.test(before))
+      singularYearAdjective ||
+      (!unit && (dateBefore.test(before) || DOC_PREFIX_RE.test(before)))
     )
       continue
     if (unit && ABSENT_UNIT_RE.test(after)) continue
@@ -215,25 +257,50 @@ function quantitiesSupported(
         LA_PREFIX_RE.test(before) &&
         ZIP5_RE.test(match[0]) &&
         'la ' + match[0]
-      const piece = clock || street || zip
       if (
-        piece &&
-        venue.some(
+        clock &&
+        venue.some((q) => appearsVerbatim(normClock(clock), normClock(q)))
+      )
+        continue
+      const location = street || zip
+      if (
+        location &&
+        (venue.some(
           (q) =>
-            appearsVerbatim(piece, q) ||
+            appearsVerbatim(location, q) ||
             (street && appearsVerbatim(normStreet(street), normStreet(q))),
-        )
+        ) ||
+          (headerNonRoster &&
+            (appearsVerbatim(location, headerNonRoster) ||
+              (street &&
+                appearsVerbatim(
+                  normStreet(street),
+                  normStreet(headerNonRoster),
+                )))))
       )
         continue
     }
     return false
   }
+  const PLACE_ADJ_RE = /^(?:city|parish|state|local|area) +/i
   for (const match of ordinary.matchAll(countWord)) {
     const after = ordinary.slice(match.index + match[0].length)
     const unit = units.exec(after)?.[1]
     if (!unit || ABSENT_UNIT_RE.test(after)) continue
-    const quantity = match[0] + ' ' + unit
-    if (!quotes.some((q) => appearsVerbatim(quantity, q))) return false
+    const candidates = new Set<string>()
+    for (const u of unitForms(unit)) {
+      candidates.add(match[0] + ' ' + u)
+      candidates.add(match[0] + '-' + u)
+    }
+    if (PLACE_ADJ_RE.test(unit)) {
+      const stripped = unit.replace(PLACE_ADJ_RE, '')
+      for (const u of unitForms(stripped)) {
+        candidates.add(match[0] + ' ' + u)
+        candidates.add(match[0] + '-' + u)
+      }
+    }
+    if (![...candidates].some((c) => quotes.some((q) => appearsVerbatim(c, q))))
+      return false
   }
   return true
 }
@@ -242,8 +309,17 @@ function quantitiesSupported(
 // an unrelated first name elsewhere cannot prove a full name. A civic
 // title alone says nothing about which individual held that office.
 const office =
-  /^(?:the|a|an|who|when|how|where|why|on|in|at|by|to|for|with|under|and|of|from|this|that|after|before|starting|effective|new|city|parish|metro|state|local|full|joint|regular|special|executive|finance|budget|planning|zoning|utilities|works|commission|commissioners?|committee|subcommittee|panel|authority|agency|department|office|division|council|councilmembers?|members?|service|public|police|jury|school|board|government|consolidated|councilman|councilwoman|chairman|chairwoman|chair|mayor|president|director|superintendent|judge|sheriff|captain|chief|senator|representative|attorney|mr|mrs|ms|dr|no|resolution|ordinance|motion|district|agenda|docket|january|february|march|april|may|june|july|august|september|october|november|december)$/i
+  /^(?:the|a|an|who|when|how|where|why|on|in|at|by|to|for|with|under|and|of|from|this|that|after|before|starting|effective|fy|new|city|parish|metro|state|local|full|joint|regular|special|executive|finance|budget|planning|zoning|utilities|works|commission|commissioners?|committee|subcommittee|panel|authority|agency|department|office|division|council|councilmembers?|members?|service|public|police|jury|school|board|government|consolidated|councilman|councilwoman|chairman|chairwoman|chair|mayor|president|director|superintendent|engineer|clerk|treasurer|administrator|manager|secretary|marshal|coroner|assessor|inspector|counsel|official|officer|judge|sheriff|captain|chief|senator|representative|attorney|mr|mrs|ms|dr|no|resolution|ordinance|motion|district|agenda|docket|january|february|march|april|may|june|july|august|september|october|november|december)$/i
 const proper = /(?<![\p{L}\p{N}])\p{Lu}[\p{L}'-]*(?:\s+\p{Lu}[\p{L}'-]*)*/gu
+function trimCivicEdges(words: string[], place: Set<string>) {
+  const isCivic = (w: string) =>
+    office.test(w) || place.has(w.toLowerCase()) || w === 'Louisiana'
+  let start = 0
+  let end = words.length
+  while (start < end && isCivic(words[start])) start++
+  while (end > start && isCivic(words[end - 1])) end--
+  return words.slice(start, end)
+}
 function namesSupported(
   text: string,
   quotes: string[],
@@ -255,24 +331,48 @@ function namesSupported(
 ) {
   const place = new Set(jurisdiction.replace(/-parish$/, '').split('-'))
   const body = foldForMatch(text).replace(/'s\b/g, ' , ')
+  const primaryNoComma = primaryJoined.replace(/,\s+/g, ' ')
+  const quotesNoComma = quotes.map((q) => q.replace(/,\s+/g, ' '))
   for (const m of body.matchAll(proper)) {
     const words = m[0].split(' ')
     const before = body.slice(0, m.index)
     const after = body.slice(m.index + m[0].length)
+    const streetPhrase =
+      /\b\d{1,6}\s+(?:[nswe]\.?\s+)?$/i.test(before) ||
+      STREET_SUFFIX_RE.test(lower(words[words.length - 1]))
     const titled =
-      TITLED_WORDS_RE.test(words.slice(0, -1).join(' ')) ||
-      TITLED_BEFORE_RE.test(before)
+      !streetPhrase &&
+      (TITLED_WORDS_RE.test(words.slice(0, -1).join(' ')) ||
+        TITLED_BEFORE_RE.test(before))
     const actor = ACTOR_BEFORE_RE.test(before) || ACTOR_AFTER_RE.test(after)
     const name = words.filter(
       (w) => !office.test(w) && !place.has(w.toLowerCase()) && w !== 'Louisiana',
     )
     if (!name.length || (name.length === 1 && !titled && !actor)) continue
+    const rawPhrase = lower(words.join(' '))
+    const edgeWords = trimCivicEdges(words, place)
+    const edgePhrase = edgeWords.length ? lower(edgeWords.join(' ')) : ''
     const phrase = lower(name.join(' '))
-    if (quotes.some((q) => appearsVerbatim(phrase, q))) continue
+    const candidates = [...new Set([rawPhrase, edgePhrase, phrase].filter(Boolean))]
+    if (candidates.some((p) => quotes.some((q) => appearsVerbatim(p, q))))
+      continue
     if (
       primaryJoined &&
-      (appearsVerbatim(phrase, primaryJoined) ||
-        appearsVerbatim(normStreet(phrase), normStreet(primaryJoined)))
+      candidates.some(
+        (p) =>
+          appearsVerbatim(p, primaryJoined) ||
+          appearsVerbatim(normStreet(p), normStreet(primaryJoined)),
+      )
+    )
+      continue
+    if (
+      !actor &&
+      !titled &&
+      candidates.some(
+        (p) =>
+          quotesNoComma.some((q) => appearsVerbatim(p, q)) ||
+          (primaryNoComma && appearsVerbatim(p, primaryNoComma)),
+      )
     )
       continue
     const surname = lower(name[name.length - 1])
@@ -290,14 +390,16 @@ function namesSupported(
       !actor &&
       !titled &&
       headerNonRoster &&
-      appearsVerbatim(phrase, headerNonRoster)
+      candidates.some((p) => appearsVerbatim(p, headerNonRoster))
     )
       continue
     if (
       !actor &&
       !titled &&
       venue.some((v) =>
-        appearsVerbatim(phrase, v.replace(ROOM_QUOTED_RE, 'room $1')),
+        candidates.some((p) =>
+          appearsVerbatim(p, v.replace(ROOM_QUOTED_RE, 'room $1')),
+        ),
       )
     )
       continue
@@ -328,8 +430,14 @@ export function reviewedProjection(
   // opening header can identify the meeting. Ignore unrelated pages.
   const opening = full.find((s) => s.folded)
   const headingDays =
-    opening?.locator === 'Page 1' ? printedDays(opening.text) : []
+    opening && PAGE_ONE_RE.test(opening.locator)
+      ? printedDays(opening.text)
+      : []
   const days = new Set(segments.flatMap((s) => printedDays(s.text)))
+  const daySuffixes = new Set<string>()
+  for (const s of segments) {
+    for (const suffix of printedDaySuffixes(s.text)) daySuffixes.add(suffix)
+  }
   if (headingDays.length === 1) days.add(headingDays[0])
   for (const { quote, pageOrSection, url: source } of citations) {
     if (
@@ -339,13 +447,30 @@ export function reviewedProjection(
       quote.length > LIMITS.maxQuote
     )
       continue
+    const normalized = lower(quote)
+    const primaryHits = segments.filter(
+      (s) => s.locator === pageOrSection && appearsVerbatim(quote, s.text),
+    )
+    if (primaryHits.length === 1) {
+      const matchesOnPrimary = boundaryMatches(
+        primaryHits[0].folded,
+        foldForMatch(quote),
+      ).length
+      if (
+        matchesOnPrimary >= 1 &&
+        (!ROSTER_LINE_RE.test(normalized) || matchesOnPrimary === 1)
+      ) {
+        own.add(JSON.stringify([pageOrSection, quote]))
+        quotes.push(normalized)
+        continue
+      }
+    }
     const hit = full.filter(
       (s) => s.locator === pageOrSection && appearsVerbatim(quote, s.text),
     )
     if (hit.length !== 1) continue
     const matchesOnPage = boundaryMatches(hit[0].folded, foldForMatch(quote)).length
     if (matchesOnPage < 1) continue
-    const normalized = lower(quote)
     if (ROSTER_LINE_RE.test(normalized) && matchesOnPage !== 1) continue
     if (primarySet.has(pageOrSection + '\0' + hit[0].text.trimEnd())) {
       own.add(JSON.stringify([pageOrSection, quote]))
@@ -377,6 +502,8 @@ export function reviewedProjection(
     ) {
       schedule.push(normalized)
       for (const day of printedDays(normalized)) days.add(day)
+      for (const suffix of printedDaySuffixes(normalized))
+        daySuffixes.add(suffix)
       if (
         LPSC_HEADER_RE.test(hit[0].text) &&
         LPSC_SESSION_RE.test(hit[0].text)
@@ -384,12 +511,11 @@ export function reviewedProjection(
         schedule.push('lpsc business and executive session')
     }
   }
-  const daySuffixes = new Set<string>()
   for (const d of days) daySuffixes.add(d.slice(4))
   const quotesJoined = quotes.join('\n')
   const primaryJoined = segments.map((s) => lower(s.text)).join('\n')
   const headerNonRoster =
-    opening?.locator === 'Page 1'
+    opening && PAGE_ONE_RE.test(opening.locator)
       ? opening.text
           .split('\n')
           .map((line) => lower(line))
@@ -399,8 +525,9 @@ export function reviewedProjection(
   const figures = new Set<string>()
   for (const q of quotes) for (const f of quantities(q)) figures.add(f)
   const supported = (text: string) => {
-    const time = CLOCK_TIME_RE.exec(text)?.[0]
-    const venue = time && schedule.some((q) => q.includes(time)) ? schedule : []
+    const time = CLOCK_TIME_RE.exec(text)?.[0]?.replace(/^0/, '')
+    const venue =
+      time && schedule.some((q) => normClock(q).includes(time)) ? schedule : []
     return (
       !!text.trim() &&
       datesSupported(text, days, daySuffixes) &&
@@ -412,6 +539,7 @@ export function reviewedProjection(
         venue,
         fiscal,
         primaryJoined,
+        headerNonRoster,
       ) &&
       namesSupported(
         text,
@@ -468,7 +596,14 @@ export function reviewedProjection(
           [],
           new Set<string>(),
         ) ||
-        !namesSupported(detail, cited, receipt.jurisdictionSlug, [], [])
+        !namesSupported(
+          detail,
+          cited,
+          receipt.jurisdictionSlug,
+          [],
+          [],
+          primaryJoined,
+        )
       )
         return 'unsupported_money'
     }
