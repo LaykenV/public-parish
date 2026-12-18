@@ -87,6 +87,8 @@ const ACTOR_AFTER_RE =
   /^\s+(?:voted|voting|moved|seconded|spoke|said|testified|objected|requested|proposed|asked|abstained|opposed|supported|was absent|was awarded|received|won)\b/i
 const VOTE_ROLE_RE = /\b(?:commissioner|chairman|nays|yeas|ayes)\b/
 const ROOM_QUOTED_RE = /\broom "([a-z0-9]+)"/g
+const ROOM_REF_RE =
+  /\broom\s+(?:(?:no\.?|#)\s*)?"?([+-]?[a-z0-9]+(?:[-./,][a-z0-9]+)*%?(?:\s+[b-hj-z](?![a-z0-9'])|\s+a(?=$|[,.;:)\]]|\s+(?:at|on|in|of|for|to|from|with|and|or)\b))?)"?/g
 const FY_AMENDMENTS_RE =
   /^fy (?:20)?\d{2}\/(?:20)?\d{2} general amendments and separate amendments \(final adoption\)$/
 const FINAL_ADOPT_RE = /^\d{2}-\d{2}-20\d{2} final adoption$/
@@ -215,6 +217,23 @@ function quantitiesSupported(
   }
   const money = dollarFigures(folded)
   if (money.length && checkPlainSummary(text, quotesJoined).length) return false
+  const allowedRooms = new Set<string>()
+  for (const q of [...venue, ...quotes]) {
+    for (const m of q.matchAll(ROOM_REF_RE)) {
+      const id = m[1].replace(/\s+/g, ' ')
+      if (/\d/.test(id) && !id.endsWith('%')) allowedRooms.add(id)
+    }
+  }
+  const roomSpans: Array<{ start: number; end: number }> = []
+  for (const m of folded.matchAll(ROOM_REF_RE)) {
+    const id = m[1].replace(/\s+/g, ' ')
+    if (!/\d/.test(id)) continue
+    if (!allowedRooms.has(id)) return false
+    const start = m.index
+    const end = start + m[0].length
+    if (units.test(folded.slice(end))) continue
+    roomSpans.push({ start, end })
+  }
   const ordinary = folded
     .replace(fiscalYear, (y) => ' '.repeat(y.length))
     .replace(RATIO_SPAN_RE, (s, at) => {
@@ -230,6 +249,7 @@ function quantitiesSupported(
   for (const match of ordinary.matchAll(scalar)) {
     const at = match.index
     if (money.some((m) => at >= m.start && at < m.end)) continue
+    if (roomSpans.some((s) => at >= s.start && at < s.end)) continue
     const before = ordinary.slice(0, at)
     const after = ordinary.slice(at + match[0].length)
     const unit = units.exec(after)?.[1]

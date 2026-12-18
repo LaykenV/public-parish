@@ -854,3 +854,223 @@ test('primary citation stays valid when neighboring context repeats boilerplate 
     ).hold,
   ).toBeUndefined()
 })
+
+test('allows exact room numbers only from a cited schedule and rejects wrong, uncited, or unrelated quantities', () => {
+  const ebrHeader =
+    '[[Page 1]]\nPLANNING AND ZONING COMMISSION MEETING\n222 St. Louis Street, Room 348\nMonday, January 25, 2027\n5:00 P.M.'
+  const scheduleCits = [
+    { url, pageOrSection: 'Page 1', quote: 'Monday, January 25, 2027' },
+    { url, pageOrSection: 'Page 1', quote: '222 St. Louis Street, Room 348' },
+    { url, pageOrSection: 'Page 1', quote: '5:00 P.M.' },
+  ]
+
+  // 1. EBR Jan 25 9918 Burbank Drive: passes with cited Room 348 + 5:00 P.M.
+  const burbankPrimary =
+    '[[Page 2]]\n10. Case 42-26 9918 Burbank Drive (Deferred by the Planning Commission November 16 and December 14) To rezone from Light Commercial One (LC1) to Heavy Commercial One (HC1).'
+  const burbankEvidence = ebrHeader + '\n\n' + burbankPrimary
+  const burbankCits = [
+    {
+      url,
+      pageOrSection: 'Page 2',
+      quote:
+        '10. Case 42-26 9918 Burbank Drive (Deferred by the Planning Commission November 16',
+    },
+    ...scheduleCits,
+  ]
+  const burbankDraft: ModelReceipt = {
+    ...draft,
+    jurisdictionSlug: 'east-baton-rouge-parish',
+    headline: '9918 Burbank Drive rezoning is on the Jan. 25 agenda',
+    plainEnglishSummary:
+      'A request to rezone 9918 Burbank Drive from Light Commercial One to Heavy Commercial One is on the January 25, 2027 Planning and Zoning Commission consent agenda. The item was previously deferred on November 16 and December 14.',
+    tldrBullets: ['Rezoning request on the January 25, 2027 agenda.'],
+    nextDeadline: {
+      date: '2027-01-25',
+      action:
+        'Planning and Zoning Commission meeting at 5:00 P.M. at 222 St. Louis Street, Room 348',
+    },
+    citations: burbankCits,
+  }
+  expect(
+    reviewedProjection(burbankDraft, burbankCits, burbankPrimary, burbankEvidence)
+      .hold,
+  ).toBeUndefined()
+
+  // 2. EBR Jan 25 Rouzan: passes with cited Room 348 + 5:00 P.M.
+  const rouzanPrimary =
+    '[[Page 3]]\n16. TND-1-07 Rouzan, Concept Plan Revision 19 (Deferred by Councilmember Racca on December 14) Proposed increases the overall unit count from 805 to 884 and reduces commercial and office area.'
+  const rouzanEvidence = ebrHeader + '\n\n' + rouzanPrimary
+  const rouzanCits = [
+    ...scheduleCits,
+    {
+      url,
+      pageOrSection: 'Page 3',
+      quote:
+        '16. TND-1-07 Rouzan, Concept Plan Revision 19 (Deferred by Councilmember Racca',
+    },
+    {
+      url,
+      pageOrSection: 'Page 3',
+      quote: 'Proposed increases the overall unit count from 805 to 884 and',
+    },
+  ]
+  const rouzanDraft: ModelReceipt = {
+    ...draft,
+    jurisdictionSlug: 'east-baton-rouge-parish',
+    headline:
+      'Rouzan plan revision on Jan. 25 agenda would raise units from 805 to 884',
+    plainEnglishSummary:
+      'A proposed revision to the Rouzan concept plan is on the Planning and Zoning Commission agenda for January 25, 2027. The proposal would increase the overall unit count from 805 to 884 and reduce the commercial and office area. Councilmember Racca previously deferred the item on December 14.',
+    tldrBullets: ['Would increase unit count from 805 to 884.'],
+    nextDeadline: {
+      date: '2027-01-25',
+      action:
+        'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 348',
+    },
+    citations: rouzanCits,
+  }
+  expect(
+    reviewedProjection(rouzanDraft, rouzanCits, rouzanPrimary, rouzanEvidence)
+      .hold,
+  ).toBeUndefined()
+
+  // 3. Reject wrong room numbers, suffixes on draft side, and shortcut bypasses
+  // (Case 42-26 figures, year 2027, Room No./# prefixes, and alphanumeric suffixes)
+  for (const wrongAction of [
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 349',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 34',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 3480',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 348-B',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 348A',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 348 B',
+    'Planning and Zoning Commission meeting in Room 348 A at 5:00 P.M., 222 St. Louis Street',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 42',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 26',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 42-26',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room No. 42',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room #42',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 2027',
+  ]) {
+    expect(
+      reviewedProjection(
+        {
+          ...burbankDraft,
+          nextDeadline: { date: '2027-01-25', action: wrongAction },
+        },
+        burbankCits,
+        burbankPrimary,
+        burbankEvidence,
+      ).hold,
+    ).toBe('unsupported_deadline')
+  }
+
+  // 3b. Reject truncated room when cited schedule carries a suffix (Room 348-B / 348A / 348 B)
+  for (const suffixedRoom of ['Room 348-B', 'Room 348A', 'Room 348 B']) {
+    const suffixedHeader = ebrHeader.replace('Room 348', suffixedRoom)
+    const suffixedEvidence = suffixedHeader + '\n\n' + burbankPrimary
+    const suffixedCits = burbankCits.map((c) => ({
+      ...c,
+      quote: c.quote.replace('Room 348', suffixedRoom),
+    }))
+    expect(
+      reviewedProjection(
+        { ...burbankDraft, citations: suffixedCits },
+        suffixedCits,
+        burbankPrimary,
+        suffixedEvidence,
+      ).hold,
+    ).toBe('unsupported_deadline')
+    expect(
+      reviewedProjection(
+        {
+          ...burbankDraft,
+          citations: suffixedCits,
+          nextDeadline: {
+            date: '2027-01-25',
+            action: `Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, ${suffixedRoom}`,
+          },
+        },
+        suffixedCits,
+        burbankPrimary,
+        suffixedEvidence,
+      ).hold,
+    ).toBeUndefined()
+  }
+
+  // 4. Reject uncited room even when Room 348 appears in opening-page evidence
+  const uncitedRoomCits = [
+    burbankCits[0],
+    { url, pageOrSection: 'Page 1', quote: 'Monday, January 25, 2027' },
+    { url, pageOrSection: 'Page 1', quote: '222 St. Louis Street' },
+    { url, pageOrSection: 'Page 1', quote: '5:00 P.M.' },
+  ]
+  expect(
+    reviewedProjection(
+      { ...burbankDraft, citations: uncitedRoomCits },
+      uncitedRoomCits,
+      burbankPrimary,
+      burbankEvidence,
+    ).hold,
+  ).toBe('unsupported_deadline')
+
+  // 5. Reject unrelated quantities reusing the room number (with or without units)
+  for (const badAction of [
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 348 seats',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 348 on 348 lots',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 348 for 348 residents',
+    'Planning and Zoning Commission meeting at 5:00 P.M., 222 St. Louis Street, Room 348 with 348',
+  ]) {
+    expect(
+      reviewedProjection(
+        {
+          ...burbankDraft,
+          nextDeadline: { date: '2027-01-25', action: badAction },
+        },
+        burbankCits,
+        burbankPrimary,
+        burbankEvidence,
+      ).hold,
+    ).toBe('unsupported_deadline')
+  }
+
+  // 6. Zachary-Slaughter land-use item lacks address/time citations and stays held
+  const zachPrimary =
+    '[[Page 2]]\n8. PA-2-27 24160 Zachary-Slaughter Highway and 24400-24500 Jacocks Road To amend the Comprehensive Land Use Plan from Agricultural/Rural to Commercial, located in Council District 1.'
+  const zachEvidence = ebrHeader + '\n\n' + zachPrimary
+  const zachCits = [
+    { url, pageOrSection: 'Page 1', quote: 'Monday, January 25, 2027' },
+    {
+      url,
+      pageOrSection: 'Page 2',
+      quote: 'the Comprehensive Land Use Plan from Agricultural/Rural to Commercial,',
+    },
+    {
+      url,
+      pageOrSection: 'Page 2',
+      quote:
+        '8. PA-2-27 24160 Zachary-Slaughter Highway and 24400-24500 Jacocks Road',
+    },
+  ]
+  expect(
+    reviewedProjection(
+      {
+        ...draft,
+        jurisdictionSlug: 'east-baton-rouge-parish',
+        headline:
+          'Land-use change on Zachary-Slaughter Highway is on the Jan. 25 agenda',
+        plainEnglishSummary:
+          'The East Baton Rouge Planning and Zoning Commission could vote Jan. 25, 2027, on a proposed land-use change for 24160 Zachary-Slaughter Highway and 24400-24500 Jacocks Road. The proposal would change the Comprehensive Land Use Plan for those properties from Agricultural/Rural to Commercial.',
+        tldrBullets: ['Proposed land-use change from Agricultural/Rural to Commercial.'],
+        nextDeadline: {
+          date: '2027-01-25',
+          action:
+            'Planning and Zoning Commission meeting at 5:00 P.M. at 222 St. Louis Street, Room 348',
+        },
+        citations: zachCits,
+      },
+      zachCits,
+      zachPrimary,
+      zachEvidence,
+    ).hold,
+  ).toBe('unsupported_deadline')
+})
