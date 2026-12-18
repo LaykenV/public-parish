@@ -23,6 +23,7 @@ import schema from '../schema'
 import { modules } from '../test.setup'
 import { LEASE_MS, MAX_ATTEMPTS } from './work'
 import {
+  EXHAUSTED_ARCHIVE_READ_REASON,
   LARGE_HISTORY_PDF_BYTES,
   LARGE_HISTORY_PDF_TIMEOUT_REASON,
 } from './queue'
@@ -3849,5 +3850,403 @@ describe('tightened backfill scope and archive-only defaults', () => {
       expect(agendaPub?.decision.scheduledDate).toBe('2027-01-25')
       expect(agendaPub?.nextDeadline.date).toBe('2027-01-25')
     })
+  })
+
+  test('archive.unchanged suppresses repeat reads only on proven exhausted unchanged archive-only versions while preserving originals, partial readings, honest coverage, manual retry, OCR, changed, and current work', async () => {
+    const run = setup()
+    const { createHash } = await import('node:crypto')
+    const todayDay = chicagoDay(Date.now())
+    const src = 'vermilion-school-board'
+    const lKey = 'vermilion-school-board:0'
+    const docUrl =
+      'https://vpsb-net.community.diligentoneplatform.com/document/11493'
+    const urlHash = createHash('sha256').update(docUrl).digest('hex')
+    const pdfV1 = new TextEncoder().encode('%PDF-1.4\nvermilion-context-v1\n')
+    const digestV1 = createHash('sha256').update(pdfV1).digest('hex')
+    const pdfV2 = new TextEncoder().encode('%PDF-1.4\nvermilion-context-v2\n')
+    const digestV2 = createHash('sha256').update(pdfV2).digest('hex')
+
+    async function seedExhaustedRescan(opts: {
+      gen: string
+      selection?: 'context' | 'undated' | 'current'
+      fetchLane?: 'history' | 'current'
+      readLane?: 'history' | 'current'
+      unresolved?: boolean
+      includeContextPaid?: boolean
+      omitPaidSinceDay?: boolean
+      withPartialReading?: boolean
+      withOcrOnDeadRead?: boolean
+      deadAttempts?: number
+      attemptOutcomes?: Array<'expired' | 'retry' | 'dead' | 'paused'>
+      withActiveQueuedRead?: boolean
+    }) {
+      await run.t.mutation(pipe.queue.start, {
+        generation: opts.gen,
+        sourceSlugs: [src],
+        mode: 'shadow',
+        asOfDay: todayDay,
+        backfillWindowDays: 3,
+        ...(opts.omitPaidSinceDay ? {} : { paidSinceDay: todayDay }),
+        ...(opts.includeContextPaid ? { includeContextPaid: true } : {}),
+      })
+      await run.t.mutation(pipe.queue.setState, {
+        generation: opts.gen,
+        state: 'running',
+        allowPaid: false,
+      })
+      return await run.t.run(async (ctx) => {
+        const ts = Date.now()
+        const storageV1 = await ctx.storage.store(
+          new Blob([pdfV1], { type: 'application/pdf' }),
+        )
+        const storageV2 = await ctx.storage.store(
+          new Blob([pdfV2], { type: 'application/pdf' }),
+        )
+        const ocrStorage = await ctx.storage.store(
+          new Blob(['ocr-text'], { type: 'text/plain' }),
+        )
+        const initialScanId = await ctx.db.insert('pipelineScans', {
+          generation: opts.gen,
+          sourceSlug: src,
+          listingKey: lKey,
+          startedAt: ts - 21_600_000,
+          checkedAt: ts - 21_600_000,
+          found: 1,
+          excluded: 0,
+          unchanged: 0,
+          versions: 1,
+          pages: 0,
+          items: 0,
+          pending: 0,
+          archived: 0,
+          verified: 0,
+          held: 0,
+          failed: 1,
+        })
+        const targetId = await ctx.db.insert('pipelineTargets', {
+          generation: opts.gen,
+          sourceSlug: src,
+          recordKey: 'vsb-11493',
+          bodyKey: src,
+          url: docUrl,
+          etag: '"vsb-v1"',
+          ...(opts.unresolved ? { unresolved: true } : {}),
+          firstSeenAt: ts - 21_600_000,
+          lastSeenAt: ts,
+        })
+        const sel = opts.selection ?? 'context'
+        const versionId = await ctx.db.insert('pipelineVersions', {
+          generation: opts.gen,
+          sourceSlug: src,
+          targetId,
+          versionKey: 'vk-vsb-1',
+          url: docUrl,
+          finalUrl: docUrl,
+          title: 'November 18, 2026 Board Packet',
+          recordKind: 'agenda',
+          meetingDay: sel === 'current' ? todayDay : '2026-11-18',
+          publishedDate: sel === 'current' ? todayDay : '2026-11-18',
+          selection: sel,
+          digest: digestV1,
+          storageId: storageV1,
+          contentType: 'application/pdf',
+          bytes: 23_632_253,
+          fetchedAt: ts - 21_600_000,
+        })
+        await ctx.db.patch('pipelineTargets', targetId, {
+          currentVersionId: versionId,
+        })
+        if (opts.withPartialReading) {
+          await ctx.db.insert('pipelineReadings', {
+            generation: opts.gen,
+            versionId,
+            readerVersion: READER_VERSION,
+            startedAt: ts - 21_000_000,
+            totalPages: 246,
+            totalItems: 0,
+            pages: 120,
+            items: 0,
+            complete: false,
+            queuedThrough: 0,
+            issues: ['blocked_pages'],
+          })
+        }
+        const deadAttempts = opts.deadAttempts ?? MAX_ATTEMPTS
+        const deadReadId = await ctx.db.insert('pipelineJobs', {
+          generation: opts.gen,
+          sourceSlug: src,
+          scanId: initialScanId,
+          stage: 'read',
+          lane: opts.readLane ?? 'history',
+          state: 'dead',
+          targetId,
+          versionId,
+          ...(opts.withOcrOnDeadRead ? { ocrStorageId: ocrStorage } : {}),
+          attempts: deadAttempts,
+          dueAt: ts - 10_000_000,
+          createdAt: ts - 21_000_000,
+          updatedAt: ts - 10_000_000,
+          reason: 'lease_expired',
+        })
+        const outcomes =
+          opts.attemptOutcomes ??
+          Array.from({ length: deadAttempts }, () => 'expired' as const)
+        for (let i = 0; i < outcomes.length; i++) {
+          await ctx.db.insert('pipelineAttempts', {
+            jobId: deadReadId,
+            claimToken: `tok-${i}`,
+            startedAt: ts - (20 - i) * 600_000,
+            finishedAt: ts - (20 - i) * 600_000 + 500_000,
+            outcome: outcomes[i],
+            reason: outcomes[i] === 'paused' ? 'operator_pause' : 'lease_expired',
+          })
+        }
+        if (opts.withActiveQueuedRead) {
+          await ctx.db.insert('pipelineJobs', {
+            generation: opts.gen,
+            sourceSlug: src,
+            scanId: initialScanId,
+            stage: 'read',
+            lane: 'history',
+            state: 'queued',
+            targetId,
+            versionId,
+            attempts: 0,
+            dueAt: ts + 60_000,
+            createdAt: ts,
+            updatedAt: ts,
+          })
+        }
+        const rescanId = await ctx.db.insert('pipelineScans', {
+          generation: opts.gen,
+          sourceSlug: src,
+          listingKey: lKey,
+          startedAt: ts,
+          checkedAt: ts,
+          found: 1,
+          excluded: 0,
+          unchanged: 0,
+          versions: 0,
+          pages: 0,
+          items: 0,
+          pending: 1,
+          archived: 0,
+          verified: 0,
+          held: 0,
+          failed: 0,
+        })
+        const listing = await ctx.db
+          .query('pipelineListings')
+          .withIndex('by_generation_and_listingKey', (q) =>
+            q.eq('generation', opts.gen).eq('listingKey', lKey),
+          )
+          .unique()
+        if (listing) {
+          await ctx.db.patch('pipelineListings', listing._id, {
+            latestScanId: rescanId,
+            lastAttemptAt: ts,
+            lastSuccessAt: ts,
+          })
+        }
+        const obsId = await ctx.db.insert('pipelineObservations', {
+          generation: opts.gen,
+          sourceSlug: src,
+          scanId: rescanId,
+          targetId,
+          url: docUrl,
+          urlHash,
+          title: 'November 18, 2026 Board Packet',
+          recordKind: 'agenda',
+          meetingDay: sel === 'current' ? todayDay : '2026-11-18',
+          publishedDate: sel === 'current' ? todayDay : '2026-11-18',
+          selection: sel,
+          status: 'queued',
+          observedAt: ts,
+        })
+        const fetchJobId = await ctx.db.insert('pipelineJobs', {
+          generation: opts.gen,
+          sourceSlug: src,
+          scanId: rescanId,
+          stage: 'fetch',
+          lane: opts.fetchLane ?? 'history',
+          state: 'queued',
+          targetId,
+          observationId: obsId,
+          attempts: 0,
+          dueAt: ts,
+          createdAt: ts,
+          updatedAt: ts,
+        })
+        return {
+          targetId,
+          versionId,
+          deadReadId,
+          rescanId,
+          fetchJobId,
+          storageV1,
+          storageV2,
+          ocrStorage,
+        }
+      })
+    }
+
+    // 1. Proven exhausted context PDF on HTTP 304 rescan: suppresses repeat read, preserves original & honest incomplete coverage
+    const case304 = await seedExhaustedRescan({ gen: 'exh-304' })
+    const t304 = await run.t.mutation(pipe.queue.claimNext, {
+      generation: 'exh-304',
+    })
+    expect(
+      await run.t.mutation(pipe.archive.acceptFetch, {
+        ...t304!,
+        expectedVersion: case304.versionId,
+      }),
+    ).toEqual({ accepted: true, stored: false })
+    const after304 = await run.t.run(async (ctx) => ({
+      fetchJob: await ctx.db.get('pipelineJobs', case304.fetchJobId),
+      deadJob: await ctx.db.get('pipelineJobs', case304.deadReadId),
+      version: await ctx.db.get('pipelineVersions', case304.versionId),
+      scan: await ctx.db.get('pipelineScans', case304.rescanId),
+      listing: await ctx.db
+        .query('pipelineListings')
+        .withIndex('by_generation_and_listingKey', (q) =>
+          q.eq('generation', 'exh-304').eq('listingKey', lKey),
+        )
+        .unique(),
+      rescanJobs: await ctx.db
+        .query('pipelineJobs')
+        .withIndex('by_scanId_and_state', (q) =>
+          q.eq('scanId', case304.rescanId),
+        )
+        .collect(),
+    }))
+    expect(after304.fetchJob?.state).toBe('held')
+    expect(after304.fetchJob?.reason).toBe(EXHAUSTED_ARCHIVE_READ_REASON)
+    expect(after304.rescanJobs.filter((j) => j.stage === 'read')).toHaveLength(0)
+    expect(after304.deadJob?.state).toBe('dead')
+    expect(after304.version?.storageId).toBe(case304.storageV1)
+    expect(after304.scan?.held).toBe(1)
+    expect(after304.scan?.pending).toBe(0)
+    expect(after304.listing?.lastCompleteAt).toBeUndefined()
+    expect(after304.listing?.lastProblem).toBe('incomplete_review')
+
+    // 1b. Manual retry & OCR attachment remain fully recoverable on the dead job
+    await run.t.mutation(pipe.queue.retry, {
+      generation: 'exh-304',
+      jobId: case304.deadReadId,
+      ocrStorageId: case304.ocrStorage,
+    })
+    const retried = await run.t.run((ctx) =>
+      ctx.db.get('pipelineJobs', case304.deadReadId),
+    )
+    expect(retried?.state).toBe('queued')
+    expect(retried?.attempts).toBe(0)
+    expect(retried?.ocrStorageId).toBe(case304.ocrStorage)
+
+    // 2. Proven exhausted context PDF on same-bytes rescan: also suppresses repeat read
+    const caseSame = await seedExhaustedRescan({ gen: 'exh-same-bytes' })
+    const tSame = await run.t.mutation(pipe.queue.claimNext, {
+      generation: 'exh-same-bytes',
+    })
+    expect(
+      await run.t.mutation(pipe.archive.acceptFetch, {
+        ...tSame!,
+        expectedVersion: caseSame.versionId,
+        raw: {
+          storageId: caseSame.storageV1,
+          contentType: 'application/pdf',
+          finalUrl: docUrl,
+          bytes: pdfV1.byteLength,
+          digest: digestV1,
+        },
+        etag: '"vsb-v1"',
+      }),
+    ).toEqual({ accepted: true, stored: false })
+    const afterSame = await run.t.run(async (ctx) => ({
+      fetchJob: await ctx.db.get('pipelineJobs', caseSame.fetchJobId),
+      rescanJobs: await ctx.db
+        .query('pipelineJobs')
+        .withIndex('by_scanId_and_state', (q) =>
+          q.eq('scanId', caseSame.rescanId),
+        )
+        .collect(),
+    }))
+    expect(afterSame.fetchJob?.state).toBe('held')
+    expect(afterSame.fetchJob?.reason).toBe(EXHAUSTED_ARCHIVE_READ_REASON)
+    expect(afterSame.rescanJobs.filter((j) => j.stage === 'read')).toHaveLength(0)
+
+    // 3. Changed bytes on rescan: creates new version and queues fresh read
+    const caseChanged = await seedExhaustedRescan({ gen: 'exh-changed-bytes' })
+    const tChanged = await run.t.mutation(pipe.queue.claimNext, {
+      generation: 'exh-changed-bytes',
+    })
+    expect(
+      await run.t.mutation(pipe.archive.acceptFetch, {
+        ...tChanged!,
+        expectedVersion: caseChanged.versionId,
+        raw: {
+          storageId: caseChanged.storageV2,
+          contentType: 'application/pdf',
+          finalUrl: docUrl,
+          bytes: pdfV2.byteLength,
+          digest: digestV2,
+        },
+        etag: '"vsb-v2"',
+      }),
+    ).toEqual({ accepted: true, stored: true })
+    const afterChanged = await run.t.run(async (ctx) => ({
+      target: await ctx.db.get('pipelineTargets', caseChanged.targetId),
+      rescanJobs: await ctx.db
+        .query('pipelineJobs')
+        .withIndex('by_scanId_and_state', (q) =>
+          q.eq('scanId', caseChanged.rescanId),
+        )
+        .collect(),
+    }))
+    expect(afterChanged.target?.currentVersionId).not.toBe(
+      caseChanged.versionId,
+    )
+    expect(
+      afterChanged.rescanJobs.filter(
+        (j) => j.stage === 'read' && j.state === 'queued',
+      ),
+    ).toHaveLength(1)
+
+    // 4. Negative safeguards: ALL of these MUST still queue a fresh read on 304
+    const negatives: Array<Parameters<typeof seedExhaustedRescan>[0]> = [
+      { gen: 'exh-neg-partial', withPartialReading: true },
+      { gen: 'exh-neg-under-attempted', deadAttempts: 1 },
+      {
+        gen: 'exh-neg-paused-attempts',
+        deadAttempts: MAX_ATTEMPTS,
+        attemptOutcomes: ['paused', 'paused', 'paused', 'expired'],
+      },
+      { gen: 'exh-neg-ocr-dead', withOcrOnDeadRead: true },
+      { gen: 'exh-neg-paid-context', includeContextPaid: true, omitPaidSinceDay: true },
+      { gen: 'exh-neg-current', selection: 'current', fetchLane: 'current', readLane: 'current' },
+      { gen: 'exh-neg-unresolved', unresolved: true },
+      { gen: 'exh-neg-active-retry', withActiveQueuedRead: true },
+    ]
+    for (const neg of negatives) {
+      const seeded = await seedExhaustedRescan(neg)
+      const ticket = await run.t.mutation(pipe.queue.claimNext, {
+        generation: neg.gen,
+      })
+      await run.t.mutation(pipe.archive.acceptFetch, {
+        ...ticket!,
+        expectedVersion: seeded.versionId,
+      })
+      const rescanJobs = await run.t.run((ctx) =>
+        ctx.db
+          .query('pipelineJobs')
+          .withIndex('by_scanId_and_state', (q) =>
+            q.eq('scanId', seeded.rescanId),
+          )
+          .collect(),
+      )
+      expect(
+        rescanJobs.filter((j) => j.stage === 'read' && j.state === 'queued'),
+        `expected ${neg.gen} to still queue a fresh read`,
+      ).toHaveLength(1)
+    }
   })
 })
