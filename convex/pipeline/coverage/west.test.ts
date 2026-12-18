@@ -1,45 +1,22 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { hostAllowed } from '../../sources/http'
-import { SOURCES } from '../../sources/registry'
-import { discoverListing } from '../discovery'
+import {
+  createCoverageHarness,
+  expectValidCoverageSources,
+  stubFetch,
+  TEST_DAY as day,
+} from '../../../evals/coverageTestHelpers'
 import { sources } from './west'
 
-const day = '2026-12-17'
-function config(slug: string) {
-  const source = sources.find((s) => s.slug === slug)
-  if (!source) throw new Error('Unknown source ' + slug)
-  return source
-}
-function list(slug: string, index = 0, asOf = day) {
-  return discoverListing(config(slug), index, asOf)
-}
-function answer(
-  handler: (url: string, init: RequestInit) => string | Response,
-) {
-  const fetch = vi.fn(async (url: string, init: RequestInit) => {
-    const response = handler(url, init)
-    return typeof response === 'string' ? new Response(response) : response
-  })
-  vi.stubGlobal('fetch', fetch)
-  return fetch
-}
+const { source: config, list } = createCoverageHarness(sources, day)
+const answer = stubFetch
 afterEach(() => vi.unstubAllGlobals())
 
-test('uses private, bounded sources with distinct slugs on approved hosts', () => {
-  const local = ['lafayette-parish', 'calcasieu-parish', 'vermilion-parish']
-  const configs = [...SOURCES, ...sources]
-  expect(new Set(configs.map((s) => s.slug)).size).toBe(configs.length)
-  for (const s of sources) {
-    expect(local).toContain(s.jurisdictionSlug)
-    expect(s.firecrawl).toBe('never')
-    expect(Boolean(s.discover)).toBe(!s.listings.length)
-    expect(hostAllowed(s.rootUrl, s.allowedHosts)).toBe(true)
-    expect(s.allowedHosts.every((h) => !h.includes('*'))).toBe(true)
-    for (const listing of s.listings) {
-      if (listing.kind === 'html')
-        expect(hostAllowed(listing.url, s.allowedHosts)).toBe(true)
-    }
-  }
+test('uses bounded west sources with distinct slugs on approved hosts', () => {
+  expectValidCoverageSources(sources, [
+    'lafayette-parish',
+    'calcasieu-parish',
+    'vermilion-parish',
+  ])
 })
 
 test('keeps board and committee Diligent documents separate and retains both agenda and minutes', async () => {
@@ -164,29 +141,6 @@ test('does not rediscover existing jury clip agendas or mix planning, committees
   ).toBe(true)
 })
 
-test('matches the exact public notice authority, reports unsupported Word files and keeps filing dates separate', async () => {
-  const row = (
-    name: string,
-    file: string,
-  ) => `<tr><td>${name}</td><td>December 11, 2026</td>
-   <td><a href="/media/file/${file}">Notice</a></td></tr>`
-  answer(
-    () =>
-      row('Town of Maurice', 'notice.docx') +
-      row('Town of Maurice', 'agenda-11-18-26.pdf') +
-      row('Town of Maurice Planning', 'planning.pdf') +
-      row('Town of Vinton', 'vinton.pdf'),
-  )
-  const out = await list('vermilion-maurice')
-  expect(out.incomplete).toBe(true)
-  expect(out.documents).toHaveLength(1)
-  expect(out.documents[0]).toMatchObject({
-    url: 'https://www.doa.la.gov/media/file/agenda-11-18-26.pdf',
-    publishedDate: '2026-12-11',
-  })
-  expect(out.documents[0].meetingDay).toBeUndefined()
-})
-
 test('binds the new state board folder and the legacy numeric prefix to the same authority', async () => {
   const path = '/Files/Entity/E62FE234-D7A6-4152-B226-247A1D6ECBAA/Notice'
   const old =
@@ -247,6 +201,7 @@ test('separates dated minutes, undated minutes and the current zoning agenda on 
     'agenda',
   ])
 })
+
 test('stops after six matching calendar events and reports a partial listing', async () => {
   const fetch = answer((url) =>
     url.includes('StartDate=')
@@ -262,19 +217,15 @@ test('stops after six matching calendar events and reports a partial listing', a
   expect(out.incomplete).toBe(true)
 })
 
-test('keeps Sulphur zoning out of land use and supplements the existing council agenda exactly once', async () => {
+test('supplements the Sulphur council agenda with minutes and resolutions only', async () => {
   const row = (n: string, title: string, kind = 'Agenda') =>
     `<tr><td><a href="/AgendaCenter/ViewFile/${kind}/_12212026-${n}">${title}</a></td></tr>`
-  answer((url) =>
-    url.includes('Land-Use')
-      ? row('269', 'Agenda')
-      : row('267', 'Regular council agenda') +
-        row('270', 'Resolutions and Ordinances') +
-        row('260', 'Minutes', 'Minutes'),
+  answer(
+    () =>
+      row('267', 'Regular council agenda') +
+      row('270', 'Resolutions and Ordinances') +
+      row('260', 'Minutes', 'Minutes'),
   )
-  const land = await list('calcasieu-sulphur-land')
-  expect(land.incomplete).toBe(true)
-  expect(land.documents).toHaveLength(0)
   const council = await list('calcasieu-sulphur-minutes')
   expect(council.documents.map((d) => d.recordKind)).toEqual([
     'other',
@@ -282,7 +233,7 @@ test('keeps Sulphur zoning out of land use and supplements the existing council 
   ])
 })
 
-test('requires a meeting-specific document label before assigning a one-time event', async () => {
+test('requires a meeting-specific label before assigning a CivicClerk one-time event', async () => {
   answer(() =>
     JSON.stringify({
       value: [
@@ -294,72 +245,17 @@ test('requires a meeting-specific document label before assigning a one-time eve
             {
               fileId: 3,
               type: 'Agenda',
-              name: 'Committee Meeting December 15',
+              name: 'Supplemental City Council Agenda',
             },
-            { fileId: 4, type: 'Agenda', name: 'City Council' },
+            { fileId: 4, type: 'Agenda', name: 'Other Hearing' },
           ],
         },
       ],
     }),
   )
-  const out = await list('vermilion-abbeville-special-committee')
+  const out = await list('calcasieu-lake-charles-supplement')
   expect(out.documents).toHaveLength(1)
   expect(out.documents[0].url).toContain('fileId=3,')
-})
-
-test('follows Westlake public attachments without reusing the council date for prior minutes', async () => {
-  const base = 'https://cityofwestlake.civicweb.net/document/'
-  answer((url) =>
-    url.includes('www.doa.la.gov')
-      ? `<tr><td>City of Westlake</td><td>December 11</td>
-    <td><a href="${base}9065/Meeting.docx">Notice</a></td></tr>`
-      : `<h1>WESTLAKE CITY COUNCIL AGENDA</h1><p>December 14, 2026</p>
-    <a href="${base}9081">Minutes November 16, 2026</a>
-    <a href="${base}9077">Adopting Ordinance 1100</a>
-    <a href="https://example.com/document/1">Water &amp; Gas</a>`,
-  )
-  const out = await list('calcasieu-westlake-packets')
-  expect(out.documents.map((d) => [d.recordKind, d.meetingDay])).toEqual([
-    ['agenda', '2026-12-14'],
-    ['minutes', '2026-11-16'],
-    ['other', '2026-12-14'],
-  ])
-})
-
-test('keeps jury releases as dated announcements even if their headings mention a proposal', async () => {
-  const item = (n: number, name: string) =>
-    `<a class="item-title" href="/Home/Components/News/News/${n}/252" aria-label="published on 07/02/2026">${name}</a>`
-  answer((url) =>
-    url.includes('-arch')
-      ? item(6065, 'Police Jury Announces Reduction in Tax Levies')
-      : item(6116, 'Police Jurors Hear Presentation of Proposed Budget') +
-        item(6115, 'Road closure'),
-  )
-  const out = await list('calcasieu-jury-releases')
-  expect(
-    out.documents.map((d) => [d.recordKind, d.postedDay, d.meetingDay]),
-  ).toEqual([
-    ['other', '2026-07-02', undefined],
-    ['other', '2026-07-02', undefined],
-  ])
-})
-
-test('does not count scripts, off-site links or a server challenge as a valid listing', async () => {
-  const fetch = answer(
-    () =>
-      new Response('', {
-        status: 302,
-        headers: { Location: 'https://elsewhere.invalid/notices' },
-      }),
-  )
-  await expect(list('calcasieu-vinton')).rejects.toThrow(/outside/)
-  expect(fetch).toHaveBeenCalledTimes(1)
-  answer(() => new Response('<p>NOTICE OF PUBLIC MEETING</p>', { status: 206 }))
-  await expect(list('vermilion-library')).rejects.toThrow(/HTTP 206/)
-  answer(() => '<html>Additional Verification Required</html>')
-  await expect(list('vermilion-library')).rejects.toThrow(/blocked/)
-  answer(() => '<script>NOTICE OF PUBLIC MEETING</script>')
-  await expect(list('vermilion-library')).rejects.toThrow(/proceedings/)
 })
 
 test('keeps a multi-date LDEQ register undated and rejects search results for another applicant', async () => {
@@ -378,80 +274,4 @@ test('keeps a multi-date LDEQ register undated and rejects search results for an
   await expect(list('vermilion-jury-permits')).rejects.toThrow(
     /mixed applicant/,
   )
-})
-
-test('pairs Erath downloads with the heading of their own card and reports missing files', async () => {
-  const card = (title: string, filename: string) =>
-    `<div class="list-box"><h3>${title}</h3><a href="${filename}">Download</a></div>`
-  answer((url) =>
-    url.endsWith('/agendas-custom/')
-      ? card(
-          'Agenda December 14, 2026',
-          '/wp-content/uploads/2026/12/AgendaDEC142026.pdf',
-        )
-      : card(
-          'Minutes November 9, 2026',
-          '/wp-content/uploads/2026/12/Nov92026mins.pdf',
-        ) +
-        card('Minutes January 2016', '') +
-        card(
-          'Minutes December 2014',
-          '/wp-content/uploads/2015/01/Minutes-2014-12-08.pdf',
-        ),
-  )
-  const out = await list('vermilion-erath')
-  expect(out.incomplete).toBe(true)
-  expect(
-    out.documents.map((d) => [d.recordKind, d.meetingDay, d.publishedDate]),
-  ).toEqual([
-    ['agenda', '2026-12-14', '2026-12-14'],
-    ['minutes', '2026-11-09', '2026-11-09'],
-    ['minutes', undefined, undefined],
-  ])
-})
-
-test('requires visible prices and units and leaves a utility rate table undated', async () => {
-  answer(
-    () =>
-      '<h2>Residential Water Rates</h2><p>First 2,000 gallons $20.25. January 10, 2026</p>',
-  )
-  const { documents } = await list('vermilion-water-2-rates')
-  expect(documents).toHaveLength(1)
-  expect(documents[0].recordKind).toBe('other')
-  expect(documents[0].meetingDay).toBeUndefined()
-  expect(documents[0].publishedDate).toBeUndefined()
-  answer(
-    () =>
-      '<h2>Residential Water Rates</h2><script>$20.25 per 2,000 gallons</script>',
-  )
-  await expect(list('vermilion-water-2-rates')).rejects.toThrow(/units/)
-  answer(() => '<h2>Residential Water Rates</h2><p>$20.25 per household</p>')
-  await expect(list('vermilion-water-2-rates')).rejects.toThrow(/units/)
-})
-
-test('classifies date-only board links and keeps contradictory labels out of the meeting calendar', async () => {
-  answer(
-    () => `<a href="/wp-content/uploads/261216DecBocAdg-1.pdf">December 16, 2026</a>
-    <a href="/wp-content/uploads/261120NovBocSpecialMin.pdf">November 20, 2026</a>`,
-  )
-  const files = await list('vermilion-abbeville-hospital')
-  expect(files.incomplete).toBe(false)
-  expect(files.documents.map((d) => [d.recordKind, d.meetingDay])).toEqual([
-    ['agenda', '2026-12-16'],
-    ['minutes', '2026-11-20'],
-  ])
-  answer(
-    () =>
-      '<a href="/documents/633/SPECIAL_MEETING_MINTUES_DECEMBER_3_2026.pdf">SPECIAL MEETING DECEMBER 3 2026</a>',
-  )
-  const special = await list('vermilion-water-2')
-  expect(special.documents[0]).toMatchObject({
-    recordKind: 'minutes',
-    meetingDay: '2026-12-03',
-  })
-  answer(() => '<a href="/wp-content/uploads/MT-08-17-2026.pdf">8/18/26</a>')
-  const westlake = await list('calcasieu-westlake')
-  expect(westlake.incomplete).toBe(true)
-  expect(westlake.documents[0].meetingDay).toBeUndefined()
-  expect(westlake.documents[0].publishedDate).toBeUndefined()
 })

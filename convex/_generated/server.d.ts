@@ -56,6 +56,7 @@ type Env = {
   readonly PIPELINE_DELIVERY_SHA256: string | undefined;
   readonly PIPELINE_RELEASE_SHA256: string | undefined;
   readonly PIPELINE_SHADOW_ENABLED: string | undefined;
+  readonly PIPELINE_UPDATES_SHA256: string | undefined;
   readonly PUBLIC_SITE_URL: string | undefined;
   readonly SOURCE_MONITORING_ENABLED: string | undefined;
   readonly STUDIO_API_KEY: string | undefined;

@@ -285,6 +285,32 @@ function Report({ run, now }: { run: Run; now: number }) {
         {complete} of {listings.length} listings complete · {overdue} overdue ·{' '}
         {count(health.heldJobs)} jobs held · {count(health.failedJobs)} failed
       </p>
+      {health.publishing === 'on' && (
+        <p>Verified changes publish automatically.</p>
+      )}
+      {health.publishing === 'stopped' && (
+        <p className="text-alert">
+          Public updates stopped. Check the publisher, release settings and
+          inventory pass.
+        </p>
+      )}
+      {health.updateIssues.length > 0 && (
+        <details className="mt-3 text-[15px]">
+          <summary className="cursor-pointer text-alert">
+            Public updates waiting for evidence
+          </summary>
+          <ul>
+            {health.updateIssues.map((issue, i) => (
+              <li key={i}>
+                {issue.headline} · {describe(issue.issue)}
+                {issue.retryAt && (
+                  <> · Next check {clock.format(issue.retryAt)}</>
+                )}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {health.oldestQueuedAt && (
         <p>
           Oldest waiting job added {formatRelative(health.oldestQueuedAt, now)}.

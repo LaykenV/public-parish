@@ -9,6 +9,8 @@ import { jurisdictionSlug } from '../validators'
 import { candidateSources, MAX_LISTINGS } from './catalog'
 import { followupExpected } from './historySchema'
 import { deploymentState, jobStage, runMode } from './tables'
+import { switchRow, releaseRow } from './released'
+import { activeUpdates } from './updatePermit'
 import { getGeneration } from './work'
 
 const runHeader = v.object({
@@ -63,13 +65,28 @@ const summary = v.object({
   earliestUncertainCall: v.optional(v.number()),
   heldJobs: v.number(),
   failedJobs: v.number(),
+  publishing: v.optional(literals('on', 'stopped')),
+  updateIssues: v.array(
+    v.object({
+      headline: v.string(),
+      issue: v.string(),
+      retryAt: v.optional(v.number()),
+    }),
+  ),
 })
 const healthArgs = { generation: v.string(), now: v.number() }
 const LIMIT = 100
+const SOURCE_BY_SLUG = new Map(candidateSources.map((s) => [s.slug, s]))
 function header(row: Doc<'pipelineGenerations'>) {
-  const { generation, mode, state, asOfDay, startedAt, allowPaid, automatic } =
-    row
-  return { generation, mode, state, asOfDay, startedAt, allowPaid, automatic }
+  return {
+    generation: row.generation,
+    mode: row.mode,
+    state: row.state,
+    asOfDay: row.asOfDay,
+    startedAt: row.startedAt,
+    allowPaid: row.allowPaid,
+    automatic: row.automatic,
+  }
 }
 export const runs = query({
   args: {},
@@ -118,102 +135,125 @@ async function overview(
   if (!Number.isSafeInteger(now)) throw new Error('Invalid check time.')
   const run = await getGeneration(ctx, generation)
   if (!run) throw new Error('Unknown generation.')
-  const records = await ctx.db
-    .query('pipelineListings')
-    .withIndex('by_generation_and_listingKey', (q) =>
-      q.eq('generation', generation),
-    )
-    .take(MAX_LISTINGS + 1)
-  if (records.length > MAX_LISTINGS)
-    throw new Error('Source inventory exceeds the supported limit.')
-  const listings = await Promise.all(
-    records.map(async (row) => {
-      const source = candidateSources.find((s) => s.slug === row.sourceSlug)
-      const scan = row.latestScanId
-        ? await ctx.db.get('pipelineScans', row.latestScanId)
-        : null
-      const {
-        listingKey,
-        sourceSlug,
-        intervalMs,
-        lastAttemptAt,
-        lastSuccessAt,
-        lastCompleteAt,
-      } = row
-      const label =
-        source?.name && source.name !== row.label
-          ? source.name + ' · ' + row.label
-          : row.label
-      return {
-        listingKey,
-        sourceSlug,
-        name: label,
-        jurisdictionSlug: source?.jurisdictionSlug,
-        officialUrl: source?.rootUrl,
-        intervalMs,
-        lastAttemptAt,
-        lastSuccessAt,
-        lastCompleteAt,
-        status: listingState(row, scan, run, now),
-        problem: scan?.problem ?? row.lastProblem,
-        scan,
-      }
-    }),
-  )
-  const watches = await ctx.db
-    .query('historyFollowups')
-    .withIndex('by_generation_and_state_and_dueAt', (q) =>
-      q.eq('generation', generation).eq('state', 'open').lte('dueAt', now),
-    )
-    .take(11)
-  const due = await Promise.all(
-    watches.slice(0, 10).map(async (w) => {
-      const matter = await ctx.db
-        .query('historyMatters')
-        .withIndex('by_generation_and_matterKey', (q) =>
-          q.eq('generation', generation).eq('matterKey', w.matterKey),
-        )
-        .unique()
-      return {
-        question: matter?.question ?? 'Check the original question',
-        sourceSlug: w.sourceSlug,
-        expected: w.expected,
-        dueAt: w.dueAt,
-        failures: w.failures,
-        escalated: Boolean(w.escalatedAt),
-      }
-    }),
-  )
-  const budget = await ctx.db
-    .query('pipelineModelBudgets')
-    .withIndex('by_generation', (q) => q.eq('generation', generation))
-    .unique()
-  const spend = await ctx.db
-    .query('pipelineModelSpend')
-    .withIndex('by_generation_and_kind_and_key', (q) =>
-      q.eq('generation', generation).eq('kind', 'stage'),
-    )
-    .take(8)
-  const inventory = await ctx.db
-    .query('pipelineWatermarks')
-    .withIndex('by_generation', (q) => q.eq('generation', generation))
-    .unique()
   const jobs = (state: 'held' | 'dead' | 'running' | 'queued') =>
     ctx.db
       .query('pipelineJobs')
       .withIndex('by_generation_and_state_and_expiresAt', (q) =>
         q.eq('generation', generation).eq('state', state),
       )
-  const oldestQueuedAt = (await jobs('queued').first())?.createdAt
-  const firstExpiry = (await jobs('running').first())?.expiresAt
-  const earliestUncertainCall = (
-    await ctx.db
+  const [
+    records,
+    watches,
+    budget,
+    spend,
+    inventory,
+    oldestQueued,
+    firstRunning,
+    earliestUncertain,
+    heldRows,
+    failedRows,
+    issues,
+  ] = await Promise.all([
+    ctx.db
+      .query('pipelineListings')
+      .withIndex('by_generation_and_listingKey', (q) =>
+        q.eq('generation', generation),
+      )
+      .take(MAX_LISTINGS + 1),
+    ctx.db
+      .query('historyFollowups')
+      .withIndex('by_generation_and_state_and_dueAt', (q) =>
+        q.eq('generation', generation).eq('state', 'open').lte('dueAt', now),
+      )
+      .take(11),
+    ctx.db
+      .query('pipelineModelBudgets')
+      .withIndex('by_generation', (q) => q.eq('generation', generation))
+      .unique(),
+    ctx.db
+      .query('pipelineModelSpend')
+      .withIndex('by_generation_and_kind_and_key', (q) =>
+        q.eq('generation', generation).eq('kind', 'stage'),
+      )
+      .take(8),
+    ctx.db
+      .query('pipelineWatermarks')
+      .withIndex('by_generation', (q) => q.eq('generation', generation))
+      .unique(),
+    jobs('queued').first(),
+    jobs('running').first(),
+    ctx.db
       .query('pipelineModelAttempts')
       .withIndex('by_generation_and_state', (q) =>
         q.eq('generation', generation).eq('state', 'uncertain'),
       )
-      .first()
-  )?.startedAt
+      .first(),
+    jobs('held').take(LIMIT + 1),
+    jobs('dead').take(LIMIT + 1),
+    ctx.db
+      .query('pipelineDrafts')
+      .withIndex('by_generation_and_updateIssue', (q) =>
+        q.eq('generation', generation).gt('updateIssue', undefined),
+      )
+      .take(10),
+  ])
+  if (records.length > MAX_LISTINGS)
+    throw new Error('Source inventory exceeds the supported limit.')
+  const [listings, due] = await Promise.all([
+    Promise.all(
+      records.map(async (row) => {
+        const source = SOURCE_BY_SLUG.get(row.sourceSlug)
+        const scan = row.latestScanId
+          ? await ctx.db.get('pipelineScans', row.latestScanId)
+          : null
+        const label =
+          source?.name && source.name !== row.label
+            ? source.name + ' · ' + row.label
+            : row.label
+        return {
+          listingKey: row.listingKey,
+          sourceSlug: row.sourceSlug,
+          name: label,
+          jurisdictionSlug: source?.jurisdictionSlug,
+          officialUrl: source?.rootUrl,
+          intervalMs: row.intervalMs,
+          lastAttemptAt: row.lastAttemptAt,
+          lastSuccessAt: row.lastSuccessAt,
+          lastCompleteAt: row.lastCompleteAt,
+          status: listingState(row, scan, run, now),
+          problem: scan?.problem ?? row.lastProblem,
+          scan,
+        }
+      }),
+    ),
+    Promise.all(
+      watches.slice(0, 10).map(async (w) => {
+        const matter = await ctx.db
+          .query('historyMatters')
+          .withIndex('by_generation_and_matterKey', (q) =>
+            q.eq('generation', generation).eq('matterKey', w.matterKey),
+          )
+          .unique()
+        return {
+          question: matter?.question ?? 'Check the original question',
+          sourceSlug: w.sourceSlug,
+          expected: w.expected,
+          dueAt: w.dueAt,
+          failures: w.failures,
+          escalated: Boolean(w.escalatedAt),
+        }
+      }),
+    ),
+  ])
+  const live = await switchRow(ctx)
+  const release = live?.generation && (await releaseRow(ctx, live.generation))
+  const publishing =
+    release && release.updates?.publisher === generation
+      ? (await activeUpdates(ctx, now))
+        ? ('on' as const)
+        : ('stopped' as const)
+      : undefined
+  const firstExpiry = firstRunning?.expiresAt
   return {
     listings,
     due,
@@ -221,12 +261,18 @@ async function overview(
     budget,
     spend,
     inventory,
-    oldestQueuedAt,
+    oldestQueuedAt: oldestQueued?.createdAt,
     oldestOverdueLease:
       firstExpiry !== undefined && firstExpiry <= now ? firstExpiry : undefined,
-    earliestUncertainCall,
-    heldJobs: (await jobs('held').take(LIMIT + 1)).length,
-    failedJobs: (await jobs('dead').take(LIMIT + 1)).length,
+    earliestUncertainCall: earliestUncertain?.startedAt,
+    heldJobs: heldRows.length,
+    failedJobs: failedRows.length,
+    publishing,
+    updateIssues: issues.map((d) => ({
+      headline: d.receipt.headline,
+      issue: d.updateIssue!,
+      retryAt: d.updateDueAt,
+    })),
   }
 }
 export const health = query({
@@ -276,14 +322,16 @@ export const holds = query({
     ).flat()
     const rows = await Promise.all(
       jobs.slice(0, 10).map(async (job) => {
-        const file = job.versionId
-          ? await ctx.db.get('pipelineVersions', job.versionId)
-          : job.observationId
-            ? await ctx.db.get('pipelineObservations', job.observationId)
-            : null
-        const item = job.itemId
-          ? await ctx.db.get('pipelineItems', job.itemId)
-          : null
+        const [file, item] = await Promise.all([
+          job.versionId
+            ? ctx.db.get('pipelineVersions', job.versionId)
+            : job.observationId
+              ? ctx.db.get('pipelineObservations', job.observationId)
+              : Promise.resolve(null),
+          job.itemId
+            ? ctx.db.get('pipelineItems', job.itemId)
+            : Promise.resolve(null),
+        ])
         const primary = item?.spans.find((s) => s.role === 'item')
         const page =
           primary && item

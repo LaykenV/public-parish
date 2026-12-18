@@ -26,7 +26,11 @@ type Projection = {
 
 const lower = (s: string) => foldForMatch(s).toLowerCase()
 const fiscalYear = /\bfy (?:20)?\d{2}\/(?:20)?\d{2}\b/g
-const months = 'jan feb mar apr may jun jul aug sep oct nov dec'.split(' ')
+const monthMap = new Map(
+  'jan feb mar apr may jun jul aug sep oct nov dec'
+    .split(' ')
+    .map((m, i) => [m, i + 1]),
+)
 const monthName =
   /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.? /
 const dateBefore = new RegExp(monthName.source + '$')
@@ -36,32 +40,60 @@ const namedDate = new RegExp(
     ')(\\d{1,2})(?:st|nd|rd|th)?(?:,? ((?:19|20)\\d{2}))?\\b',
   'g',
 )
+const SLASH_DATE_RE = /\b(\d{1,2})[/-](\d{1,2})[/-]((?:19|20)\d{2})\b/g
+const ISO_DATE_RE = /\b(?:19|20)\d{2}-\d{2}-\d{2}\b/g
+const NON_ASCII_DIGIT_RE = /(?![0-9])\p{Nd}/u
+const RATIO_SPAN_RE = /\b(?:\d{1,2}\s*(?:-|:|to)\s*\d{1,2})\b/g
+const AM_PM_START_RE = /^ (?:am|pm)\b/
+const VOTE_AROUND_RE =
+  /\b(?:vote[sd]?|tally|approved|passed|adopted|denied|rejected|margin)\b/
+const YEAR_SCALAR_RE = /^(?:19|20)\d{2},?$/
+const DOC_PREFIX_RE = /(?:\b(?:fy|docket|resolution|ordinance|no\.?) |\b[a-z]-)$/
+const ABSENT_UNIT_RE = /^(?: members?| commissioners?) (?:were )?absent\b/
+const CLOCK_SPAN_RE = /\b\d{1,2}:\d{2} (?:am|pm)\b/g
+const STREET_ADDR_RE = /^\d{1,6} [a-z'-]+ [a-z'-]+\b/
+const LA_PREFIX_RE = /\bla $/
+const ZIP5_RE = /^\d{5}$/
+const TITLED_WORDS_RE =
+  /\b(?:mayor|commissioners?|president|chair|judge|sheriff|council ?members?)\b/i
+const TITLED_BEFORE_RE =
+  /\b(?:(?:mr|ms|mrs|dr)\.|mayor|commissioners?|chair|judge|sheriff|council ?members?) $/i
+const ACTOR_BEFORE_RE = /\b(?:(?:moved|seconded|proposed|motion|requested) by|awarded to) $/i
+const ACTOR_AFTER_RE =
+  /^\s+(?:voted|voting|moved|seconded|spoke|said|testified|objected|requested|proposed|asked|abstained|opposed|supported|was absent|was awarded|received|won)\b/i
+const VOTE_ROLE_RE = /\b(?:commissioner|chairman|nays|yeas|ayes)\b/
+const ROOM_QUOTED_RE = /\broom "([a-z0-9]+)"/g
+const FY_AMENDMENTS_RE =
+  /^fy (?:20)?\d{2}\/(?:20)?\d{2} general amendments and separate amendments \(final adoption\)$/
+const FINAL_ADOPT_RE = /^\d{2}-\d{2}-20\d{2} final adoption$/
+const PAGE_ONE_RE = /^(?:Page|Section) 1$/
+const ROSTER_LINE_RE =
+  /^present were (?:chairman|chairwoman|commissioner)\b.+\bcommissioner\b.+\b(?:was|were) absent\.?$/
+const SCHEDULE_MEETING_RE = /\b(?:meeting|commission|agenda|hearing)\b/i
+const CLOCK_TIME_RE = /\b\d{1,2}:\d{2}\b/
+const LPSC_HEADER_RE = /\blouisiana public service commission\b/i
+const LPSC_SESSION_RE = /\bbusiness and executive session\b/i
+
 function printedDays(text: string) {
   const days = new Set<string>()
   for (const m of lower(text).matchAll(namedDate)) {
     if (!m[3]) continue
-    const month = months.indexOf(m[1].slice(0, 3)) + 1
+    const month = monthMap.get(m[1].slice(0, 3)) ?? 0
     days.add(
       m[3] + '-' + String(month).padStart(2, '0') + '-' + m[2].padStart(2, '0'),
     )
   }
-  for (const m of text.matchAll(
-    /\b(\d{1,2})[/-](\d{1,2})[/-]((?:19|20)\d{2})\b/g,
-  ))
+  for (const m of text.matchAll(SLASH_DATE_RE))
     days.add(m[3] + '-' + m[1].padStart(2, '0') + '-' + m[2].padStart(2, '0'))
-  for (const m of text.matchAll(/\b(?:19|20)\d{2}-\d{2}-\d{2}\b/g))
-    days.add(m[0])
+  for (const m of text.matchAll(ISO_DATE_RE)) days.add(m[0])
   return [...days].filter(isCalendarDay)
 }
-function datesSupported(text: string, days: Set<string>) {
+function datesSupported(text: string, days: Set<string>, suffixes: Set<string>) {
   for (const m of lower(text).matchAll(namedDate)) {
-    const month = months.indexOf(m[1].slice(0, 3)) + 1
+    const month = monthMap.get(m[1].slice(0, 3)) ?? 0
     const suffix =
       '-' + String(month).padStart(2, '0') + '-' + m[2].padStart(2, '0')
-    if (
-      ![...days].some((d) => (m[3] ? d === m[3] + suffix : d.endsWith(suffix)))
-    )
-      return false
+    if (m[3] ? !days.has(m[3] + suffix) : !suffixes.has(suffix)) return false
   }
   return true
 }
@@ -97,13 +129,13 @@ function quantities(body: string) {
 function quantitiesSupported(
   text: string,
   quotes: string[],
+  quotesJoined: string,
   figures: Set<string>,
   venue: string[],
   fiscal: Set<string>,
 ) {
   const folded = lower(text)
-  if (Array.from(folded).some((c) => /\p{Nd}/u.test(c) && !/\d/.test(c)))
-    return false
+  if (NON_ASCII_DIGIT_RE.test(folded)) return false
   for (const year of folded.matchAll(fiscalYear)) {
     if (
       !fiscal.has(year[0]) &&
@@ -112,23 +144,16 @@ function quantitiesSupported(
       return false
   }
   const money = dollarFigures(folded)
-  if (money.length && checkPlainSummary(text, quotes.join('\n')).length)
-    return false
+  if (money.length && checkPlainSummary(text, quotesJoined).length) return false
   const ordinary = folded
     .replace(fiscalYear, (y) => ' '.repeat(y.length))
-    .replace(/\b(?:\d{1,2}\s*(?:-|:|to)\s*\d{1,2})\b/g, (s, at) => {
+    .replace(RATIO_SPAN_RE, (s, at) => {
+      const after = folded.slice(at + s.length)
+      if (units.test(after) || AM_PM_START_RE.test(after)) return s
       const around = folded.slice(Math.max(0, at - 60), at + s.length + 25)
-      if (
-        units.test(folded.slice(at + s.length)) ||
-        /^ (?:am|pm)\b/.test(folded.slice(at + s.length))
-      )
-        return s
-      return /\b(?:vote[sd]?|tally|approved|passed|adopted|denied|rejected|margin)\b/.test(
-        around,
-      )
-        ? ' '.repeat(s.length)
-        : s
+      return VOTE_AROUND_RE.test(around) ? ' '.repeat(s.length) : s
     })
+  let clocks: RegExpExecArray[] | undefined
   for (const match of ordinary.matchAll(scalar)) {
     const at = match.index
     if (money.some((m) => at >= m.start && at < m.end)) continue
@@ -138,26 +163,26 @@ function quantitiesSupported(
     if (
       !unit &&
       (dateBefore.test(before) ||
-        /^(?:19|20)\d{2},?$/.test(match[0]) ||
-        /(?:\b(?:fy|docket|resolution|ordinance|no\.?) |\b[a-z]-)$/.test(
-          before,
-        ))
+        YEAR_SCALAR_RE.test(match[0]) ||
+        DOC_PREFIX_RE.test(before))
     )
       continue
-    if (unit && /^(?: members?| commissioners?) (?:were )?absent\b/.test(after))
-      continue
+    if (unit && ABSENT_UNIT_RE.test(after)) continue
     if (figures.has(measure(match[0], unit))) continue
     // Match a complete time, street number with street name, or state
     // and ZIP. A clock, suite or street number cannot prove a count.
     if (!unit && venue.length) {
-      const clock = [...ordinary.matchAll(/\b\d{1,2}:\d{2} (?:am|pm)\b/g)].find(
+      clocks ??= [...ordinary.matchAll(CLOCK_SPAN_RE)]
+      const clock = clocks.find(
         (t) => t.index <= at && at < t.index + t[0].length,
       )?.[0]
       const street =
         (before.endsWith(', ') || before.endsWith(' at ')) &&
-        ordinary.slice(at).match(/^\d{1,6} [a-z'-]+ [a-z'-]+\b/)?.[0]
+        STREET_ADDR_RE.exec(ordinary.slice(at))?.[0]
       const zip =
-        /\bla $/.test(before) && /^\d{5}$/.test(match[0]) && 'la ' + match[0]
+        LA_PREFIX_RE.test(before) &&
+        ZIP5_RE.test(match[0]) &&
+        'la ' + match[0]
       const piece = clock || street || zip
       if (piece && venue.some((q) => appearsVerbatim(piece, q))) continue
     }
@@ -166,11 +191,7 @@ function quantitiesSupported(
   for (const match of ordinary.matchAll(countWord)) {
     const after = ordinary.slice(match.index + match[0].length)
     const unit = units.exec(after)?.[1]
-    if (
-      !unit ||
-      /^(?: members?| commissioners?) (?:were )?absent\b/.test(after)
-    )
-      continue
+    if (!unit || ABSENT_UNIT_RE.test(after)) continue
     const quantity = match[0] + ' ' + unit
     if (!quotes.some((q) => appearsVerbatim(quantity, q))) return false
   }
@@ -190,31 +211,18 @@ function namesSupported(
   rosters: string[],
   venue: string[],
 ) {
-  const place = jurisdiction.replace(/-parish$/, '').split('-')
+  const place = new Set(jurisdiction.replace(/-parish$/, '').split('-'))
   const body = foldForMatch(text).replace(/'s\b/g, '')
   for (const m of body.matchAll(proper)) {
     const words = m[0].split(' ')
     const before = body.slice(0, m.index)
     const after = body.slice(m.index + m[0].length)
     const titled =
-      /\b(?:mayor|commissioners?|president|chair|judge|sheriff|council ?members?)\b/i.test(
-        words.slice(0, -1).join(' '),
-      ) ||
-      /\b(?:(?:mr|ms|mrs|dr)\.|mayor|commissioners?|chair|judge|sheriff|council ?members?) $/i.test(
-        before,
-      )
-    const actor =
-      /\b(?:(?:moved|seconded|proposed|motion|requested) by|awarded to) $/i.test(
-        before,
-      ) ||
-      /^\s+(?:voted|voting|moved|seconded|spoke|said|testified|objected|requested|proposed|asked|abstained|opposed|supported|was absent|was awarded|received|won)\b/i.test(
-        after,
-      )
+      TITLED_WORDS_RE.test(words.slice(0, -1).join(' ')) ||
+      TITLED_BEFORE_RE.test(before)
+    const actor = ACTOR_BEFORE_RE.test(before) || ACTOR_AFTER_RE.test(after)
     const name = words.filter(
-      (w) =>
-        !office.test(w) &&
-        !place.includes(w.toLowerCase()) &&
-        w !== 'Louisiana',
+      (w) => !office.test(w) && !place.has(w.toLowerCase()) && w !== 'Louisiana',
     )
     if (!name.length || (name.length === 1 && !titled && !actor)) continue
     const phrase = lower(name.join(' '))
@@ -227,18 +235,14 @@ function namesSupported(
           appearsVerbatim(phrase, r) &&
           boundaryMatches(r, surname).length === 1,
       ) &&
-      quotes.some(
-        (q) =>
-          /\b(?:commissioner|chairman|nays|yeas|ayes)\b/.test(q) &&
-          appearsVerbatim(surname, q),
-      )
+      quotes.some((q) => VOTE_ROLE_RE.test(q) && appearsVerbatim(surname, q))
     )
       continue
     if (
       !actor &&
       !titled &&
       venue.some((v) =>
-        appearsVerbatim(phrase, v.replace(/\broom "([a-z0-9]+)"/g, 'room $1')),
+        appearsVerbatim(phrase, v.replace(ROOM_QUOTED_RE, 'room $1')),
       )
     )
       continue
@@ -255,7 +259,11 @@ export function reviewedProjection(
 ): Projection {
   const url = receipt.citations[0]?.url
   const segments = parseRecord(primary).segments
-  const full = parseRecord(evidence).segments
+  const full = evidence === primary ? segments : parseRecord(evidence).segments
+  const primarySet = new Set(
+    segments.map((s) => s.locator + '\0' + s.text.trimEnd()),
+  )
+  const primaryLocators = new Set(segments.map((s) => s.locator))
   const quotes: string[] = []
   const own = new Set<string>()
   const fiscal = new Set<string>()
@@ -285,43 +293,26 @@ export function reviewedProjection(
     )
       continue
     const normalized = lower(quote)
-    if (
-      segments.some(
-        (s) =>
-          s.locator === pageOrSection &&
-          s.text.trimEnd() === hit[0].text.trimEnd(),
-      )
-    ) {
+    if (primarySet.has(pageOrSection + '\0' + hit[0].text.trimEnd())) {
       own.add(JSON.stringify([pageOrSection, quote]))
       quotes.push(normalized)
       continue
     }
-    if (
-      segments.some((s) => s.locator === pageOrSection) &&
-      /^fy (?:20)?\d{2}\/(?:20)?\d{2} general amendments and separate amendments \(final adoption\)$/.test(
-        normalized,
-      )
-    ) {
-      const label = normalized.match(fiscalYear)?.[0]
-      if (label) fiscal.add(label)
+    if (primaryLocators.has(pageOrSection)) {
+      if (FY_AMENDMENTS_RE.test(normalized)) {
+        const label = normalized.match(fiscalYear)?.[0]
+        if (label) fiscal.add(label)
+      }
+      if (FINAL_ADOPT_RE.test(normalized))
+        for (const day of printedDays(normalized)) days.add(day)
     }
-    if (
-      segments.some((s) => s.locator === pageOrSection) &&
-      /^\d{2}-\d{2}-20\d{2} final adoption$/.test(normalized)
-    )
-      for (const day of printedDays(normalized)) days.add(day)
-    if (!/^(?:Page|Section) 1$/.test(pageOrSection)) continue
-    if (
-      /^present were (?:chairman|chairwoman|commissioner)\b.+\bcommissioner\b.+\b(?:was|were) absent\.?$/.test(
-        normalized,
-      )
-    )
-      rosters.push(normalized)
+    if (!PAGE_ONE_RE.test(pageOrSection)) continue
+    if (ROSTER_LINE_RE.test(normalized)) rosters.push(normalized)
     // Only an independently cited schedule on the opening page can
     // supply a meeting time and address. Never import quantities or votes.
     if (
-      /\b(?:meeting|commission|agenda|hearing)\b/i.test(hit[0].text) &&
-      /\b\d{1,2}:\d{2}\b/.test(hit[0].text) &&
+      SCHEDULE_MEETING_RE.test(hit[0].text) &&
+      CLOCK_TIME_RE.test(hit[0].text) &&
       receipt.citations.some(
         (c) =>
           c.quote === quote &&
@@ -332,20 +323,24 @@ export function reviewedProjection(
       schedule.push(normalized)
       for (const day of printedDays(normalized)) days.add(day)
       if (
-        /\blouisiana public service commission\b/i.test(hit[0].text) &&
-        /\bbusiness and executive session\b/i.test(hit[0].text)
+        LPSC_HEADER_RE.test(hit[0].text) &&
+        LPSC_SESSION_RE.test(hit[0].text)
       )
         schedule.push('lpsc business and executive session')
     }
   }
-  const figures = new Set(quotes.flatMap((q) => Array.from(quantities(q))))
+  const daySuffixes = new Set<string>()
+  for (const d of days) daySuffixes.add(d.slice(4))
+  const quotesJoined = quotes.join('\n')
+  const figures = new Set<string>()
+  for (const q of quotes) for (const f of quantities(q)) figures.add(f)
   const supported = (text: string) => {
-    const time = /\b\d{1,2}:\d{2}\b/.exec(text)?.[0]
+    const time = CLOCK_TIME_RE.exec(text)?.[0]
     const venue = time && schedule.some((q) => q.includes(time)) ? schedule : []
     return (
       !!text.trim() &&
-      datesSupported(text, days) &&
-      quantitiesSupported(text, quotes, figures, venue, fiscal) &&
+      datesSupported(text, days, daySuffixes) &&
+      quantitiesSupported(text, quotes, quotesJoined, figures, venue, fiscal) &&
       namesSupported(text, quotes, receipt.jurisdictionSlug, rosters, venue)
     )
   }
@@ -371,7 +366,7 @@ export function reviewedProjection(
       return 'unsupported_money'
     if (
       moneyImpact.amountUsd !== undefined &&
-      !amountMatchesText(moneyImpact.amountUsd, quotes.join('\n'))
+      !amountMatchesText(moneyImpact.amountUsd, quotesJoined)
     )
       return 'unsupported_money'
     for (const item of moneyImpact.items ?? []) {
@@ -388,6 +383,7 @@ export function reviewedProjection(
         !quantitiesSupported(
           detail,
           cited,
+          cited[0],
           quantities(c.quote),
           [],
           new Set<string>(),

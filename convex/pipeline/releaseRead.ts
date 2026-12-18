@@ -10,67 +10,37 @@ import type { Publication, Placement } from './released'
 import { interleaveByPlace } from '../receipts/ranking'
 
 export function releasedReceipt(r: Publication) {
-  const {
-    _id,
-    slug,
-    jurisdictionSlug,
-    sourceName,
-    category,
-    headline,
-    plainEnglishSummary,
-    tldrBullets,
-    moneyImpact,
-    whoIsAffected,
-    status,
-    nextDeadline,
-    citizenHeatScore,
-    heatSignals,
-    citations,
-    trackerIds,
-    publishedAt,
-    decision,
-  } = r
   return {
-    _id,
-    slug,
-    jurisdictionSlug,
-    sourceName,
-    category,
-    headline,
-    plainEnglishSummary,
-    tldrBullets,
-    moneyImpact,
-    whoIsAffected,
-    status,
-    nextDeadline,
-    citizenHeatScore,
-    heatSignals,
-    citations,
-    trackerIds,
-    publishedAt,
-    decision,
+    _id: r._id,
+    slug: r.slug,
+    jurisdictionSlug: r.jurisdictionSlug,
+    sourceName: r.sourceName,
+    category: r.category,
+    headline: r.headline,
+    plainEnglishSummary: r.plainEnglishSummary,
+    tldrBullets: r.tldrBullets,
+    moneyImpact: r.moneyImpact,
+    whoIsAffected: r.whoIsAffected,
+    status: r.status,
+    nextDeadline: r.nextDeadline,
+    citizenHeatScore: r.citizenHeatScore,
+    heatSignals: r.heatSignals,
+    citations: r.citations,
+    trackerIds: r.trackerIds,
+    publishedAt: r.publishedAt,
+    decision: r.decision,
   }
 }
 export function releasedCard(r: Publication) {
-  const {
-    _id,
-    slug,
-    jurisdictionSlug,
-    category,
-    headline,
-    status,
-    citizenHeatScore,
-    publishedAt,
-  } = r
   return {
-    _id,
-    slug,
-    jurisdictionSlug,
-    category,
-    headline,
-    status,
-    citizenHeatScore,
-    publishedAt,
+    _id: r._id,
+    slug: r.slug,
+    jurisdictionSlug: r.jurisdictionSlug,
+    category: r.category,
+    headline: r.headline,
+    status: r.status,
+    citizenHeatScore: r.citizenHeatScore,
+    publishedAt: r.publishedAt,
     moneyImpact:
       r.moneyImpact.amountUsd === undefined
         ? {}
@@ -206,20 +176,26 @@ export async function rankedRelease(
   // Read only the front of each category. Store a keyset for every live
   // bucket so a short page, a tie or an uneven category cannot drop rows.
   while (chosen.length < limit) {
-    for (const bucket of buckets) await refill(ctx, generation, channel, bucket)
-    const next = buckets
-      .filter((b) => b.buffer.length)
-      .sort((a, b) => b.buffer[0].priority - a.buffer[0].priority)
-      .at(0)
+    await Promise.all(
+      buckets.map((bucket) => refill(ctx, generation, channel, bucket)),
+    )
+    let next: Bucket | undefined
+    for (const b of buckets) {
+      if (
+        b.buffer.length &&
+        (!next || b.buffer[0].priority > next.buffer[0].priority)
+      )
+        next = b
+    }
     if (!next) break
     const row = next.buffer.shift()!
     next.before = row.priority
     if (skip > 0) skip--
     else chosen.push(row)
   }
+  await Promise.all(buckets.map((b) => refill(ctx, generation, channel, b)))
   const tailCursors: Cursor[] = []
   for (const b of buckets) {
-    await refill(ctx, generation, channel, b)
     if (b.buffer.length)
       tailCursors.push({
         category: b.category,

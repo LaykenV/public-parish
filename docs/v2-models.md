@@ -1,356 +1,92 @@
-# Private item review and cost controls
+# Private item models, triage and cost controls
 
-The item worker uses Gemini Decision for triage, Hydrogen for standard
-extraction, Neon for high-impact extraction and Muse Ember 1.1 on OpenRouter
-for review. It checks those four roles before it spends. The December 16
-prompts, schemas, low extraction effort, high review effort and maximum of
-three receipts per response match the document path.
+The item worker ([models.ts](../convex/pipeline/models.ts)) uses the same four
+roles, prompts, schemas, low extraction effort, high review effort and
+3-receipt cap per response as production:
 
-The reader holds pages containing payment instructions. The receipt
-workers also check the full stored text before slicing it for triage,
-assembled excerpts, repair drafts and review requests. If they find
-payment details, they stop before the provider call. A provider that
-returns those details still incurs its charge. The worker discards the
-answer and records a generic failure without the matched text. Keep all
-such documents out of public examples.
+- **Triage:** `google/gemini-decision-1` (direct Gemini API, GCP credits)
+- **Standard extraction:** `google/gemini-4-hydrogen` (`low`, direct Gemini)
+- **High-heat extraction:** `google/gemini-4-neon` (`low`, direct Gemini)
+- **Independent review:** `meta/muse-ember-1.1` (`high`, OpenRouter;
+  `MUSE_OPENROUTER_MODEL` may point to `:free` during promo)
 
-## Run the comparison
+Before any provider call, [segmentsSensitive.ts](../convex/pipeline/segmentsSensitive.ts)
+scans the full stored text and assembled excerpts for bank/routing/remittance
+payment details and holds matches before dispatch (discarding any response that
+leaks them without logging the matched text).
 
-The regular test suite uses a made-up council record, fake providers and a
-fake development ledger. It needs no keys.
+## Tightened cost and routing gates
 
-```sh
-npx vitest run convex/pipeline/models.test.ts evals/v2-model*.test.ts
-```
+1. **Backfill scope (`$0` archive-only defaults):**
+   [policy.ts](../convex/pipeline/policy.ts) defaults to a 30-day window
+   (`backfillWindowDays`, 1–90). Only `upcoming`, `current` and `unresolved`
+   documents enter paid triage/extraction by default; `undated` and older
+   `context` archives default to `archive_only` ($0) unless opted in via
+   `includeUndatedPaid` / `includeContextPaid`.
+2. **`$0` deterministic procedural boilerplate filter:**
+   `isProceduralBoilerplate()` matches the entire cleaned item (≤260 chars)
+   against a narrow allowlist of pure meeting housekeeping lines (call to order,
+   invocation/prayer, pledge, roll call/quorum, agenda/minutes approval,
+   adjournment, plus strictly procedural motion suffixes). Anything with extra
+   substantive text goes to triage.
+3. **Triage thresholds** ([triageGate.ts](../convex/receipts/triageGate.ts)):
+   - Move an `archive_only` choice to `standard` when `pImpact >= 0.45`.
+   - Gemini uses fractional scores from **0 to 4**. A score of 3 means
+     major local impact. At 3 or above, keep at least standard review even
+     if the model also labels the item routine.
+   - For lower or omitted scores, `pImpact < 0.25 && pRoutine > 0.85` selects
+     `archive_only`.
+   - A `high_heat` choice runs on Neon when the score is at least 3 or
+     omitted. Lower scores run on Hydrogen if the item needs extraction.
+     A high score alone cannot upgrade an item to Neon.
+4. **Tightened `forceReview`:** Overrides `archive_only` for hearing notices,
+   public/zoning/budget/rate/millage hearings, comment/filing/protest/objection
+   deadlines, cancellations or reschedulings, and explicitly followed or
+   unresolved matters (`forceExtract` / `followup` lane). Keep formal outcomes
+   such as adopted ordinances and denied rezoning requests in review even when
+   they carry no dollar amount. Votes to close schools and dollar-denominated
+   public contracts also qualify. A ceremonial recognition alone does not.
+   Every draft still needs independent review.
 
-The following check also reads the three original PDFs used by
-[scripts/replay-pilot.ts](../scripts/replay-pilot.ts). Put them in
-`~/.cache/public-parish-v2/read/` under their original filenames. The
-runner verifies all three SHA-256 digests and the five expected passages
-before it starts either path. It never downloads a replacement.
+The live legacy reader keeps its original 0.30 recall floor and existing
+high-heat routing during parallel operation. The new packet rules apply to v2.
 
-```sh
-RUN_V2_MODEL_COMPARISON=fixtures npx vitest run evals/v2-model.test.ts --maxWorkers=1
-```
+## Cost forecast
 
-For a separately approved paid comparison, use a new run name. Only the
-explicit dev tests spend. They read provider keys from the development
-project's local environment file. The installed Convex CLI must be signed in
-to the Public Parish development deployment.
+The December 17 cost worksheet has 187 of the 188 sources and 236 of the
+237 listings. The Plaquemines port budget check was missing in that replay.
+The later targeted discovery checks have no priced readings in this worksheet.
+These scenarios multiply item counts by the mean observed charge per call.
 
-```sh
-RUN_V2_MODEL_COMPARISON=dev V2_MODEL_COMPARISON_ID=pilot-01 \
-  npx vitest run evals/v2-model.test.ts --maxWorkers=1 -t 'active dev source allowance'
-```
+| Scope                                     | Eligible items | Triage only | Standard extraction and review for every item |
+| ----------------------------------------- | -------------: | ----------: | --------------------------------------------: |
+| All eligible items in complete packets    |          6,089 |       $0.72 |                                       $155.24 |
+| Explicitly posted/revised in last 30 days |          1,621 |       $0.19 |                                        $41.33 |
 
-The document path reads up to 20 pages. The item path reads all 43 New
-Orleans pages and the two LPSC packets, then sends only the five controls
-and their context to the models. Both use the same providers and prompts.
-The comparison holds receipts in local `convex-test` tables. It sends only
-usage accounting to the existing development ledger. No deployment,
-production write, public receipt, email or retrieval service is involved.
+The smaller group excludes all eligible items in Lafayette, Plaquemines and
+Rapides in this snapshot. Keep it as a cost comparison. Run a capped sample
+across parishes to measure actual filtering and charges before budgeting the
+full run. Check credit balances and the configured Muse route separately.
 
-The runner checks the development guard and source balance. It reserves
-each call against both the local budget and the dev source allowance
-before dispatch. It keeps $0.50 of monitoring headroom in its dev balance
-check. The existing dev API checks its own allowance again when it
-reserves. Unlike the new worker transaction, that older API cannot
-atomically enforce the extra headroom against other concurrent dev work.
-The two paths share a $0.50 limit per PDF. Each path has a $2.50 limit and
-the whole experiment has a $5 limit across all runs. A large maximum output
-reservation can block an extraction even when its expected cost is lower.
-A blocked action is unfinished work.
-
-The private directory `~/.cache/public-parish-v2/models/` holds two files
-per run. The exclusive `.jsonl` journal records each intent, dev usage log
-ID, dispatch digest and settlement. A fresh run cannot overwrite it.
-The `.json` report records the input digests, reader and model settings,
-costs, token counts, outcomes, citations and flagged drafts. Only
-aggregate costs and counts appear on the terminal.
-
-Check both 5–0 adoptions on pages 32 and 34. Check the August subpoena
-decision and 3–1 tally on page 6. The December agenda on page 2 lists
-intervention and settlement separately. It establishes neither result.
-The report's text matches are aids for inspection. Compare each claim,
-status and quote with the original page before counting a correct result.
-This small controlled comparison cannot estimate recall across a parish
-or the full cost of reading every item.
-
-On a stopped run, inspect the last journal events before starting another.
-An `intent` without a reservation ID means the dev mutation might have
-committed before the CLI lost its response. Check the dev usage log for
-the recorded time, role and amount. A `reserved` or `sent` entry without
-`settled` requires checking the dev ledger and provider usage. Keep the
-whole reservation charged until the cost is known. The harness never
-retries an ambiguous request. A local test report is separate from a
-deployed generation's replay cache.
-
-## Compare additional packets
-
-The `extended` selection reads four new PDFs from the same private cache.
-Use one of `bossier`, `plaquemines`, `gonzales` or `budget` for a single
-PDF. Run the offline checks before the paid step. The first verifies the
-files and exercises both paths with fake providers. The second checks
-the prior journals. Neither reads development credentials.
-
-```sh
-RUN_V2_MODEL_COMPARISON=fixtures V2_MODEL_BATCH=extended \
-  npx vitest run evals/v2-model.test.ts --maxWorkers=1
-RUN_V2_MODEL_COMPARISON=preflight V2_MODEL_BATCH=extended \
-  npx vitest run evals/v2-model.test.ts --maxWorkers=1 -t 'unprocessed comparison batch'
-```
-
-| PDF                            | Controls                                                                                                   |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| Bossier City minutes 825       | Keep ordinance 158 and its 6–0 vote separate from ordinance 160 and its 5–1 vote.                          |
-| Plaquemines Parish minutes 702 | Check the shared withdrawal heading for 9a1, ordinance 26-193 and resolution 26-353.                       |
-| Gonzales agenda                | Keep the staff recommendations for items 17 and 18 separate. Neither proves a council vote.                |
-| Lafayette budget               | Check the radio fund, failed $90,000 camp amendment and $100,000 traffic calming row on pages 493 and 497. |
-
-The candidate reads the archived `.pdf.ocr.json` sidecars for Gonzales
-and Lafayette. It checks the PDF digest, transcript digest, individual
-pages, and reader version before dispatch. The original 20-page reader
-needs external OCR for Gonzales. The experiment records
-`held_ocr_required` instead of retrieving a substitute or billing for
-blank text.
-
-A paid run acquires a single local lock and rechecks earlier settlements,
-costs by path and PDF, and unresolved attempts. The preflight rejects
-a repeated PDF, even with a new run name. Keep all journals together. A
-crash can leave `.active` behind. Check for a running process, unresolved
-charges and any unfinished journal before clearing a stale lock. Removing
-the lock cannot override the settlement checks.
-
-```sh
-RUN_V2_MODEL_COMPARISON=dev V2_MODEL_BATCH=extended V2_MODEL_COMPARISON_ID=extended-01 \
-  npx vitest run evals/v2-model.test.ts --maxWorkers=1 -t 'active dev source allowance'
-```
-
-## Measure the three blocked PSC requests separately
-
-The first comparison exhausted the available reservation room for each
-PSC extraction after triage. It stored the chosen Neon route and cost
-records, but no reusable decision replies. This separate test forces only
-those three recorded high-heat routes. It skips the document path and
-triage. It rejects changed evidence, a different prompt or role, a
-previously served extraction or another run against the same PDF. It
-keeps all earlier charges against the original limits.
-
-The test sends a real 8,000-token maximum to Neon and reserves at that
-maximum. The review settings and the deployed worker's 24,000-token
-maximum stay unchanged. Report this as a second experiment. Keep the
-original blocked results when comparing the two paths.
-
-```sh
-RUN_V2_MODEL_PSC=preflight V2_MODEL_FIRST_RUN=pilot-01 \
-  npx vitest run evals/v2-model-psc.test.ts -t 'original three blocked'
-RUN_V2_MODEL_COMPARISON=dev RUN_V2_MODEL_PSC=dev V2_MODEL_FIRST_RUN=pilot-01 \
-  V2_MODEL_COMPARISON_ID=psc-02 npx vitest run evals/v2-model-psc.test.ts -t 'three forced PSC'
-```
-
-## December 17 comparison results
-
-The development ledger estimates costs in US dollars. The first
-comparison covered five actions in three PDFs. Its two paths ran
-independently.
-The PSC follow-up changed the output limit and skipped triage.
-
-| Run and path            | Calls | Reviews | Input tokens | Output tokens |   Charged | Controlled results                                                                  |
-| ----------------------- | ----: | ------: | -----------: | ------------: | --------: | ----------------------------------------------------------------------------------- |
-| Pilot, whole document   |    15 |       9 |      119,161 |        66,054 | $0.271754 | Three PSC actions verified. The first 20 pages omit both New Orleans votes.         |
-| Pilot, individual items |     9 |       2 |       21,803 |        17,348 | $0.052287 | Both New Orleans adoptions verified. Three PSC extractions blocked before dispatch. |
-| Separate PSC follow-up  |     6 |       3 |       24,316 |        26,844 | $0.159634 | All three verified and reproduced offline from recorded replies.                    |
-
-Together these runs charged $0.483675. The two pilot paths used
-different amounts of source text, and the follow-up used a different
-limit. Do not use this sample to budget a whole parish. The December 16
-agenda proves only what the commission proposed. Check for later minutes
-before reporting an outcome or giving a future meeting reminder.
-
-The recorded 3–1 subpoena vote passed its independent review. A second
-check found one unsupported bullet. The reviewer cited a 31-character
-heading for a participant list spread across two pages. The text and
-citations do not say that 23 people attended, spoke or represented the
-groups in the bullet. Counting lines would include wrapped entries.
-The private preview keeps the vote and its proof, uses the exact opening
-attendance header to expand surnames in the vote, and drops the third
-bullet from both display and search. The untouched draft keeps the
-original words and the omitted index for audit. An unsupported headline,
-summary or money claim keeps the whole result out of the preview.
-
-### Four additional packets
-
-The second comparison covered ten controls from Bossier City,
-Plaquemines Parish, Gonzales and Lafayette. The private replay reproduced
-all original outcomes offline, including the six holds and one blocked
-reservation.
-
-| Path             | Calls | Reviews | Input tokens | Output tokens |   Charged | Controlled results                                                      |
-| ---------------- | ----: | ------: | -----------: | ------------: | --------: | ----------------------------------------------------------------------- |
-| Whole document   |    15 |       6 |      275,991 |        53,938 | $0.345740 | The baseline matched Bossier 158. Its scan fallback needed OCR.         |
-| Individual items |    30 |       9 |      104,156 |        80,405 | $0.274343 | The review verified Bossier 160, Plaquemines 26-193 and Lafayette SA 1. |
-
-Nine item drafts matched their subject and expected page. Matching those
-two fields does not establish the result.
-
-| Format                    | Held controls            | Evidence needed to release a corrected draft                                                                                                                                                                                                                                        |
-| ------------------------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Minutes                   | Bossier 158              | The reviewer returned no claim for the headline. Match the camera access ordinance to its motion and tally on pages 2–3. Require a new independent verdict with a passage supporting the headline.                                                                                  |
-| Minutes                   | Plaquemines 9a1          | The clerk listed a withdrawal on page 1. The draft marked the matter completed. Keep the specific fee item beside its withdrawal header, represent withdrawal separately from adoption or completion and review the corrected status.                                               |
-| Scanned agenda            | Gonzales 17 and 18       | Each draft used a shared hearing heading as the status citation. Check each application number against the original scan on page 2. Tie each proposal to the hearing by its own item text or a verified list boundary. The planning recommendations do not establish council votes. |
-| Budget amendment schedule | Lafayette 1 GA and 52 GA | Both drafts inferred individual approvals from a budget adoption heading. Check each amendment against its row on page 493 or 497 and the corresponding recorded vote. Remove or independently substantiate the rejected second video claim on 1 GA.                                |
-
-The operator must review any corrected draft against the original
-evidence. A successful offline replay reproduces the recorded holds.
-
-The three experiments together recorded $1.103758 in estimated charges,
-including the earlier pilot and the separate PSC trial. This is the
-amount for the selected controls and baseline calls only.
-
-### Separate Plaquemines follow-up
-
-The 13 settled calls on this PDF cost $0.186883 across both paths.
-Resolution 26-353 incurred only a $0.000176 decision. Its $0.432492 Neon
-reservation failed the shared $0.50 packet limit before any extraction
-request left the harness. Sending the same prompt with an 8,000-token
-maximum instead of 24,000 requires a $0.192492 reservation. That leaves
-$0.120625 even if Neon uses the full amount. Each independent review
-still needs its own reservation at the usual 16,000-token limit.
-
-The offline check reopens the exact PDF and compares the original model
-identity, decision request, stored answer, high-impact route and both
-paths' charges. The paid step uses only that decision and allows a single
-new extraction of 26-353. It never sends the decision or a repair. An
-existing follow-up blocks a second one. The deployed bound remains 24,000.
-
-```sh
-RUN_V2_MODEL_PLAQ=preflight V2_MODEL_FIRST_RUN=extended-01 \
-  npx vitest run evals/v2-model-plaq.test.ts -t 'cap stop offline'
-RUN_V2_MODEL_COMPARISON=dev RUN_V2_MODEL_PLAQ=dev V2_MODEL_FIRST_RUN=extended-01 \
-  V2_MODEL_COMPARISON_ID=plaq-02 npx vitest run evals/v2-model-plaq.test.ts -t 'approved Plaquemines follow-up'
-```
-
-The December 17 follow-up used one Neon call, 5,848 input tokens and
-3,582 output tokens. It cost $0.071274. The third quotation ran to 735
-characters, past the 600-character maximum. Video beat 3 relied on it.
-The single-extraction experiment stopped the $0.209733 repair request
-before dispatch. The packet still had $0.241843 available. The generic
-worker allowance message covers both kinds of stop. The journal records
-the specific reason as `single_extraction_limit`.
-
-A separate experiment allowed just the unsent repair and one independent
-review. Before dispatch the harness reproduced both original responses,
-checked the 735-character quote against the 600-character limit, verified
-the exact error list and counted $0.258157 already spent on the packet
-across both paths. Reserving $0.209733 left $0.032110. The repair kept
-the 8,000-token limit and the reviewer kept 16,000. A completed repair
-blocks another attempt. These are the commands used for this separate
-experiment. They cannot repeat a completed request.
-
-```sh
-RUN_V2_MODEL_PLAQ=repair-preflight V2_MODEL_REPAIR_FROM=plaq-02 \
-  npx vitest run evals/v2-model-plaq.test.ts -t 'repair was never sent'
-RUN_V2_MODEL_COMPARISON=dev RUN_V2_MODEL_PLAQ=repair-dev V2_MODEL_REPAIR_FROM=plaq-02 \
-  V2_MODEL_COMPARISON_ID=plaq-03 npx vitest run evals/v2-model-plaq.test.ts -t 'one approved Plaquemines repair'
-```
-
-The repair cost $0.051039 and the review cost $0.002605. The new
-quotation used 585 characters and cited the approval on page 28.
-The reviewer's returned statement spans did not match the summary and
-the second video beat. The draft stayed held. Releasing it requires an
-independent review that covers the exact corrected wording. The first
-decision and extraction incurred no repeat charge.
-
-All five comparisons recorded $1.228676 in estimated charges, $0.617494
-on whole documents and $0.611182 on individual items. These are measured
-samples. They exclude unread material and the cost of correcting holds.
-
-## Rehearse a recorded comparison locally
-
-New reports have format `local-model-comparison/2`. The file digest in
-the journal covers the whole report. The `observations` array records
-each PDF and its two paths. Each candidate has its item fingerprint,
-request identity, disposition and complete private receipts. The
-`recordings` array follows `calls` in order and contains the structured
-provider replies, including the reviewer's individual claims. It omits
-API keys, HTTP headers and raw provider errors. The original `pilot-01`
-report predates this format. Its notes cannot reproduce a full review.
-
-Rehearsal rereads the original bytes and pinned OCR. It runs both
-validators and the review decisions in memory with recorded responses.
-Only the fresh random prompt fences may differ. A changed request,
-evidence fingerprint, answer, disposition or spend fails the check.
-No replay contacts a provider or writes to a deployment.
-
-```sh
-RUN_V2_MODEL_COMPARISON=replay V2_MODEL_COMPARISON_ID=extended-01 \
-  npx vitest run evals/v2-model.test.ts -t 'prior complete report'
-RUN_V2_MODEL_PSC=replay V2_MODEL_COMPARISON_ID=psc-02 \
-  npx vitest run evals/v2-model-psc.test.ts -t 'recorded PSC follow-up'
-RUN_V2_MODEL_PLAQ=replay V2_MODEL_COMPARISON_ID=plaq-02 \
-  npx vitest run evals/v2-model-plaq.test.ts -t 'recorded Plaquemines follow-up'
-RUN_V2_MODEL_PLAQ=repair-replay V2_MODEL_COMPARISON_ID=plaq-03 \
-  npx vitest run evals/v2-model-plaq.test.ts -t 'replays the Plaquemines repair'
-RUN_V2_MODEL_PROJECTION=captures \
-  npx vitest run evals/v2-model-projection.test.ts
-RUN_V2_MODEL_EXTENDED_JOURNEY=captures \
-  npx vitest run evals/v2-model-extended-journey.test.ts
-```
-
-The extended rehearsal uses the four staged originals, 535 pages in all.
-It reads 93 pages from the two pinned OCR archives. It verifies the
-item text, model identity, receipt, reviewer and history projection for
-each of ten controls. Only Bossier 160 (5–1), Plaquemines 26-193 (7–0)
-and the failed Lafayette SA 1 reach private detail. The seven other
-drafts stay out of preview, search and history. The budget has no
-meeting date in the saved listing and stays in the unresolved selection.
-The rehearsal leaves other items queued. It cannot establish full
-coverage of those four sources or the cost to finish them.
-
-## Price a saved manifest
-
-Run this after the comparison journals close. This worksheet reads the
-private listings and reader snapshots on disk. It never starts a worker,
-contacts a provider or opens an allowance.
+Run the offline worksheet
+against any private manifest (reads disk only; no Convex/network/spend):
 
 ```sh
 npx jiti evals/v2-model-forecast.ts \
-  --dir "$HOME/.cache/public-parish-v2/manifest/2026-12-17" --sources
+  --dir "$HOME/.cache/public-parish-v2/scoped/replay-01" --sources
 ```
 
-The worksheet checks the active listing keys and labels, original bytes,
-page text and item boundaries. It assigns no price to a partial packet,
-including its readable items. Missing and renamed listings appear separately.
-Each parish and the state have their own totals. Omit `--sources` to
-hide the per-source rows. If a reader is still updating the inventory,
-`--exclude-stale` counts snapshots with mismatched totals separately
-and omits them from the price scenarios. Rerun without this switch once
-the reader finishes. Pass `--previous` with an earlier manifest
-directory to measure changes. A prior file proves only that the reader saw
-it. A worker still needs a matching, validated provider reply to save a call.
-
-Each scenario multiplies the count of distinct ready requests by mean
-charges from settled item calls. The output uses millionths of a US dollar.
-One scenario covers triage alone. The others add a single extraction and
-one review. The 8,000-token trials stay separate from the ordinary Neon route. A missing rate stays
-null. The worksheet counts held items, unread files, incomplete listings,
-OCR pages and old snapshot names separately. It cannot price their recovery,
-additional reviews, repairs or provider failures. Refresh old snapshots
-before choosing a budget.
-
-The seven-day and 30-day sections include only known posting or revision
-dates through the as-of day. They exclude inferred dates and scheduled
-meetings without a known post. They measure the observed sample. A
-monthly funding decision still needs continuous monitoring and actual
-charges, including failures and OCR.
+The worksheet checks active listing keys, bytes, pages and item spans, prices
+only ready items in complete packets, and counts partial packets, held items,
+unread files, incomplete listings and OCR pages separately. Use
+`--exclude-stale` while a reader is mid-run or `--previous <dir>` to diff
+manifests. Unfinished files, retries and repairs are excluded from scenario
+totals; verify actual routing on a small paid batch before raising caps.
 
 ## Set a private worker budget
 
-The commands below require the v2 functions on the selected development
-deployment. They are separate from the local comparison above. Every new
-generation starts with paid work off. Use a named private generation
-created by `pipeline/queue:start`. These examples assume `council-pilot`
-already exists.
+Every new generation starts with `allowPaid:false`. Budget caps layer on top of
+the global spending guard and active `sources` allowance.
 
 ```sh
 npx convex run --deployment dev pipeline/modelLedger:authorize \
@@ -363,85 +99,124 @@ npx convex run --deployment dev pipeline/modelLedger:status \
   '{"generation":"council-pilot","state":"uncertain","limit":10}'
 ```
 
-The pilot defaults to $5 total, $5 per jurisdiction, $0.50 per source URL
-and $0.50 retained for routine monitoring. It expires after one day.
-The global spending guard and an active `sources` allowance are also
-required. A private budget never funds or enables that allowance. Setting
-a new cap preserves all previous charges. A manual step runs one job.
-Automatic workers also need the generation's automatic setting and
-`PIPELINE_SHADOW_ENABLED=true`.
+- **Pilot defaults:** $5 total, $5 per jurisdiction, $0.50 per source URL,
+  $0.50 monitoring headroom, 1-day expiry.
+- **Backfill cap:** Pass all four limits in whole microdollars plus `expiresAt`
+  (Unix ms), up to $100 total for 90 days. Setting a new cap preserves prior
+  charges:
+  ```sh
+  expires=$(node -p 'Date.now() + 86400000')
+  npx convex run --deployment dev pipeline/modelLedger:authorize \
+    "{\"generation\":\"backfill-batch-01\",\"enabled\":true,\"mode\":\"backfill\",\"totalMicros\":10000000,\"packetMicros\":1000000,\"parishMicros\":2000000,\"liveReserveMicros\":2000000,\"expiresAt\":$expires}"
+  ```
+- For a running shadow, choose `mode: "monitor"` and supply the same four
+  limits and expiration. This allows a longer funded run without renewing
+  a pilot every day. Existing charges still count. No job automatically adds
+  money or extends the 90-day limit.
+- Each reservation atomically checks source balance, monitoring headroom,
+  generation/jurisdiction/URL caps, worker lease and evidence digest before
+  dispatch, and settles once even if the lease expires.
 
-For a larger backfill, start with the pilot limits on a generation whose
-mode is `backfill`. Price the remaining unique items and reviews against
-actual pilot usage. Check available monitoring funds, unresolved provider
-charges and flagged drafts before each increase. Supply all four limits
-in whole microdollars and an expiration in Unix milliseconds. This example
-raises an existing backfill generation's cumulative limit to $10, with
-$1 per packet, $2 per jurisdiction and $2 retained for monitoring.
+### Concurrent publisher and alert checks
 
-```sh
-expires=$(node -p 'Date.now() + 86400000')
-npx convex run --deployment dev pipeline/modelLedger:authorize \
-  "{\"generation\":\"backfill-batch-01\",\"enabled\":true,\"mode\":\"backfill\",\"totalMicros\":10000000,\"packetMicros\":1000000,\"parishMicros\":2000000,\"liveReserveMicros\":2000000,\"expiresAt\":$expires}"
-```
+Only the active release's approved publisher and current alert monitor can
+share a provider reply during live work. Each still has to discover and read
+its own source. They need the same version, evidence, reader, model, prompt
+and request. Each job checks the reply and its own evidence again. Agreement
+between those two readings does not count as a second model review.
 
-The existing maximum is $100 for up to 90 days. Each reservation checks
-the source balance, monitoring headroom, generation, jurisdiction, URL
-and current worker lease in one transaction. It also checks the archived
-version, sealed reading, source item, primary span and evidence digest. It records the attempt before
-the provider receives anything. Settlement records the charge once in
-all ledgers, even when the worker has lost its lease. Pausing the
-generation prevents the next reservation. A request already sent can
-still cost money.
+While one request is open, its peer retries after the reservation window.
+A settled response costs the peer zero and appears in its stage reuse count.
+The original charge stays with the worker that requested it. A missing
+approval, changed lease or mismatched reply stops reuse. An uncertain bill
+still requires reconciliation. Offline replays keep their frozen bindings.
 
-## Inspect and resume a hold
+### Inspect holds and uncertain charges
 
-Use `pipeline/modelLedger:status` with the generation and one of
-`in_flight`, `cached`, `retry`, `blocked`, `held`, `uncertain` or
-`released`. Pass the returned `cursor` to read another page while
-`more` is true. The response omits claim tokens and model output. Stage
-totals include reserved amounts until settlement. A job counts once per
-reused call. The budget, stage and jurisdiction totals are different
-views of the same charges. Do not add them together.
+Query `pipeline/modelLedger:status` with `generation` and a state
+(`in_flight`, `cached`, `retry`, `blocked`, `held`, `uncertain`, `released`;
+paginate via `cursor` while `more` is true). Budget, stage and jurisdiction
+totals are views of the same charges—never add them together.
 
-1. Pause the generation with `pipeline/queue:setState` and
-   `state: "paused"` if a provider, allowance or configuration is in doubt.
-   The worker timeout is 75 seconds. `pipeline/modelLedger:holdExpired`
-   can mark an abandoned attempt `uncertain` after another 30 seconds.
-   The scheduled sweep runs every ten minutes.
-2. Check the provider invoice or incident. A rejected transient request
-   with a confirmed zero charge can retry at most three attempts per
-   stage. Timeouts and missing usage retain the full reservation. An
-   identical call cannot start in another generation while its charge
-   is open.
-3. For an uncertain charge, call `pipeline/modelLedger:resolve` with
-   `attemptId`, an invoice or incident `reference`, `confirmedMicros`
-   and a `decision`. Use `use_reply` only when the provider returned a
-   valid saved response under the working lease. Use `retry` to permit a
-   new paid attempt. For a known charge on a blocked or held attempt,
-   omit `confirmedMicros`. Resolution records one adjustment and never
-   starts another job.
-4. Resume the generation with the required paid setting. Call
-   `pipeline/queue:retry` with `generation` and the blocked `jobId`.
-   The worker reuses earlier successful stages. An editorial hold, an
-   unclear citation or an empty extraction needs evidence review. A
-   billing resolution cannot approve a draft.
+1. Pause the generation (`pipeline/queue:setState`, `state:"paused"`) if a
+   provider, allowance or config is in doubt. Worker timeout is 75s;
+   `pipeline/modelLedger:holdExpired` (and the 10-minute sweep) marks abandoned
+   attempts `uncertain` after 30s more.
+2. Check the provider invoice/incident. Confirmed zero-charge transient errors
+   retry up to 3 times per stage; timeouts/missing usage retain the full
+   reservation and block duplicate dispatch across generations.
+3. Call `pipeline/modelLedger:resolve` with `attemptId`, `reference`,
+   `confirmedMicros` (omit for known charges on blocked/held attempts) and
+   `decision` (`use_reply` only for a valid saved response under lease, or
+   `retry` to allow a fresh paid attempt). Billing resolution never approves a
+   draft.
+4. Resume the generation and call `pipeline/queue:retry` on the blocked `jobId`
+   (reuses earlier verified stages).
 
 ## Replay existing replies
 
-Pause or seal the source generation. Create a separate generation in
-`replay` mode, stage the same original files with `pipeline/archive:stage`
-and bind the source once before stepping the worker.
+Pause or seal the source generation, create a `replay`-mode generation, stage
+the same files with `pipeline/archive:stage`, and bind once:
 
 ```sh
 npx convex run --deployment dev pipeline/modelLedger:bindReplay \
   '{"generation":"council-replay","sourceGeneration":"council-pilot"}'
 ```
 
-The binding freezes the settlement cutoff. Later responses stay out of
-the replay. The worker checks the source URL, title, date, record kind,
-primary text, context, page markers, reader, prompt, model, request and
-response fingerprints. A metadata-only rewrite can reuse a reply with
-identical evidence. A page move or text change cannot. Every cached reply
-passes its schema and deterministic citation checks again. Missing or
-changed replies remain blocked. Replay cannot authorize paid calls.
+The worker checks URL, title, date, record kind, primary text, context, page
+markers, reader/prompt/model versions and digests, then re-runs schema and
+deterministic citation checks. Missing or changed replies stay blocked. Replay
+cannot authorize paid calls.
+
+## Local model comparisons
+
+Unit tests use fake providers and need no keys:
+
+```sh
+npx vitest run convex/pipeline/models.test.ts evals/v2-model*.test.ts
+```
+
+Private fixture, preflight, paid dev and offline replay checks use cached PDFs
+in `~/.cache/public-parish-v2/read/` and append-only journals in
+`~/.cache/public-parish-v2/models/` (`local-model-comparison/2` format; caps:
+$0.50/PDF, $2.50/path, $5 total, $0.50 dev headroom):
+
+```sh
+# Offline fixture checks
+RUN_V2_MODEL_COMPARISON=fixtures npx vitest run evals/v2-model.test.ts --maxWorkers=1
+
+# Offline replay of recorded runs and full journey check (0 network / 0 spend)
+RUN_V2_MODEL_COMPARISON=replay V2_MODEL_COMPARISON_ID=extended-01 \
+  npx vitest run evals/v2-model.test.ts -t 'prior complete report'
+RUN_V2_JOURNEY=1 npx vitest run evals/v2-journey.test.ts
+```
+
+For a new batch, choose a fixture group with unprocessed PDFs in
+`V2_MODEL_BATCH`. Preflight checks the existing ledger and refuses repeats.
+Run the paid command only after approval with a new comparison ID.
+
+```sh
+RUN_V2_MODEL_COMPARISON=preflight V2_MODEL_BATCH="${V2_MODEL_BATCH:?}" \
+  npx vitest run evals/v2-model.test.ts --maxWorkers=1 -t 'unprocessed comparison batch'
+
+RUN_V2_MODEL_COMPARISON=dev V2_MODEL_BATCH="${V2_MODEL_BATCH:?}" \
+  V2_MODEL_COMPARISON_ID="${V2_MODEL_COMPARISON_ID:?}" \
+  npx vitest run evals/v2-model.test.ts --maxWorkers=1 -t 'active dev source allowance'
+```
+
+For `extended-01`, expect all 10 item outcomes and charges to match. Bossier
+ordinance 158 must reach extraction and stay held after review. Plaquemines
+26-353 must retain the high-heat route at 3.45. The original experiment
+blocked its reservation at the pilot cap. A replay mismatch calls for
+checking the first changed request against the stored report before any
+paid run.
+
+**Dec. 17 trial summary:** Five runs across 7 PDFs (New Orleans Dec. 1, two
+LPSC packets, Bossier City 825, Plaquemines 702, Gonzales scan, Lafayette
+budget) logged **$1.228676** total ($0.617494 whole-document, $0.611182
+item-level). Item-level reading recovered the New Orleans 5–0 votes on pages 32
+and 34 (missed by the 20-page baseline), separated the three LPSC actions, and
+verified Bossier 160 (5–1), Plaquemines 26-193 (7–0) and Lafayette SA 1 while
+holding 7 unsubstantiated/ambiguous drafts (including Plaquemines 9a1
+withdrawal, Gonzales scanned hearing headers, Lafayette budget adoption
+inferences and Plaquemines 26-353 span mismatches) out of preview.

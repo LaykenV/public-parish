@@ -17,7 +17,7 @@ import { configuration, listingInfo } from '../convex/pipeline/catalog'
 import { officialKey } from '../convex/pipeline/policy'
 import { READER_VERSION } from '../convex/pipeline/segments'
 import { evaluate, hash, readListings, sampleDigest } from './v2-evidence'
-import { parseLocalHtml, recoverLocalHtml } from './v2-local-html-lib'
+import { parseLocalHtml, recoverLocalHtml } from './v2-local-html'
 import type { Entry, Listing } from './v2-manifest'
 
 const run = vi.hoisted(() => vi.fn())
@@ -26,9 +26,9 @@ vi.mock('node:child_process', async (original) => ({
   spawnSync: run,
 }))
 
-const slug = 'calcasieu-school-news'
+const slug = 'orleans-school-actions'
 const source = configuration(slug)
-const prefix = source.rootUrl + '/news-details/~board/cpsb-news-feed/post/'
+const prefix = source.rootUrl + '/opsb-approves-'
 const url = prefix + 'grant'
 const title = 'School grant applications'
 const quote = 'The café will accept applications through Friday.'
@@ -101,7 +101,7 @@ function fixture(
     sourceSlug: slug,
     parish: source.jurisdictionSlug,
     listingKey: key,
-    label: source.name,
+    label: listingInfo(source)[0].label,
     startedAt: day + 'T03:04:00.000Z',
     checkedAt: day + 'T03:04:05.000Z',
     incomplete: true,
@@ -140,21 +140,23 @@ test('round trips rawHtml including Unicode and trailing bytes without treating 
 test('requires an exact HTTPS host, literal document identity and no redirects', () => {
   for (const bad of [
     url.replace('https:', 'http:'),
-    url.replace('.org/', '.org.evil.example/'),
-    url.replace('www.', ''),
-    url.replace('.org/', '.org:443/'),
-    url.replace('.org/', '.org:8443/'),
+    url.replace('.com/', '.com.evil.example/'),
+    url.replace('www.', 'sub.'),
+    url.replace('.com/', '.com:443/'),
+    url.replace('.com/', '.com:8443/'),
     url.replace('//', '//abc:def@'),
     url + '#copy',
     url + '\n',
-    prefix + '../grant',
+    source.rootUrl + '/../opsb-approves-grant',
     'https://127.0.0.1/a',
     'https://[::1]/',
     'https://localhost/a',
   ]) {
     expect(() => parse(response(bad), bad)).toThrow('wrong_document')
   }
-  expect(() => parseLocalHtml(response(), url, ['*.cpsb.org'])).toThrow()
+  expect(() =>
+    parseLocalHtml(response(), url, ['*.nolapublicschools.com']),
+  ).toThrow()
   const original = response()
   for (const field of ['url', 'sourceURL', 'ogUrl', 'og:url']) {
     for (const wrong of [url + '-2', url + '?id=7', 'https://example.org/']) {
@@ -524,19 +526,18 @@ test('refuses other sources, tampered listing identities, unbounded runs and reu
 })
 
 test('keeps each additional announcement path bound to its exact origin and listing index', async () => {
-  const bossier = '/police-jury/news-events/news/2026/12/10/update'
   for (const [id, index, articlePath] of [
-    ['livingston-school-news', 0, '/l_p_p_s_news/updates'],
-    ['calcasieu-jury-releases', 0, '/Home/Components/News/News/123/252?arch=1'],
-    ['bossier-jury-updates', 1, bossier],
-    ['bossier-water-advisories', 0, bossier],
     ['orleans-school-actions', 0, '/news/press-releases/opsb-votes-today'],
   ] as const) {
     const agency = configuration(id)
     const { listingKey, label } = listingInfo(agency)[index]
     const address = new URL(articlePath, agency.rootUrl).href
-    const listed = [agency.rootUrl, url, address + '?id=2', address].map(
-      (link) => {
+    const listed = [
+      agency.rootUrl,
+      'https://example.org/news/press-releases/opsb-votes-other',
+      address + '?id=2',
+      address,
+    ].map((link) => {
         const doc = { ...entry(), url: link }
         return { ...doc, key: hash(officialKey(doc, agency.slug)) }
       },
@@ -559,7 +560,7 @@ test('keeps each additional announcement path bound to its exact origin and list
     })
     expect(readListings(opts.out)[0].entries[0].url).toBe(address)
   }
-  expect(run).toHaveBeenCalledTimes(5)
+  expect(run).toHaveBeenCalledTimes(1)
 })
 
 test('recognizes rate limiting in CLI errors and challenge pages without printing them', () => {

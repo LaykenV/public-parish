@@ -7,7 +7,6 @@ import type { MutationCtx } from '../_generated/server'
 import { requireOwner } from '../auth/authorization'
 import { appearsVerbatim } from '../receipts/quotes'
 import { SLUG_PATTERN } from '../receipts/validation'
-import { PARISH_SLUGS } from '../validators'
 import {
   ensureReviewable,
   getEvent,
@@ -17,10 +16,23 @@ import {
   rebuildMatter,
 } from './history'
 import { hasIndependentReview } from '../ai/models'
-import { bump } from './work'
+import { assertReviewer, bump, PARISH_SET } from './work'
 import { localInspection, localSelection, moneyKind } from './historySchema'
 import { inspectLocalProof, localEffect, reviewDigest } from './historyLocal'
 import { keyFor } from './matterEvidence'
+
+const CROSS_REF_RE =
+  /\b(?:[A-Z]{1,6}[-‐‑–—]\d{2,6}(?:[-‐‑–—]\d{2,6})?|(?:docket|ordinance|resolution|contract|grant|application|order|permit|project|motion|cal(?:endar)?\.?)\s+(?:no\.?|#|number)\s*[A-Z-]*\d{2,6}(?:[-/,]\d{2,6})*)\b/i
+const MONEY_SYMBOL_RE = /[$%]/
+const NON_ESTABLISHING_ACTIONS = new Set([
+  'scheduled',
+  'proposed',
+  'deferred',
+  'withdrawn',
+  'cancelled',
+  'denied',
+])
+const AWARD_ELIGIBLE_ACTIONS = new Set(['approved', 'award', 'contract'])
 
 const review = v.object({
   generation: v.string(),
@@ -30,16 +42,26 @@ const review = v.object({
   citationIndex: v.number(),
 })
 
+const eventLinks = (ctx: MutationCtx, generation: string, eventKey: string) =>
+  ctx.db
+    .query('historyLinks')
+    .withIndex('by_generation_and_eventKey', (q) =>
+      q.eq('generation', generation).eq('eventKey', eventKey),
+    )
+    .take(101)
+
+const evidenceLinks = (
+  ctx: MutationCtx,
+  evidenceId: Doc<'historyEvidence'>['_id'],
+) =>
+  ctx.db
+    .query('historyLinks')
+    .withIndex('by_evidenceId', (q) => q.eq('evidenceId', evidenceId))
+    .take(101)
+
 async function proof(ctx: MutationCtx, args: Infer<typeof review>) {
   await ensureReviewable(ctx, args.generation)
-  if (
-    !args.reviewer.trim() ||
-    args.reviewer.length > 80 ||
-    !args.reason.trim() ||
-    args.reason.length > 600
-  ) {
-    throw new Error('Identify the reviewer and give a short reason.')
-  }
+  assertReviewer(args, 'Identify the reviewer and give a short reason.')
   const evidence = await ctx.db.get('historyEvidence', args.evidenceId)
   if (
     !evidence ||
@@ -97,17 +119,14 @@ export const confirmLocal = mutation({
       reviewer: owner._id,
       reason,
     })
-    const inspected = await inspectLocalProof(ctx, selection)
+    const [inspected, links] = await Promise.all([
+      inspectLocalProof(ctx, selection),
+      eventLinks(ctx, generation, event.eventKey),
+    ])
     if (!inspected || inspected.digest !== expectedDigest)
       throw new Error(
         'Inspect the current decision and local evidence together.',
       )
-    const links = await ctx.db
-      .query('historyLinks')
-      .withIndex('by_generation_and_eventKey', (q) =>
-        q.eq('generation', generation).eq('eventKey', event.eventKey),
-      )
-      .take(101)
     const existing = links.filter(
       (l) => l.localReview && l.state === 'verified' && l.value === parish,
     )
@@ -213,10 +232,8 @@ async function checkReference(
     other.eventKey !== target.eventKey ||
     !record ||
     phrase.length > 120 ||
-    !/\b(?:[A-Z]{1,6}[-‐‑–—]\d{2,6}(?:[-‐‑–—]\d{2,6})?|(?:docket|ordinance|resolution|contract|grant|application|order|permit|project|motion|cal(?:endar)?\.?)\s+(?:no\.?|#|number)\s*[A-Z-]*\d{2,6}(?:[-/,]\d{2,6})*)\b/i.test(
-      phrase,
-    ) ||
-    /[$%]/.test(phrase) ||
+    !CROSS_REF_RE.test(phrase) ||
+    MONEY_SYMBOL_RE.test(phrase) ||
     !appearsVerbatim(phrase, quote) ||
     !appearsVerbatim(phrase, record)
   ) {
@@ -391,16 +408,10 @@ export const citeName = internalMutation({
       args.relation === 'place'
         ? args.raw.toLowerCase().replaceAll('.', '').replace(/\s+/g, '-')
         : args.raw.toLowerCase()
-    if (
-      args.relation === 'place' &&
-      !PARISH_SLUGS.some((slug) => slug === value)
-    ) {
+    if (args.relation === 'place' && !PARISH_SET.has(value)) {
       throw new Error('Cite a complete Louisiana parish name.')
     }
-    const named = await ctx.db
-      .query('historyLinks')
-      .withIndex('by_evidenceId', (q) => q.eq('evidenceId', args.evidenceId))
-      .take(101)
+    const named = await evidenceLinks(ctx, args.evidenceId)
     if (named.length > 100)
       throw new Error('This record needs a narrower review.')
     const matched = named.find(
@@ -503,32 +514,27 @@ async function reviewedAmount(
       (!moneyLanguage[terms.kind].test(
         evidence.citations[link.citationIndex].quote,
       ) ||
-        [
-          'scheduled',
-          'proposed',
-          'deferred',
-          'withdrawn',
-          'cancelled',
-          'denied',
-        ].includes(event.action) ||
+        NON_ESTABLISHING_ACTIONS.has(event.action) ||
         event.orderDecision === 'denied')) ||
     (terms.kind === 'payment' && event.action !== 'payment') ||
-    (['award', 'contract_ceiling'].includes(terms.kind) &&
-      !['approved', 'award', 'contract'].includes(event.action))
+    ((terms.kind === 'award' || terms.kind === 'contract_ceiling') &&
+      !AWARD_ELIGIBLE_ACTIONS.has(event.action))
   ) {
     throw new Error('The decision does not establish that kind of money.')
   }
   if (terms.replaces) {
-    const earlier = await ctx.db.get('historyLinks', terms.replaces)
-    const amendment = await ctx.db
-      .query('historyLinks')
-      .withIndex('by_generation_and_money_replaces_and_state', (q) =>
-        q
-          .eq('generation', link.generation)
-          .eq('money.replaces', terms.replaces)
-          .eq('state', 'verified'),
-      )
-      .first()
+    const [earlier, amendment] = await Promise.all([
+      ctx.db.get('historyLinks', terms.replaces),
+      ctx.db
+        .query('historyLinks')
+        .withIndex('by_generation_and_money_replaces_and_state', (q) =>
+          q
+            .eq('generation', link.generation)
+            .eq('money.replaces', terms.replaces)
+            .eq('state', 'verified'),
+        )
+        .first(),
+    ])
     if (
       amendment ||
       !earlier ||
@@ -588,14 +594,7 @@ export const reviewLink = internalMutation({
             (e) => e.eventKey !== event.eventKey && !e.supersededBy && !e.hold,
           )
         ) {
-          const links = await ctx.db
-            .query('historyLinks')
-            .withIndex('by_generation_and_eventKey', (q) =>
-              q
-                .eq('generation', event.generation)
-                .eq('eventKey', event.eventKey),
-            )
-            .take(101)
+          const links = await eventLinks(ctx, event.generation, event.eventKey)
           const remaining = links.some(
             (l) =>
               l.role === 'primary' &&
@@ -668,8 +667,10 @@ export const connectProject = internalMutation({
   returns: v.id('historyLinks'),
   handler: async (ctx, args) => {
     const { event, audit } = await proof(ctx, args)
-    const id = await ctx.db.get('historyLinks', args.identifierId)
-    const party = await ctx.db.get('historyLinks', args.partyId)
+    const [id, party] = await Promise.all([
+      ctx.db.get('historyLinks', args.identifierId),
+      ctx.db.get('historyLinks', args.partyId),
+    ])
     if (
       event.hold ||
       event.supersededBy ||
@@ -693,10 +694,7 @@ export const connectProject = internalMutation({
         'Confirm the primary proceeding and the party in the same reviewed filing.',
       )
     }
-    const existing = await ctx.db
-      .query('historyLinks')
-      .withIndex('by_evidenceId', (q) => q.eq('evidenceId', args.evidenceId))
-      .take(101)
+    const existing = await evidenceLinks(ctx, args.evidenceId)
     if (existing.length > 100)
       throw new Error('This filing needs a narrower review.')
     const match = existing.find(
@@ -764,11 +762,26 @@ export const reconcileJob = internalMutation({
     ) {
       throw new Error('Select a model job held only for a history conflict.')
     }
-    const item = await ctx.db.get('pipelineItems', job.itemId)
-    const version = await ctx.db.get('pipelineVersions', job.versionId)
-    const reading =
-      item && (await ctx.db.get('pipelineReadings', item.readingId))
-    const scan = await ctx.db.get('pipelineScans', job.scanId)
+    const [item, version, scan] = await Promise.all([
+      ctx.db.get('pipelineItems', job.itemId),
+      ctx.db.get('pipelineVersions', job.versionId),
+      ctx.db.get('pipelineScans', job.scanId),
+    ])
+    const [reading, drafts, proofs] = item
+      ? await Promise.all([
+          ctx.db.get('pipelineReadings', item.readingId),
+          ctx.db
+            .query('pipelineDrafts')
+            .withIndex('by_itemId', (q) => q.eq('itemId', item._id))
+            .take(4),
+          ctx.db
+            .query('historyEvidence')
+            .withIndex('by_generation_and_itemKey', (q) =>
+              q.eq('generation', generation).eq('itemKey', item.itemKey),
+            )
+            .take(4),
+        ])
+      : [null, [], []]
     if (
       !item ||
       !version ||
@@ -790,10 +803,6 @@ export const reconcileJob = internalMutation({
         'Check the sealed item, document version and cited worker input.',
       )
     }
-    const drafts = await ctx.db
-      .query('pipelineDrafts')
-      .withIndex('by_itemId', (q) => q.eq('itemId', item._id))
-      .take(4)
     if (
       drafts.length > 3 ||
       !drafts.some(
@@ -805,12 +814,6 @@ export const reconcileJob = internalMutation({
     ) {
       throw new Error('The held item must match the reviewed evidence.')
     }
-    const proofs = await ctx.db
-      .query('historyEvidence')
-      .withIndex('by_generation_and_itemKey', (q) =>
-        q.eq('generation', generation).eq('itemKey', item.itemKey),
-      )
-      .take(4)
     let released = 0
     let historical = 0
     for (const draft of drafts) {
@@ -863,26 +866,28 @@ export const reconcileJob = internalMutation({
         if (event.supersededBy) historical++
         await ctx.db.patch('pipelineDrafts', draft._id, {
           status: 'verified',
+          updateDueAt:
+            draft.mode === 'shadow' && !event.supersededBy
+              ? audit.reviewedAt
+              : undefined,
           matterKey: event.matterKey,
         })
       }
     }
     const now = audit.reviewedAt
     const reason = 'history_reviewed'
-    await ctx.db.insert('historyReviews', {
-      ...audit,
-      action: 'reconcile',
-      jobId,
-    })
-    await ctx.db.patch('pipelineItems', item._id, {
-      disposition: 'verified',
-      reason,
-    })
-    await ctx.db.patch('pipelineJobs', jobId, {
-      state: 'done',
-      reason,
-      updatedAt: now,
-    })
+    await Promise.all([
+      ctx.db.insert('historyReviews', { ...audit, action: 'reconcile', jobId }),
+      ctx.db.patch('pipelineItems', item._id, {
+        disposition: 'verified',
+        reason,
+      }),
+      ctx.db.patch('pipelineJobs', jobId, {
+        state: 'done',
+        reason,
+        updatedAt: now,
+      }),
+    ])
     // The original held attempt stays in the ledger. A repeated mutation
     // can no longer pass the job state check or count the row twice.
     await bump(ctx, job.scanId, { held: -1, verified: released }, now)

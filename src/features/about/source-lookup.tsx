@@ -113,6 +113,19 @@ export function SourceLookup() {
         row.released ? [{ ...row.released, slug: row.slug }] : [],
       )
     : []
+  const knownGaps = Array.isArray(checks)
+    ? checks.flatMap((row) =>
+        'gap' in row && row.gap
+          ? [
+              {
+                slug: row.slug,
+                name: ('gapName' in row && row.gapName) || row.slug,
+                reason: row.gap,
+              },
+            ]
+          : [],
+      )
+    : []
   return (
     <div className="mt-5">
       <label className="block font-semibold" htmlFor="source-place">
@@ -168,6 +181,23 @@ export function SourceLookup() {
                 changes, attachments or minutes. Check the agency site before a
                 hearing.
               </p>
+              {knownGaps.length > 0 && (
+                <div className="mt-3 border-l-2 border-amber pl-3 text-[15px] text-ink-soft">
+                  <p className="font-semibold text-ink">
+                    Known coverage gaps in {PLACE_LABELS[place]}
+                  </p>
+                  <ul className="mt-1 space-y-1">
+                    {knownGaps.map((item) => (
+                      <li key={item.slug}>
+                        <span className="font-medium text-ink">
+                          {item.name}:
+                        </span>{' '}
+                        {item.reason}.
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </>
           ) : sources.length ? (
             <ul className="mt-2 divide-y divide-line">

@@ -183,6 +183,7 @@ async function wasSent(ctx: QueryCtx, idempotencyKey: string) {
 // got any of these.
 async function openJob(
   ctx: QueryCtx,
+  now: number,
   subscriberId: Id<'emailSubscribers'>,
   idempotencyKeys: string[],
 ): Promise<Doc<'emailSubscribers'> | null> {
@@ -193,7 +194,7 @@ async function openJob(
   if (
     subscriber?.state !== 'verified' ||
     subscriber.unsubscribedAt !== undefined ||
-    (await isDeliveryHeld(ctx, subscriber))
+    (await isDeliveryHeld(ctx, now, subscriber))
   )
     return null
   return subscriber
@@ -215,6 +216,7 @@ function isStaleDocumentDate(
 
 async function buildInstantJob(
   ctx: QueryCtx,
+  now: number,
   subscriberId: Id<'emailSubscribers'>,
   receipts: ReadonlyArray<Doc<'receipts'>>,
   today: string,
@@ -234,7 +236,7 @@ async function buildInstantJob(
     })
   }
   if (unsent.length === 0) return null
-  const subscriber = await openJob(ctx, subscriberId, [])
+  const subscriber = await openJob(ctx, now, subscriberId, [])
   if (!subscriber) return null
   return {
     job: {
@@ -347,7 +349,13 @@ export const instantPlan = internalQuery({
         ))
           ? allHot
           : [...receipts.values()].sort(byHeat)
-        const built = await buildInstantJob(ctx, subscriberId, merged, today)
+        const built = await buildInstantJob(
+          ctx,
+          args.now,
+          subscriberId,
+          merged,
+          today,
+        )
         if (!built) continue
         if (jobs.length >= PLAN_BATCH) {
           hasMoreTargeted = true
@@ -378,6 +386,7 @@ export const instantPlan = internalQuery({
     for (const follow of page.page) {
       const built = await buildInstantJob(
         ctx,
+        args.now,
         follow.subscriberId,
         allHot,
         today,
@@ -492,7 +501,9 @@ export const weeklyPlan = internalQuery({
       let hasMoreTargeted = false
       for (const [subscriberId, receipts] of bySubscriber) {
         const idempotencyKey = `weekly:${subscriberId}:${args.weekKey}`
-        const subscriber = await openJob(ctx, subscriberId, [idempotencyKey])
+        const subscriber = await openJob(ctx, args.now, subscriberId, [
+          idempotencyKey,
+        ])
         if (!subscriber) continue
         if (jobs.length >= PLAN_BATCH) {
           hasMoreTargeted = true
@@ -540,7 +551,7 @@ export const weeklyPlan = internalQuery({
     const jobs: Job[] = []
     for (const follow of page.page) {
       const idempotencyKey = `weekly:${follow.subscriberId}:${args.weekKey}`
-      const subscriber = await openJob(ctx, follow.subscriberId, [
+      const subscriber = await openJob(ctx, args.now, follow.subscriberId, [
         idempotencyKey,
       ])
       if (!subscriber) continue
@@ -587,13 +598,14 @@ export const deliver = internalMutation({
   returns: v.boolean(),
   handler: async (ctx, args) => {
     if (args.deliveries.length === 0 || !(await legacySender(ctx))) return false
+    const now = Date.now()
     const subscriber = await openJob(
       ctx,
+      now,
       args.subscriberId,
       args.deliveries.map((item) => item.idempotencyKey),
     )
     if (!subscriber) return false
-    const now = Date.now()
     // The plan can be held over midnight or outlive a correction. Read the
     // current records in the enqueue transaction. Never update a queued email.
     const today = chicagoDay(now)

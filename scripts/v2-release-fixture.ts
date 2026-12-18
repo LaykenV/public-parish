@@ -4,8 +4,8 @@
 import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createHash } from 'node:crypto'
 import type { ModelResult } from '../convex/pipeline/modelSchema'
+import { hash as sha } from './v2-evidence'
 import { fixtures } from './v2-read-fixtures'
 import { READER_VERSION } from '../convex/pipeline/segments'
 
@@ -22,8 +22,6 @@ export type ReplayInput = {
 type Run = (command: string, args: unknown) => unknown
 const generation = 'pilot-reviewed'
 const day = '2026-12-17'
-const sha = (bytes: Uint8Array) =>
-  createHash('sha256').update(bytes).digest('hex')
 type Page = {
   items: { slug: string; headline: string; decision: { matterKey: string } }[]
 }

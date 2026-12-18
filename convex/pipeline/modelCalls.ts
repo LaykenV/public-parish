@@ -43,10 +43,14 @@ import {
   reviewResult,
 } from '../receipts/reviewPrompt'
 import type { Statement } from '../receipts/statements'
-import { classifyTriageAnswers, TRIAGE_QUESTIONS } from '../receipts/triageGate'
+import {
+  classifyTriageAnswers,
+  TRIAGE_QUESTIONS,
+  validImpactScore,
+} from '../receipts/triageGate'
 import type { ModelRole } from '../validators'
 import { bindingDigest, MODEL_TIMEOUT_MS } from './modelCharges'
-import { hasPaymentDetails, PAYMENT_HOLD } from './modelPrivacy'
+import { hasPaymentDetails, PAYMENT_HOLD } from './segmentsSensitive'
 import type { ModelInput, ModelIntent } from './modelSchema'
 
 const CHECK_VERSION = 'item-review-1'
@@ -91,6 +95,31 @@ function resolve(role: ModelRole, id: PricedModelId | null) {
 }
 
 const digest = (value: unknown) => sha256HexOfText(JSON.stringify(value))
+const promptDigestCache = new Map<number, Promise<string>>()
+
+function promptDigestFor(
+  extractionLimit: 8_000 | typeof EXTRACTION_MAX_COMPLETION_TOKENS,
+) {
+  let cached = promptDigestCache.get(extractionLimit)
+  if (!cached) {
+    cached = digest([
+      TRIAGE_QUESTIONS,
+      EXTRACTION_PROMPT_VERSION,
+      EXTRACTION_SYSTEM_PROMPT,
+      EXTRACTION_JSON_SCHEMA,
+      EXTRACTION_REASONING_EFFORT,
+      extractionLimit,
+      buildRepairMessage([], FENCE_PLACEHOLDER),
+      REVIEW_PROMPT_VERSION,
+      REVIEW_SYSTEM_PROMPT,
+      REVIEW_JSON_SCHEMA,
+      REVIEW_REASONING_EFFORT,
+      REVIEW_MAX_COMPLETION_TOKENS,
+    ])
+    promptDigestCache.set(extractionLimit, cached)
+  }
+  return cached
+}
 
 // A metadata-only PDF rewrite may reuse a reply. Changes to its source,
 // document details, context, locators, primary item, checks or model cannot.
@@ -119,22 +148,11 @@ export async function modelIdentityAtLimit(
     MODEL_DECISION: resolve('MODEL_DECISION', models.MODEL_DECISION),
     MODEL_REVIEW: resolve('MODEL_REVIEW', models.MODEL_REVIEW),
   }
-  const promptDigest = await digest([
-    TRIAGE_QUESTIONS,
-    EXTRACTION_PROMPT_VERSION,
-    EXTRACTION_SYSTEM_PROMPT,
-    EXTRACTION_JSON_SCHEMA,
-    EXTRACTION_REASONING_EFFORT,
-    extractionLimit,
-    buildRepairMessage([], FENCE_PLACEHOLDER),
-    REVIEW_PROMPT_VERSION,
-    REVIEW_SYSTEM_PROMPT,
-    REVIEW_JSON_SCHEMA,
-    REVIEW_REASONING_EFFORT,
-    REVIEW_MAX_COMPLETION_TOKENS,
+  const [promptDigest, packetKey, evidenceDigest] = await Promise.all([
+    promptDigestFor(extractionLimit),
+    digest([input.sourceSlug, input.url]),
+    sha256HexOfText(input.text),
   ])
-  const packetKey = await digest([input.sourceSlug, input.url])
-  const evidenceDigest = await sha256HexOfText(input.text)
   const fingerprint = await digest([
     CHECK_VERSION,
     roles,
@@ -203,11 +221,24 @@ async function callProvider<T extends GenericValidator>(
     call.role,
     call.canonical,
   ])
+  const intent: ModelIntent = {
+    ...fixed,
+    bindingDigest: await bindingDigest(input),
+    generation: input.generation,
+    jobId: input.jobId,
+    claimToken: input.claimToken,
+    itemKey: input.itemKey,
+    versionKey: input.versionKey,
+    sourceSlug: input.sourceSlug,
+    jurisdictionSlug: input.jurisdictionSlug,
+    readerVersion: input.readerVersion,
+    callKey,
+    stage: call.stage,
+    wireModel,
+    wireDigest: await digest(call.actual),
+  }
   const lookup = () =>
-    ctx.runQuery(internal.pipeline.modelLedger.latest, {
-      generation: input.generation,
-      callKey,
-    })
+    ctx.runQuery(internal.pipeline.modelLedger.latest, intent)
 
   let attempt = await lookup()
   const cached = attempt?.state === 'cached'
@@ -220,25 +251,7 @@ async function callProvider<T extends GenericValidator>(
       )
     const previous = attempt?._id
     try {
-      await call.invoke(
-        {
-          ...fixed,
-          bindingDigest: await bindingDigest(input),
-          generation: input.generation,
-          jobId: input.jobId,
-          claimToken: input.claimToken,
-          itemKey: input.itemKey,
-          versionKey: input.versionKey,
-          sourceSlug: input.sourceSlug,
-          jurisdictionSlug: input.jurisdictionSlug,
-          readerVersion: input.readerVersion,
-          callKey,
-          stage: call.stage,
-          wireModel,
-          wireDigest: await digest(call.actual),
-        },
-        AbortSignal.timeout(MODEL_TIMEOUT_MS),
-      )
+      await call.invoke(intent, AbortSignal.timeout(MODEL_TIMEOUT_MS))
     } catch (error) {
       failure = error
     }
@@ -249,7 +262,11 @@ async function callProvider<T extends GenericValidator>(
   }
   if (attempt.state === 'in_flight' || attempt.state === 'retry') {
     const delay =
-      failure instanceof TransientModelError ? failure.retryAfterMs : null
+      attempt.generation !== input.generation
+        ? MODEL_TIMEOUT_MS + 30_000
+        : failure instanceof TransientModelError
+          ? failure.retryAfterMs
+          : null
     throw new ModelStop('retry', attempt.detail, delay ?? 30_000)
   }
   if (attempt.state !== 'cached') {
@@ -260,6 +277,7 @@ async function callProvider<T extends GenericValidator>(
   const { responseJson, responseDigest, servedModel } = attempt
   if (
     !responseJson ||
+    !responseDigest ||
     !servedModel ||
     attempt.route !== route ||
     attempt.requestedModel !== id ||
@@ -282,17 +300,10 @@ async function callProvider<T extends GenericValidator>(
     throw new ModelStop('held', 'Model reply failed its schema check.')
   }
   if (hasPaymentDetails(result)) throw new ModelStop('held', PAYMENT_HOLD)
-  if (cached) {
+  if (cached || attempt.generation !== input.generation) {
     const ok = await ctx.runMutation(
       internal.pipeline.modelLedger.recordReuse,
-      {
-        generation: input.generation,
-        jobId: input.jobId,
-        claimToken: input.claimToken,
-        itemKey: input.itemKey,
-        versionKey: input.versionKey,
-        callKey,
-      },
+      { intent, attemptId: attempt._id, responseDigest },
     )
     if (!ok)
       throw new ModelStop(
@@ -307,15 +318,22 @@ const decisions = v.object({
   has_consequential_impact: v.object({ noul: v.number() }),
   is_routine_or_ceremonial_only: v.object({ noul: v.number() }),
   lane: v.object({ choice: literals('archive_only', 'standard', 'high_heat') }),
+  resident_impact: v.optional(v.object({ score: v.number() })),
 })
 
 function acceptsAnswers(answers: unknown) {
   try {
     const result = parse(decisions, answers)
-    return [
+    const probsOk = [
       result.has_consequential_impact.noul,
       result.is_routine_or_ceremonial_only.noul,
     ].every((p) => Number.isFinite(p) && p >= 0 && p <= 1)
+    if (!probsOk) return false
+    if (result.resident_impact !== undefined) {
+      const { score } = result.resident_impact
+      if (!validImpactScore(score)) return false
+    }
+    return true
   } catch {
     return false
   }

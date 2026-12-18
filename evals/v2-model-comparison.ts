@@ -1,5 +1,5 @@
-// Paid execution is opt-in in v2-model.test.ts. These are the original PDFs
-// and human checks in scripts/replay-pilot.ts, not fresh network downloads.
+// Paid execution is opt-in in v2-model.test.ts. These are pinned local PDFs,
+// not fresh network downloads.
 import { convexTest } from 'convex-test'
 
 import { internal } from '../convex/_generated/api'
@@ -112,13 +112,7 @@ export async function compare(
   const asOfDay = '2026-12-17'
   const settings = {
     baseline: '6fc3978',
-    experiment: meter.repairOnly
-      ? 'plaq-repair-primary-8000'
-      : meter.secondary
-        ? packets[0].packet === 'plaquemines'
-          ? 'plaq-cached-primary-8000'
-          : 'psc-forced-primary-8000'
-        : 'comparison',
+    experiment: meter.secondary ? 'psc-forced-primary-8000' : 'comparison',
     asOfDay,
     limits: LIMITS,
     roles: ROLES,

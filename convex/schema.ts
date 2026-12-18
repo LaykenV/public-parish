@@ -33,6 +33,7 @@ import {
   trackerRule,
 } from './validators'
 
+import { askArchiveTables } from './pipeline/askArchiveSchema'
 import { releaseReceiptId, releaseTables } from './pipeline/releaseSchema'
 import { liveDeliveryTables } from './pipeline/liveDeliverySchema'
 import { handoffTables } from './pipeline/handoffSchema'
@@ -42,6 +43,7 @@ import { modelTables } from './pipeline/modelSchema'
 
 export default defineSchema({
   ...pipelineTables,
+  ...askArchiveTables,
   ...releaseTables,
   ...handoffTables,
   ...liveDeliveryTables,
@@ -259,7 +261,8 @@ export default defineSchema({
     coverStorageId: v.optional(v.id('_storage')),
   })
     .index('by_slug', ['slug'])
-    .index('by_featuredRank', ['featuredRank']),
+    .index('by_featuredRank', ['featuredRank'])
+    .index('by_archivedAt_and_slug', ['archivedAt', 'slug']),
 
   // Convex cannot index an array field, so "receipts on this tracker" needs a
   // join row. Rows exist only while the receipt is verified.

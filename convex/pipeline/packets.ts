@@ -1,6 +1,7 @@
+import { configuration } from './catalog'
 import { combinedMeetingDay } from './coverage/councilAgenda'
 import { chicagoDay } from './followups'
-import { selectForBackfill } from './policy'
+import { archiveOnlyReason, selectForBackfill } from './policy'
 import { v } from 'convex/values'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx } from '../_generated/server'
@@ -8,6 +9,8 @@ import { internalMutation } from '../_generated/server'
 import { sha256HexOfText } from '../lib/hashing'
 import {
   assembleEvidence,
+  completeForReview,
+  isBlankExtract,
   MAX_PACKET_ITEMS,
   MAX_PACKET_PAGES,
   primaryEvidence,
@@ -24,14 +27,6 @@ const progress = v.object({
   items: v.number(),
   queuedThrough: v.number(),
 })
-function cursor(row: Doc<'pipelineReadings'>) {
-  return {
-    readingId: row._id,
-    pages: row.pages,
-    items: row.items,
-    queuedThrough: row.queuedThrough,
-  }
-}
 
 export const begin = internalMutation({
   args: {
@@ -62,22 +57,24 @@ export const begin = internalMutation({
       Boolean(args.ocrDigest) !== Boolean(job.ocrStorageId)
     )
       throw new Error('Invalid packet identity.')
-    const version = await ctx.db.get('pipelineVersions', job.versionId)
+    const [version, prior] = await Promise.all([
+      ctx.db.get('pipelineVersions', job.versionId),
+      ctx.db
+        .query('pipelineReadings')
+        .withIndex('by_versionId_and_readerVersion_and_ocrDigest', (q) =>
+          q
+            .eq('versionId', job.versionId!)
+            .eq('readerVersion', args.readerVersion)
+            .eq('ocrDigest', args.ocrDigest),
+        )
+        .unique(),
+    ])
     if (
       !version ||
       version.digest !== args.digest ||
       version.targetId !== job.targetId
     )
       throw new Error('Digest of archived packet changed.')
-    const prior = await ctx.db
-      .query('pipelineReadings')
-      .withIndex('by_versionId_and_readerVersion_and_ocrDigest', (q) =>
-        q
-          .eq('versionId', version._id)
-          .eq('readerVersion', args.readerVersion)
-          .eq('ocrDigest', args.ocrDigest),
-      )
-      .unique()
     if (prior) {
       if (
         prior.totalPages !== args.totalPages ||
@@ -86,14 +83,9 @@ export const begin = internalMutation({
       ) {
         throw new Error('Reading differs under the same reader version.')
       }
-      if (prior.ocrStorageId !== job.ocrStorageId) {
-        // A repeated upload of the exact same transcript already has a
-        // retained storage reference. Continue against that original.
-        await ctx.db.patch('pipelineJobs', job._id, {
-          ocrStorageId: prior.ocrStorageId,
-        })
-      }
-      return cursor(prior)
+      if (prior.ocrStorageId !== job.ocrStorageId)
+        await ctx.db.patch('pipelineJobs', job._id, { ocrStorageId: prior.ocrStorageId })
+      return { readingId: prior._id, pages: prior.pages, items: prior.items, queuedThrough: prior.queuedThrough }
     }
     const readingId = await ctx.db.insert('pipelineReadings', {
       generation: job.generation,
@@ -153,18 +145,26 @@ export const savePages = internalMutation({
         Math.min(MAX_PACKET_PAGES, reading.totalPages)
     )
       throw new Error('Invalid page batch.')
+    const digests = await Promise.all(
+      args.pages.map((page) => sha256HexOfText(page.text)),
+    )
     let index = reading.pages
-    for (const page of args.pages) {
+    for (let i = 0; i < args.pages.length; i++) {
+      const page = args.pages[i]
       if (
         page.number !== ++index ||
-        (await sha256HexOfText(page.text)) !== page.digest ||
+        digests[i] !== page.digest ||
         (page.locator !== 'Page ' + page.number &&
           page.locator !== 'Section ' + page.number) ||
         (reading.complete && (page.method === 'blocked' || page.issues.length))
       )
         throw new Error('Invalid page or digest.')
-      await ctx.db.insert('pipelinePages', { readingId: reading._id, ...page })
     }
+    await Promise.all(
+      args.pages.map((page) =>
+        ctx.db.insert('pipelinePages', { readingId: reading._id, ...page }),
+      ),
+    )
     await ctx.db.patch('pipelineReadings', reading._id, { pages: index })
     return true
   },
@@ -191,48 +191,72 @@ export const saveItems = internalMutation({
     // draft the release cannot use. A new OCR read gets fresh item keys.
     // A detached replay may exercise the legible portions without spending.
     const incomplete = verified.run.mode !== 'replay' && !reading.complete
-    const pages: PacketPage[] = []
-    let ordinal = reading.items
+    const neededPages = new Set<number>()
+    let checkOrdinal = reading.items
     for (const item of args.items) {
       if (
-        item.ordinal !== ++ordinal ||
+        item.ordinal !== ++checkOrdinal ||
         !item.spans.length ||
-        item.spans.length > 128 ||
-        (reading.complete && (item.status === 'held' || item.issues.length))
+        item.spans.length > 128
       )
         throw new Error('Unaccounted evidence.')
-      for (const span of item.spans) {
-        if (pages[span.page - 1]) continue
-        const page = await ctx.db
-          .query('pipelinePages')
-          .withIndex('by_readingId_and_number', (q) =>
-            q.eq('readingId', reading._id).eq('number', span.page),
-          )
-          .unique()
-        if (!page) throw new Error('Evidence is missing its source page.')
-        pages[span.page - 1] = page
-      }
-      if (
-        assembleEvidence(pages, item.spans) !== item.evidence ||
-        (await sha256HexOfText(item.evidence)) !== item.digest
-      )
-        throw new Error('Evidence differs from the archived pages.')
-      const itemKey = await sha256HexOfText(
-        JSON.stringify([reading._id, ordinal, item.digest]),
-      )
-      await ctx.db.insert('pipelineItems', {
-        ...item,
-        readingId: reading._id,
-        generation: job.generation,
-        itemKey,
-        itemText: primaryEvidence(item),
-        disposition: incomplete || item.status === 'held' ? 'held' : 'pending',
-        reason:
-          item.issues.join(', ').slice(0, 200) ||
-          (incomplete ? 'incomplete_packet' : undefined),
-      })
+      for (const span of item.spans) neededPages.add(span.page)
     }
-    await ctx.db.patch('pipelineReadings', reading._id, { items: ordinal })
+    const pages: PacketPage[] = []
+    const [fetchedPages, evidenceDigests, itemKeys] = await Promise.all([
+      Promise.all(
+        [...neededPages].map((num) =>
+          ctx.db
+            .query('pipelinePages')
+            .withIndex('by_readingId_and_number', (q) => q.eq('readingId', reading._id).eq('number', num))
+            .unique(),
+        ),
+      ),
+      Promise.all(args.items.map((item) => sha256HexOfText(item.evidence))),
+      Promise.all(args.items.map((item) => sha256HexOfText(JSON.stringify([reading._id, item.ordinal, item.digest])))),
+    ])
+    for (const page of fetchedPages) {
+      if (!page) throw new Error('Evidence is missing its source page.')
+      pages[page.number - 1] = page
+    }
+    if (
+      reading.complete &&
+      args.items.some((i) => i.status === 'held' || i.issues.length)
+    ) {
+      const version = await ctx.db.get('pipelineVersions', reading.versionId)
+      if (
+        job.sourceSlug !== 'st-bernard-parish' ||
+        version?.recordKind !== 'agenda' ||
+        args.items.some(
+          (i) =>
+            (i.status === 'held' || i.issues.length) &&
+            !isBlankExtract(i, pages),
+        )
+      )
+        throw new Error('Unaccounted evidence.')
+    }
+    await Promise.all([
+      ...args.items.map((item, i) => {
+        if (assembleEvidence(pages, item.spans) !== item.evidence || evidenceDigests[i] !== item.digest)
+          throw new Error('Evidence differs from the archived pages.')
+        return ctx.db.insert('pipelineItems', {
+          ...item,
+          jurisdictionSlug: configuration(job.sourceSlug).jurisdictionSlug,
+          readingId: reading._id,
+          generation: job.generation,
+          itemKey: itemKeys[i],
+          itemText: primaryEvidence(item),
+          disposition:
+            reading.complete && item.status === 'held'
+              ? 'archived'
+              : incomplete || item.status === 'held'
+                ? 'held'
+                : 'pending',
+          reason: item.issues.join(', ').slice(0, 200) || (incomplete ? 'incomplete_packet' : undefined),
+        })
+      }),
+      ctx.db.patch('pipelineReadings', reading._id, { items: checkOrdinal }),
+    ])
     return true
   },
 })
@@ -241,6 +265,7 @@ async function fanOut(
   ctx: MutationCtx,
   job: Job,
   reading: Doc<'pipelineReadings'>,
+  skipReason: string | null,
   now: number,
 ) {
   const rows = await ctx.db
@@ -250,11 +275,21 @@ async function fanOut(
     )
     .take(16)
   let queuedThrough = reading.queuedThrough,
-    pending = 0
+    pending = 0,
+    archived = 0
   for (const item of rows) {
     if (item.ordinal !== ++queuedThrough)
       throw new Error('Missing item during review fan-out.')
+    if (item.status === 'held' && item.disposition === 'archived') archived++
     if (item.status === 'held' || item.disposition !== 'pending') continue
+    if (skipReason) {
+      await ctx.db.patch('pipelineItems', item._id, {
+        disposition: 'archived',
+        reason: skipReason,
+      })
+      archived++
+      continue
+    }
     await insertJob(
       ctx,
       {
@@ -271,7 +306,8 @@ async function fanOut(
     )
     pending++
   }
-  if (pending) await bump(ctx, job.scanId, { pending }, now)
+  if (pending || archived)
+    await bump(ctx, job.scanId, { pending, archived }, now)
   await ctx.db.patch('pipelineReadings', reading._id, { queuedThrough })
   return queuedThrough
 }
@@ -285,25 +321,48 @@ export const finish = internalMutation({
     const now = Date.now()
     const verified = await session(ctx, args, now)
     if (!verified) return null
-    const { job, reading } = verified
+    const { job, run, reading } = verified
     if (
       !job.targetId ||
       reading.items !== reading.totalItems ||
       (reading.complete && reading.pages !== reading.totalPages)
     )
       throw new Error('Finish the packet inventory first.')
+    const [version, target] = await Promise.all([
+      ctx.db.get('pipelineVersions', reading.versionId),
+      ctx.db.get('pipelineTargets', job.targetId),
+    ])
+    if (!version) throw new Error('Missing version for packet.')
+    let currentSelection = version.selection
     if (!reading.sealedAt) {
+      // Recheck the agenda against the stored rows across every save batch.
+      // A valid blank form is safe only with its own notice and no template
+      // page in any passage marked ready.
+      if (reading.complete && job.sourceSlug === 'st-bernard-parish' &&
+          version.recordKind === 'agenda' &&
+          await ctx.db.query('pipelineItems')
+            .withIndex('by_readingId_and_disposition', q =>
+              q.eq('readingId', reading._id).eq('disposition', 'archived'))
+            .first()) {
+        const [pages, items] = await Promise.all([
+          ctx.db.query('pipelinePages')
+            .withIndex('by_readingId_and_number', q => q.eq('readingId', reading._id))
+            .take(MAX_PACKET_PAGES),
+          ctx.db.query('pipelineItems')
+            .withIndex('by_readingId_and_ordinal', q => q.eq('readingId', reading._id))
+            .take(MAX_PACKET_ITEMS),
+        ])
+        if (items.length !== reading.items || !completeForReview({
+          readerVersion: reading.readerVersion, digest: version.digest, complete: false,
+          totalPages: reading.totalPages, pages, items, issues: ['held_items'],
+        }, job.sourceSlug, version.recordKind))
+          throw new Error('Unpaired or overlapping agenda template.')
+      }
       if (
         job.sourceSlug === 'lafayette-upcoming' &&
         reading.pages <= 24 &&
         reading.complete
       ) {
-        const version = await ctx.db.get('pipelineVersions', reading.versionId)
-        const run = await ctx.db
-          .query('pipelineGenerations')
-          .withIndex('by_generation', (q) => q.eq('generation', job.generation))
-          .unique()
-        if (!version || !run) throw new Error('Missing combined packet.')
         const pages = await ctx.db
           .query('pipelinePages')
           .withIndex('by_readingId_and_number', (q) =>
@@ -313,14 +372,19 @@ export const finish = internalMutation({
         const meetingDay = combinedMeetingDay(pages)
         if (meetingDay && !version.meetingDay) {
           const day = run.mode === 'shadow' ? chicagoDay(now) : run.asOfDay
+          currentSelection = selectForBackfill(
+            { ...version, meetingDay },
+            day,
+            Boolean(target?.unresolved),
+            { windowDays: run.backfillWindowDays },
+          )
           await ctx.db.patch('pipelineVersions', version._id, {
             meetingDay,
             inferredMeetingDay: true,
-            selection: selectForBackfill({ ...version, meetingDay }, day),
+            selection: currentSelection,
           })
         }
       }
-      const target = await ctx.db.get('pipelineTargets', job.targetId)
       if (target?.currentVersionId === reading.versionId)
         await ctx.db.patch('pipelineTargets', target._id, {
           currentReadingId: reading._id,
@@ -333,9 +397,16 @@ export const finish = internalMutation({
         now,
       )
     }
+    const skipReason =
+      run.mode === 'replay' || target?.unresolved || job.lane === 'followup'
+        ? null
+        : archiveOnlyReason(currentSelection, {
+            includeUndated: run.includeUndatedPaid,
+            includeContext: run.includeContextPaid,
+          })
     if (
       reading.queuedThrough < reading.items &&
-      (await fanOut(ctx, job, reading, now)) < reading.items
+      (await fanOut(ctx, job, reading, skipReason, now)) < reading.items
     )
       return false
     await settle(

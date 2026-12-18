@@ -60,7 +60,9 @@ export const liveDeliveryTables = {
     change,
     firstSeenAt: v.number(),
     verifiedAt: v.number(),
-    postedDay: v.string(),
+    acceptedAt: v.optional(v.number()),
+    postedDay: v.optional(v.string()),
+    publishedDate: v.optional(v.string()),
     trackerSlugs: v.array(v.string()),
     receipt: v.object({
       jurisdictionSlug,

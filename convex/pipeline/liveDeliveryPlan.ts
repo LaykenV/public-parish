@@ -3,7 +3,11 @@ import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { weekKeyFor } from '../email/alertRuns'
 import { INSTANT_WINDOW_MS } from '../email/alerts'
-import { deliveryEligibility, planDelivery } from './delivery'
+import {
+  deliveryEligibility,
+  planDelivery,
+  withinDeliveryWindow,
+} from './delivery'
 import type { DeliveryTiming, SyntheticReader } from './delivery'
 import type { Permit } from './liveDelivery'
 import { consent } from './liveDeliveryConsent'
@@ -54,13 +58,16 @@ export async function select(
 ) {
   const { timing, edition } = sweep
   if (timing === 'weekly') {
-    const legacy = await ctx.db
-      .query('emailDeliveries')
-      .withIndex('by_idempotencyKey', (q) =>
-        q.eq('idempotencyKey', 'weekly:' + subscriberId + ':' + edition),
-      )
-      .first()
-    if (legacy || (await claimed(ctx, subscriberId, timing, edition))) return []
+    const [legacy, hasClaim] = await Promise.all([
+      ctx.db
+        .query('emailDeliveries')
+        .withIndex('by_idempotencyKey', (q) =>
+          q.eq('idempotencyKey', 'weekly:' + subscriberId + ':' + edition),
+        )
+        .first(),
+      claimed(ctx, subscriberId, timing, edition),
+    ])
+    if (legacy || hasClaim) return []
   }
   const context = {
     timing,
@@ -71,6 +78,7 @@ export async function select(
     mappings: [],
   }
   const eligible = []
+  const byKey = new Map<string, Candidate>()
   for (const candidate of candidates) {
     // A follow added while a document waited for review gets the next
     // action. It does not subscribe the reader to an earlier observation.
@@ -88,17 +96,17 @@ export async function select(
     )
       continue
     eligible.push(event)
+    byKey.set(
+      `${candidate.eventKey}\0${candidate.revision}\0${candidate.materialDigest}`,
+      candidate,
+    )
   }
   const planned = planDelivery(eligible, context)
   if (planned.conflicts) return []
   return planned.units.map(
     (unit) =>
-      candidates.find(
-        (c) =>
-          c.eventKey === unit.eventKey &&
-          c.revision === unit.revision &&
-          c.materialDigest === unit.materialDigest,
-      )!._id,
+      byKey.get(`${unit.eventKey}\0${unit.revision}\0${unit.materialDigest}`)!
+        ._id,
   )
 }
 
@@ -109,9 +117,11 @@ export async function loadSelected(
 ) {
   if (selected.length > 10 || new Set(selected).size !== selected.length)
     return null
-  const candidates = []
-  for (const id of selected) {
-    const c = await ctx.db.get('pipelineDeliveryCandidates', id)
+  const rows = await Promise.all(
+    selected.map((id) => ctx.db.get('pipelineDeliveryCandidates', id)),
+  )
+  const candidates: Candidate[] = []
+  for (const c of rows) {
     if (!c || c.sweepId !== sweep._id) return null
     candidates.push(c)
   }
@@ -125,18 +135,18 @@ async function catalog(ctx: MutationCtx, permit: Permit, sweep: Sweep) {
     permit.liveFrom + 1,
     sweep.asOf - (sweep.timing === 'instant' ? INSTANT_WINDOW_MS : WEEK),
   )
-  if (earliest > permit.authorizedAt) {
+  if (earliest > sweep.asOf) {
     await ctx.db.patch('pipelineDeliverySweeps', sweep._id, { phase: 'done' })
     return
   }
   const page = await ctx.db
     .query('pipelinePlacements')
-    .withIndex('by_generation_and_channel_and_publishedAt', (q) =>
+    .withIndex('by_generation_and_channel_and_catalogAt', (q) =>
       q
         .eq('generation', permit.generation)
         .eq('channel', 'all')
-        .gte('publishedAt', earliest)
-        .lte('publishedAt', permit.authorizedAt),
+        .gte('catalogAt', earliest)
+        .lte('catalogAt', sweep.asOf),
     )
     .order('desc')
     .paginate({ numItems: 3, cursor: sweep.cursor })
@@ -146,7 +156,9 @@ async function catalog(ctx: MutationCtx, permit: Permit, sweep: Sweep) {
     if (
       !proof ||
       proof.pub.publishedAt !== row.publishedAt ||
-      proof.candidate.verifiedAt < earliest
+      row.catalogAt !==
+        (proof.pub.update?.acceptedAt ?? proof.pub.publishedAt) ||
+      !withinDeliveryWindow(proof.candidate, sweep.timing, sweep.asOf)
     ) {
       excluded++
       continue
@@ -178,7 +190,7 @@ async function readerPage(
     const page = await ctx.db
       .query('emailSubscribers')
       .withIndex('by_state_and_createdAt', (q) =>
-        q.eq('state', 'verified').lte('createdAt', permit.authorizedAt),
+        q.eq('state', 'verified').lte('createdAt', sweep.asOf),
       )
       .paginate({ numItems: 1, cursor })
     subscriberId = page.page.at(0)?._id
@@ -203,15 +215,17 @@ async function readerPage(
     (sweep.consentHash && access.consentHash !== sweep.consentHash)
   )
     return finish(true)
-  const prior = await loadSelected(ctx, sweep, sweep.selected)
-  if (!prior) return finish(true)
-  const candidates = await ctx.db
-    .query('pipelineDeliveryCandidates')
-    .withIndex('by_sweepId_and_ordinal', (q) =>
-      q.eq('sweepId', sweep._id).gt('ordinal', sweep.lastOrdinal),
-    )
-    .take(pageSize)
+  const [prior, candidates] = await Promise.all([
+    loadSelected(ctx, sweep, sweep.selected),
+    ctx.db
+      .query('pipelineDeliveryCandidates')
+      .withIndex('by_sweepId_and_ordinal', (q) =>
+        q.eq('sweepId', sweep._id).gt('ordinal', sweep.lastOrdinal),
+      )
+      .take(pageSize),
+  ])
   if (
+    !prior ||
     !candidates.length ||
     candidates.some((c, i) => c.ordinal !== sweep.lastOrdinal + i + 1)
   )
@@ -271,7 +285,23 @@ export async function nextPage(
     .withIndex('by_epoch_and_timing_and_edition', (q) =>
       q.eq('epoch', epoch).eq('timing', timing).eq('edition', edition),
     )
-    .unique()
+    .order('desc')
+    .first()
+  // Each instant sweep has its own frozen horizon. Keep the same event
+  // claim keys across sweeps, and resume any interrupted page first.
+  if (
+    sweep?.phase === 'done' &&
+    timing === 'instant' &&
+    now - sweep.asOf >= 15 * 60_000
+  ) {
+    const pending = await ctx.db
+      .query('pipelineDeliveryOutbox')
+      .withIndex('by_sweepId_and_state', (q) =>
+        q.eq('sweepId', sweep!._id).eq('state', 'planned'),
+      )
+      .first()
+    if (!pending) sweep = null
+  }
   if (!sweep) {
     const id = await ctx.db.insert('pipelineDeliverySweeps', {
       epoch,

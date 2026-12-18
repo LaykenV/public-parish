@@ -1,49 +1,31 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { SOURCES, sourceConfig } from '../../sources/registry'
-import { hostAllowed } from '../../sources/http'
+import {
+  createCoverageHarness,
+  expectValidCoverageSources,
+  stubFetchSequence as pages,
+  TEST_DAY as day,
+} from '../../../evals/coverageTestHelpers'
+import { sourceConfig } from '../../sources/registry'
 import { discoverListing } from '../discovery'
-import { authority, officialKey, selectForBackfill } from '../policy'
+import { authority, officialKey } from '../policy'
 import { sources } from './river'
 import { contractFiles, packetFiles } from './riverDiscovery'
-import { stateFiles } from './riverDistricts'
 import {
   meetingRows,
   missingCouncilFiles,
   supportingFiles,
 } from './riverGranicus'
-import { cityMeetingDates, medicalFiles } from './riverMeetings'
+import { cityMeetingDates } from './riverMeetings'
 import { bernardPortFiles, portArchive } from './riverPorts'
 import { attachedMinutes, boardEvents, publicMeetings } from './riverSchools'
 
-const day = '2026-12-17'
 const now = new Date(day + 'T12:00:00Z')
-function source(slug: string) {
-  const item = sources.find((s) => s.slug === slug)
-  if (!item) throw new Error('Missing coverage source ' + slug)
-  return item
-}
-function pages(...replies: (Response | string)[]) {
-  const mock = vi.fn(async () => {
-    const reply = replies.shift()
-    if (reply === undefined) throw new Error('Unexpected request.')
-    return typeof reply === 'string' ? new Response(reply) : reply
-  })
-  vi.stubGlobal('fetch', mock)
-  return mock
-}
+const { source } = createCoverageHarness(sources, day)
 afterEach(() => vi.unstubAllGlobals())
 
-test('private additions cover only the three river parishes with distinct slugs and allowed hosts', () => {
-  const current = new Set(SOURCES.map((s) => s.slug))
-  const known = new Set([...current, ...sources.map((s) => s.slug)])
-  expect(known.size).toBe(current.size + sources.length)
+test('river additions cover only the three river parishes with distinct slugs and allowed hosts', () => {
   const parishes = ['orleans-parish', 'plaquemines-parish', 'st-bernard-parish']
-  for (const config of sources) {
-    expect(parishes).toContain(config.jurisdictionSlug)
-    expect(config.firecrawl).toBe('never')
-    expect(hostAllowed(config.rootUrl, config.allowedHosts)).toBe(true)
-    expect(config.listings.length === 0).toBe(Boolean(config.discover))
-  }
+  const known = expectValidCoverageSources(sources, parishes)
   for (const slug of [...parishes, 'orleans-swbno'])
     expect(known.has(slug), slug).toBe(true)
 })
@@ -51,15 +33,8 @@ test('private additions cover only the three river parishes with distinct slugs 
 describe('local authorities and dates', () => {
   function row(id: string, caption: string) {
     return (
-      '<tr><td><h3 id="_' +
-      id +
-      '">Meeting</h3><a href="/AgendaCenter/ViewFile/Agenda/_' +
-      id +
-      '">' +
-      caption +
-      '</a></td><td><a href="/AgendaCenter/ViewFile/Minutes/_' +
-      id +
-      '"><img alt="Minutes"></a></td></tr>'
+      `<tr><td><h3 id="_${id}">Meeting</h3><a href="/AgendaCenter/ViewFile/Agenda/_${id}">${caption}</a></td>` +
+      `<td><a href="/AgendaCenter/ViewFile/Minutes/_${id}"><img alt="Minutes"></a></td></tr>`
     )
   }
   test('keeps council 702, port 703 and cancellations in their own listings even on a mixed page', async () => {
@@ -110,24 +85,9 @@ describe('local authorities and dates', () => {
     )
     expect(new Set(keys).size).toBe(4)
   })
-  test('does not turn a repeated hearing schedule into minutes or a case decision', async () => {
-    pages(
-      '<table>' +
-        row('02242026-633', 'Development Board') +
-        '<tr><td><a href="/AgendaCenter/ViewFile/Agenda/_10272026-636">Development Board</a></td></tr></table>',
-    )
-    const { documents, incomplete } = await discoverListing(
-      source('plaquemines-development'),
-      0,
-      day,
-    )
-    expect(incomplete).toBe(true)
-    expect(documents.map((d) => d.recordKind)).toEqual(['agenda', 'other'])
-    expect(selectForBackfill(documents[1], day)).toBe('undated')
-  })
   test('the annual resolution heading cannot establish approval or override a different number or month', async () => {
     const link = (id: number, title: string) =>
-      '<a href="/Archive.aspx?ADID=' + id + '">' + title + '</a>'
+      `<a href="/Archive.aspx?ADID=${id}">${title}</a>`
     pages(
       link(2623, 'Resolution 2663-09-26') +
         link(2484, 'Resolution 2605-01-26') +
@@ -173,11 +133,7 @@ describe('local authorities and dates', () => {
   })
   test('retains the cancellation and the replacement even when the old agenda still looks current', () => {
     const article = (title: string, file: string) =>
-      '<article><time>8/1/26</time><h1 class="blog-title"><a>' +
-      title +
-      '</a></h1><a href="/s/' +
-      file +
-      '.pdf">Meeting Agenda</a></article>'
+      `<article><time>8/1/26</time><h1 class="blog-title"><a>${title}</a></h1><a href="/s/${file}.pdf">Meeting Agenda</a></article>`
     const config = source('st-bernard-port')
     const docs = bernardPortFiles(
       article('August 21, 2026', 'August-2026-Rescheduled-Agenda') +
@@ -191,58 +147,16 @@ describe('local authorities and dates', () => {
       { meetingDay: '2026-08-11', title: expect.stringContaining('Canceled') },
     ])
   })
-  test('keeps railroad and port readings distinct even on the same date', () => {
-    const config = source('orleans-belt')
+  test('reads Port of New Orleans archive rows and filters out other authorities', () => {
+    const config = source('orleans-port')
     const html =
-      '<h3>NOPB Board Agenda October 2026</h3><h4 class="date">October 28, 2026</h4>' +
+      '<h3>PONO Board Agenda October 2026</h3><h4 class="date">October 28, 2026</h4>' +
       '<a href="/assets/pdf/board-meeting/NOPB-Commission-Agenda-October-2026.pdf">Download PDF</a>' +
       '<a href="/assets/pdf/PONO-Board-Meeting-Agenda-October-28-2026.pdf">Download PDF</a>'
     expect(
-      portArchive(html, config.rootUrl, config.allowedHosts, 'NOPB', vi.fn()),
+      portArchive(html, config.rootUrl, config.allowedHosts, vi.fn()),
     ).toMatchObject([
-      { meetingDay: '2026-10-28', title: expect.stringContaining('NOPB') },
-    ])
-  })
-  test('keeps both November 10 agendas and assigns the joint session only to the evening row', async () => {
-    const path = '/nola/media/Municipal-Complex-Advisory-Committee/'
-    const regular =
-      '<tr><td>November 10, 2026 @ 1 p.m.</td><td>' +
-      '<a href="' +
-      path +
-      'day.pdf">AGENDA</a>' +
-      '<a href="' +
-      path +
-      'minutes.pdf">11/10/26 Meeting Minutes</a></td></tr>'
-    const joint =
-      '<tr><td>November 10, 2026 <b>6 p.m.</b></td>' +
-      '<td>ENONAC/MCAC Joint Meeting</td><td>' +
-      '<a href="' +
-      path +
-      'evening.pdf">AGENDA</a>' +
-      '<a href="' +
-      path +
-      'slides.pdf">Slides</a>' +
-      '<a href="' +
-      path +
-      'video.mp4">Recording</a></td></tr>'
-    pages('<table>' + regular + '</table><table>' + joint + '</table>')
-    const listing = await discoverListing(
-      source('orleans-municipal-complex'),
-      0,
-      day,
-    )
-    expect(listing.documents).toMatchObject([
-      {
-        title: expect.stringMatching(/^Municipal Complex/),
-        recordKind: 'agenda',
-      },
-      { meetingDay: '2026-11-10', recordKind: 'minutes' },
-      {
-        title: expect.stringMatching(/^ENONAC\/MCAC/),
-        recordKind: 'agenda',
-        meetingDay: '2026-11-10',
-      },
-      { title: expect.stringMatching(/^ENONAC\/MCAC/), recordKind: 'other' },
+      { meetingDay: '2026-10-28', title: expect.stringContaining('PONO') },
     ])
   })
   test('separates calendar rows, prior minutes and a conflicting January hearing date', () => {
@@ -277,49 +191,6 @@ describe('local authorities and dates', () => {
     ])
     expect(report).toHaveBeenCalledOnce()
   })
-  test('associates hospital links labeled here with their own captions, including a rescheduling', () => {
-    const board = source('plaquemines-medical')
-    const link = '<a href="/wp-content/uploads/2026/06/'
-    const docs = medicalFiles(
-      'June 17, 2026 Notice of Public Meeting Canceled\n\nJune 25, 2026 Notice of Public Meeting Click ' +
-        link +
-        'notice.pdf">here</a><br>June 25, 2026 Board Meeting Minutes Click ' +
-        link +
-        'minutes.pdf">here</a>',
-      board.rootUrl,
-      board.allowedHosts,
-      vi.fn(),
-    )
-    expect(docs[0]).toMatchObject({
-      publishedDate: '2026-06-25',
-      recordKind: 'agenda',
-    })
-    expect(docs[0].meetingDay).toBeUndefined()
-    expect(docs[1]).toMatchObject({
-      meetingDay: '2026-06-25',
-      recordKind: 'minutes',
-    })
-  })
-  test('keeps Louisiana board ID and record type distinct in a mixed directory', () => {
-    const cell = (file: string) =>
-      '<td>December 8, 2026<br><a href="' + file + '">View Minutes</a></td>'
-    const rows = stateFiles(
-      cell('MeetingMinutes/349_Draft%2012-8-26%20Minutes.pdf') +
-        cell('MeetingMinutes/152_signed.pdf') +
-        cell('MeetingNotices/349_notice.pdf'),
-      349,
-      'Minutes',
-      '2026-01-01',
-      vi.fn(),
-    )
-    expect(rows).toMatchObject([
-      {
-        meetingDay: '2026-12-08',
-        recordKind: 'minutes',
-        title: expect.stringMatching(/Draft/),
-      },
-    ])
-  })
 })
 
 describe('school board public records', () => {
@@ -338,13 +209,7 @@ describe('school board public records', () => {
   }
   const grid = 'ContentPlaceHolder1_MeetingGrid_newGrid.'
   const portal = (rows: unknown[]) =>
-    'ViewMeeting("36031512","1");' +
-    grid +
-    'dataBuffer=' +
-    JSON.stringify(rows) +
-    ';' +
-    grid +
-    'bind();'
+    `ViewMeeting("36031512","1");${grid}dataBuffer=${JSON.stringify(rows)};${grid}bind();`
   const file = {
     isConfidential: false,
     isManagement: false,
@@ -505,19 +370,9 @@ describe('meeting packets and contracts', () => {
   const granicus = 'https://cityofno.granicus.com/'
   const councilBase = 'https://cityofno.legistar1.com/cityofno/'
   const clip = (title: string, date: string, id: number, view = 42) =>
-    '<tr><td><span>Meeting,</span>' +
-    title +
-    '</td><td><span>hidden timestamp</span>' +
-    date +
-    '</td><td><a href="AgendaViewer.php?view_id=' +
-    view +
-    '&amp;clip_id=' +
-    id +
-    '">Agenda</a></td><td><a href="MinutesViewer.php?view_id=' +
-    view +
-    '&amp;clip_id=' +
-    id +
-    '&amp;doc_id=public">Minutes</a></td></tr>'
+    `<tr><td><span>Meeting,</span>${title}</td><td><span>hidden timestamp</span>${date}</td>` +
+    `<td><a href="AgendaViewer.php?view_id=${view}&amp;clip_id=${id}">Agenda</a></td>` +
+    `<td><a href="MinutesViewer.php?view_id=${view}&amp;clip_id=${id}&amp;doc_id=public">Minutes</a></td></tr>`
   test('keeps a vote and staff reports in the right body, view, clip and time window', () => {
     const rows = meetingRows(
       clip('City Planning Commission', 'Nov 10, 2026', 5668, 2) +
@@ -533,15 +388,7 @@ describe('meeting packets and contracts', () => {
       { recordKind: 'minutes', officialId: 'granicus:clip:5668' },
     ])
     const file = (view: number, id: number, meta: string) =>
-      '<a href="' +
-      granicus +
-      'MetaViewer.php?view_id=' +
-      view +
-      '&amp;clip_id=' +
-      id +
-      '&amp;meta_id=' +
-      meta +
-      '">Report</a>'
+      `<a href="${granicus}MetaViewer.php?view_id=${view}&amp;clip_id=${id}&amp;meta_id=${meta}">Report</a>`
     expect(
       supportingFiles(
         file(2, 5668, '836687') +

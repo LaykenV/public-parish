@@ -17,6 +17,7 @@ import schema from '../schema'
 import { ensureReviewable, getEvent, getMatter } from './history'
 import { keyFor } from './matterEvidence'
 import type { ModelReceipt } from './modelSchema'
+import { assertReviewer } from './work'
 
 type Receipt = Doc<'receipts'>
 const address = { generation: v.string(), receiptSlug: v.string() }
@@ -238,14 +239,7 @@ export const candidates = internalQuery({
 })
 
 export function reviewer(args: { reviewer: string; reason: string }) {
-  if (
-    !args.reviewer.trim() ||
-    args.reviewer.length > 80 ||
-    !args.reason.trim() ||
-    args.reason.length > 600
-  ) {
-    throw new Error('A reviewer and a short explanation are required.')
-  }
+  assertReviewer(args)
 }
 
 export const link = internalMutation({
@@ -298,8 +292,10 @@ export const link = internalMutation({
       throw new Error(
         'Cite a matching passage in both versions of this source.',
       )
-    const source = await ctx.db.get('sources', row.sourceId)
-    const archived = await ctx.db.get('sourceDocuments', row.documentId)
+    const [source, archived] = await Promise.all([
+      ctx.db.get('sources', row.sourceId),
+      ctx.db.get('sourceDocuments', row.documentId),
+    ])
     if (
       source?.slug !== evidence.sourceSlug ||
       archived?.sourceId !== row.sourceId ||

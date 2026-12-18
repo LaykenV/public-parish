@@ -41,17 +41,14 @@ export const localScope = {
     ],
     utilities: [
       'bossier-city-utilities',
-      'bossier-water-advisories',
       'bossier-port',
       'bossier-port-minutes',
-      'bossier-port-bids',
     ],
   },
   'calcasieu-parish': {
     government: [
       'calcasieu-police-jury',
       'calcasieu-jury-packets',
-      'calcasieu-jury-releases',
       'calcasieu-planning',
       'calcasieu-budget',
       'calcasieu-lake-charles',
@@ -68,7 +65,6 @@ export const localScope = {
       'calcasieu-lake-charles-port',
       'calcasieu-west-port',
       'calcasieu-water-1',
-      'calcasieu-water-1-rates',
     ],
   },
   'east-baton-rouge-parish': {
@@ -94,12 +90,7 @@ export const localScope = {
       'zachary-school-finances',
       'baker-school-finances',
     ],
-    utilities: [
-      'ebr-sewer-fees',
-      'greater-baton-rouge-port',
-      'greater-baton-rouge-port-tariff',
-      'cats-board',
-    ],
+    utilities: ['ebr-sewer-fees', 'greater-baton-rouge-port', 'cats-board'],
   },
   'lafayette-parish': {
     government: [
@@ -134,11 +125,7 @@ export const localScope = {
       'livingston-school-finances',
       'livingston-school-news',
     ],
-    utilities: [
-      'denham-springs-sewer',
-      'livingston-ward-two-water',
-      'livingston-ward-two-water-rates',
-    ],
+    utilities: ['denham-springs-sewer', 'livingston-ward-two-water'],
   },
   'orleans-parish': {
     government: [
@@ -165,7 +152,6 @@ export const localScope = {
       'orleans-swbno-rates',
       'orleans-utilities',
       'orleans-port',
-      'orleans-port-tariff',
       'orleans-rta',
     ],
   },
@@ -187,7 +173,7 @@ export const localScope = {
       'monroe-city-school-finances',
       'monroe-city-school-schedule',
     ],
-    utilities: ['ouachita-water', 'ouachita-port', 'ouachita-entergy'],
+    utilities: ['ouachita-water', 'ouachita-port'],
   },
   'plaquemines-parish': {
     government: [
@@ -196,11 +182,7 @@ export const localScope = {
       'plaquemines-budget',
       'plaquemines-itep',
     ],
-    schools: [
-      'plaquemines-school-board',
-      'plaquemines-school-meetings',
-      'plaquemines-school-calendar',
-    ],
+    schools: ['plaquemines-school-board', 'plaquemines-school-meetings'],
     utilities: [
       'plaquemines-port',
       'plaquemines-port-budget',
@@ -212,18 +194,11 @@ export const localScope = {
       'rapides-parish',
       'rapides-jury-committees',
       'alexandria-city',
-      'alexandria-procurement',
       'rapides-pineville',
     ],
-    schools: [
-      'rapides-school-board',
-      'rapides-school-calendar',
-      'rapides-school-bonds-11',
-      'rapides-school-bonds-52',
-    ],
+    schools: ['rapides-school-board', 'rapides-school-calendar'],
     utilities: [
       'alexandria-utilities',
-      'rapides-cleco',
       'rapides-port',
       'rapides-port-minutes',
       'rapides-port-budget',
@@ -262,7 +237,6 @@ export const localScope = {
     utilities: [
       'tangipahoa-water',
       'tangipahoa-water-agendas',
-      'tangipahoa-water-rates',
       'tangipahoa-sewer-1',
       'port-manchac',
       'port-manchac-notices',
@@ -287,8 +261,6 @@ export const localScope = {
       'vermilion-twin-parish-port',
       'vermilion-freshwater',
       'vermilion-freshwater-minutes',
-      'vermilion-water-2-rates',
-      'vermilion-water-3-rates',
     ],
   },
 } as const satisfies Record<Parish, Local>
@@ -303,6 +275,38 @@ export const stateScope = [
   'state-bond-commission',
   'state-bond-commission-outcomes',
 ] as const
+
+// Documented known gaps kept in the scope roster so archive lookups never
+// break, but parked from default active runs until reliable access exists.
+export const knownGapSources: Record<string, string> = {
+  'livingston-planning-zoning':
+    'Expiring signed storage URLs on recent agendas and minutes',
+  'livingston-planning':
+    'Expiring signed storage URLs on recent agendas and minutes',
+  'livingston-zoning':
+    'Expiring signed storage URLs on recent agendas and minutes',
+  'ascension-school-board': 'District agenda portal returns HTTP 403',
+  'bossier-school-finances': 'District finance page returns a browser challenge',
+  'ouachita-school-board': 'District agenda index returns HTTP 403',
+  'ouachita-school-minutes': 'District minutes page exceeds redirect limit',
+  'ouachita-school-finance':
+    'District finance resource redirect returns HTTP 403',
+  'rapides-school-board':
+    'District finance/board index blocks automated checks',
+  'rapides-school-calendar': 'District calendar redirect returns HTTP 403',
+  'plaquemines-school-meetings':
+    'District meeting detail pages return HTTP 403',
+  'st-bernard-school-charters':
+    'District charter operations page returns HTTP 403',
+  'st-bernard-school-finance':
+    'District annual budget page blocks automated checks',
+  'ouachita-west-monroe':
+    'Legacy Agenda Center ended Sept. 2026; covered by ouachita-west-monroe-civicclerk',
+}
+
+export const KNOWN_GAP_SLUGS: ReadonlySet<string> = new Set(
+  Object.keys(knownGapSources),
+)
 
 export function selectLaunchSources(library: ExtraSource[]) {
   const available = new Map(library.map((s) => [s.slug, s]))

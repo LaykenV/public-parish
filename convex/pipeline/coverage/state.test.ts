@@ -275,18 +275,33 @@ test('reads past page one and reports a later failure without losing earlier doc
   ).toEqual(['1', '2', '3'])
 })
 
+test.each([346, 363])(
+  'completes a docket with %i distinct documents across four pages',
+  async (total) => {
+    portalReplies(
+      page([evest]),
+      page(hundred(1), total),
+      page(hundred(101), total),
+      page(hundred(201), total),
+      page(hundred(301).slice(0, total - 300), total),
+      page([]),
+    )
+    const result = await discoverListing(current, 0, asOf)
+    expect(result.incomplete).toBe(false)
+    expect(result.documents).toHaveLength(total)
+  },
+)
+
 test('stops at the page and attachment limits and marks partial results', async () => {
   const mock = portalReplies(
     page([evest]),
-    page(hundred(1), 301),
-    page(hundred(101), 301),
-    page(hundred(201), 301),
+    ...[1, 101, 201, 301, 401].map((start) => page(hundred(start), 501)),
     page([]),
   )
   const first = await discoverListing(current, 0, asOf)
   expect(first.incomplete).toBe(true)
-  expect(first.documents).toHaveLength(300)
-  expect(mock).toHaveBeenCalledTimes(5)
+  expect(first.documents).toHaveLength(500)
+  expect(mock).toHaveBeenCalledTimes(7)
   const Files = Array.from({ length: 501 }, (_, i) => ({
     FileName: 'Exhibit.pdf',
     FileId: String(i).padStart(11, '0') + '=',

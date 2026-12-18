@@ -4,8 +4,19 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
-import { daysFrom, validDay } from '../convex/pipeline/policy'
-import { primaryEvidence, READER_VERSION } from '../convex/pipeline/segments'
+import { combinedMeetingDay } from '../convex/pipeline/coverage/councilAgenda'
+import {
+  daysFrom,
+  isPaidExtractionSelection,
+  selectForBackfill,
+  validDay,
+} from '../convex/pipeline/policy'
+import type { BackfillPolicy } from '../convex/pipeline/policy'
+import {
+  completeForReview,
+  primaryEvidence,
+  READER_VERSION,
+} from '../convex/pipeline/segments'
 import type { PacketReading } from '../convex/pipeline/segments'
 import {
   EXTRACTION_MAX_COMPLETION_TOKENS,
@@ -17,7 +28,12 @@ import { EXTRACTION_PROMPT_VERSION } from '../convex/receipts/extractionPrompt'
 import { REVIEW_PROMPT_VERSION } from '../convex/receipts/reviewPrompt'
 import { digest, ROLES } from './v2-model-budget'
 import { candidateSources, listingInfo } from '../convex/pipeline/catalog'
-import { readEntry } from '../scripts/v2-evidence'
+import {
+  createReadCache,
+  isHexSha256,
+  readEntry,
+  snapshotName,
+} from '../scripts/v2-evidence'
 import type { Listing } from '../scripts/v2-manifest'
 import { readRuns, rollup } from './v2-model-journal'
 import type { PriorRun } from './v2-model-journal'
@@ -156,6 +172,7 @@ function initialCounts() {
     read: 0,
     heldItems: 0,
     readyItems: 0,
+    archiveOnlyItems: 0,
     waitingForCompleteRead: 0,
     unreadablePages: 0,
     ocrPages: 0,
@@ -183,35 +200,58 @@ export function launchListings() {
 }
 // Print the selected endpoints and schedule before an operator creates any jobs.
 export function launchPlan() {
-  const sources = candidateSources.map((source) => ({
-    parish: source.jurisdictionSlug,
-    slug: source.slug,
-    name: source.name,
-    publicPage: source.rootUrl,
-    category: source.category,
-    checks: listingInfo(source).map(({ listingKey, label, intervalMs }) => ({
-      listingKey,
-      label,
-      hours: intervalMs / 3_600_000,
-    })),
-  }))
-  const listings = sources.flatMap((s) => s.checks)
+  const byParish = new Map<
+    string,
+    {
+      parish: string
+      sources: number
+      listings: number
+      sixHourly: number
+      daily: number
+    }
+  >()
+  let listingCount = 0
+  const sources = candidateSources.map((source) => {
+    const checks = listingInfo(source).map(
+      ({ listingKey, label, intervalMs }) => ({
+        listingKey,
+        label,
+        hours: intervalMs / 3_600_000,
+      }),
+    )
+    listingCount += checks.length
+    let row = byParish.get(source.jurisdictionSlug)
+    if (!row) {
+      row = {
+        parish: source.jurisdictionSlug,
+        sources: 0,
+        listings: 0,
+        sixHourly: 0,
+        daily: 0,
+      }
+      byParish.set(source.jurisdictionSlug, row)
+    }
+    row.sources++
+    row.listings += checks.length
+    for (const c of checks) {
+      if (c.hours === 6) row.sixHourly++
+      else if (c.hours === 24) row.daily++
+    }
+    return {
+      parish: source.jurisdictionSlug,
+      slug: source.slug,
+      name: source.name,
+      publicPage: source.rootUrl,
+      category: source.category,
+      checks,
+    }
+  })
   return {
     readerVersion: READER_VERSION,
     scopeHash: digest(JSON.stringify(sources)),
     sourceCount: sources.length,
-    listingCount: listings.length,
-    jurisdictions: [...new Set(sources.map((s) => s.parish))].map((parish) => {
-      const rows = sources.filter((s) => s.parish === parish)
-      const checks = rows.flatMap((s) => s.checks)
-      return {
-        parish,
-        sources: rows.length,
-        listings: checks.length,
-        sixHourly: checks.filter((c) => c.hours === 6).length,
-        daily: checks.filter((c) => c.hours === 24).length,
-      }
-    }),
+    listingCount,
+    jurisdictions: [...byParish.values()],
     sources,
   }
 }
@@ -221,6 +261,7 @@ function inventory(
   previous?: Set<string>,
   excludeStale = false,
   scope?: Scope,
+  policy?: Pick<BackfillPolicy, 'includeUndated' | 'includeContext' | 'windowDays'>,
 ) {
   const files = readdirSync(join(dir, 'listings'))
     .filter((f) => f.endsWith('.json'))
@@ -230,6 +271,7 @@ function inventory(
   const listings = new Set<string>()
   const sources = new Map<string, { parish: string; counts: Counts }>()
   const evidenceDates = new Map<string, { counts: Counts; date?: string }>()
+  const readCache = createReadCache()
   let day = ''
   for (const file of files) {
     const expected = scope?.get(file.slice(0, -5))
@@ -279,25 +321,26 @@ function inventory(
         continue
       }
       const sha = entry.file?.digest
-      const context = digest(
-        JSON.stringify([sourceSlug, entry.title, entry.file?.contentType]),
-      )
       const legacy =
         entry.reading === sha + '-' + sourceSlug + '-' + readerVersion + '.json'
       if (legacy) counts.legacySnapshots++
       if (
-        !sha ||
-        !/^[a-f0-9]{64}$/.test(sha) ||
+        !isHexSha256(sha) ||
         !entry.reading ||
         (!legacy &&
           entry.reading !==
-            sha + '-' + context + '-' + readerVersion + '.json') ||
+            snapshotName(
+              sha,
+              sourceSlug,
+              entry.title,
+              entry.file?.contentType ?? '',
+            )) ||
         !['partial', 'read'].includes(entry.status)
       )
         invalid()
       let snapshot: PacketReading
       try {
-        const packet = readEntry({ entry, listing, dir })
+        const packet = readEntry({ entry, listing, dir }, readCache)
         if (!packet) invalid()
         snapshot = packet
       } catch {
@@ -307,13 +350,35 @@ function inventory(
       }
       const ready = snapshot.items.filter((item) => item.status === 'ready')
       counts.pages += snapshot.pages.length
-      counts[entry.status]++
+      const complete = completeForReview(snapshot, sourceSlug, entry.recordKind)
+      counts[complete ? 'read' : 'partial']++
       counts.unreadablePages += entry.blockedPages ?? 0
       counts.ocrPages += entry.ocr ?? 0
-      counts.heldItems += snapshot.items.length - ready.length
+      if (complete) counts.archiveOnlyItems += snapshot.items.length - ready.length
+      else counts.heldItems += snapshot.items.length - ready.length
       counts.readyItems += ready.length
-      if (!snapshot.complete) {
+      if (!complete) {
         counts.waitingForCompleteRead += ready.length
+        continue
+      }
+      let effectiveSelection = entry.selection
+      if (
+        sourceSlug === 'lafayette-upcoming' &&
+        !entry.meetingDay &&
+        snapshot.pages.length <= 24
+      ) {
+        const meetingDay = combinedMeetingDay(snapshot.pages)
+        if (meetingDay) {
+          effectiveSelection = selectForBackfill(
+            { ...entry, meetingDay },
+            asOfDay,
+            entry.selection === 'unresolved',
+            { windowDays: policy?.windowDays ?? listing.backfillWindowDays },
+          )
+        }
+      }
+      if (!isPaidExtractionSelection(effectiveSelection, policy)) {
+        counts.archiveOnlyItems += ready.length
         continue
       }
       // A publishedDate can be an inferred meeting date. Only explicit
@@ -336,7 +401,7 @@ function inventory(
             entry.postedDay ?? entry.publishedDate ?? null,
             entry.recordKind ?? null,
             readerVersion,
-            entry.selection === 'unresolved',
+            effectiveSelection === 'unresolved',
             item.fingerprint,
             item.digest,
             primaryEvidence(item),
@@ -369,16 +434,18 @@ export function forecast(
   previousDir?: string,
   excludeStale = false,
   scope?: Scope,
+  policy?: Pick<BackfillPolicy, 'includeUndated' | 'includeContext'>,
 ) {
   const prices = observedPrices(runs)
   const previous = previousDir
-    ? inventory(previousDir, undefined, excludeStale, scope)
+    ? inventory(previousDir, undefined, excludeStale, scope, policy)
     : undefined
   const { day, sources, missing } = inventory(
     dir,
     previous?.seen,
     excludeStale,
     scope,
+    policy,
   )
   if (previous && previous.day >= day)
     throw new Error('The previous inventory must be from an earlier day.')
@@ -417,6 +484,7 @@ export function forecast(
             'Only the named launch listings count. Partial reads remain visible and have no model charge in the forecast. Missing or renamed listings have no price.',
           ]
         : []),
+      'Undated and older context archive records are kept inspect-only (archive_only) and excluded from paid extraction scenarios unless explicitly opted in.',
       'Amounts are in millionths of a US dollar. The scenarios apply mean observed per-call charges to unique ready items. They are neither hard limits nor a funded allowance.',
       'Each extraction scenario includes one triage, one extraction and one independent review. The 8,000-token experiment is separate from the normal primary route. A missing measurement is null.',
       'Counts cover only saved listings. Stale snapshots, unread files, held items, OCR, provider failures, repairs and additional reviews are unpriced. No discount assumes a cached reply.',
@@ -443,6 +511,8 @@ if (
       previous: { type: 'string' },
       models: { type: 'string' },
       'exclude-stale': { type: 'boolean' },
+      'include-undated': { type: 'boolean' },
+      'include-context': { type: 'boolean' },
       sources: { type: 'boolean' },
     },
   })
@@ -451,7 +521,9 @@ if (
       values.dir ||
       values.previous ||
       values.models ||
-      values['exclude-stale']
+      values['exclude-stale'] ||
+      values['include-undated'] ||
+      values['include-context']
     )
       throw new Error('Run the separate forecast command for saved records.')
     const { sources, ...summary } = launchPlan()
@@ -471,6 +543,10 @@ if (
       values.previous,
       values['exclude-stale'],
       launchListings(),
+      {
+        includeUndated: Boolean(values['include-undated']),
+        includeContext: Boolean(values['include-context']),
+      },
     )
     console.log(
       JSON.stringify(

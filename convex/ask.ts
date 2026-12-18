@@ -22,6 +22,7 @@ import {
   stampRead,
 } from './askRelease'
 import type { AskRead } from './askRelease'
+import { searchArchive } from './pipeline/askArchive'
 import { published } from './pipeline/historyLegacy'
 import {
   activeGeneration,
@@ -432,6 +433,18 @@ export const retrieve = internalQuery({
   handler: retrieveForAsk,
 })
 
+// A process or participation question should use the curated notes and
+// official links even if its words also occur in a historical agenda.
+function civicQuestion(question: string, place?: JurisdictionSlug) {
+  return (
+    referenceNotesFor(question, { jurisdictionSlug: place }).length > 0 ||
+    (/^\s*(?:explain|define|what(?:['’]s| is| are| do| does)|how (?:do|does|can|to)|can I)\b/i.test(
+      question,
+    ) &&
+      civicNotesFor(question).length > 0)
+  )
+}
+
 async function retrieveForAsk(
   ctx: QueryCtx,
   args: { question: string; jurisdictionSlug?: JurisdictionSlug },
@@ -585,18 +598,37 @@ async function retrieveForAsk(
   const ranked = rankCandidates([...candidates.values()])
   const receipts: Retrieved[] = []
   let directHits = 0
+  let namedTracker = false
   for (const candidate of ranked) {
     const receipt = await toRetrieved(ctx, candidate.row)
     if (!receipt) continue
     receipts.push(receipt)
     if (candidate.searchHit || candidate.termHits > 0) directHits++
+    if (candidate.trackerBoost >= 3) namedTracker = true
     if (receipts.length === MAX_RESULTS) break
   }
   const archivedDocs: Array<ArchivedRecord> = []
   // Only search archived (no_receipts) official documents when verified
   // receipts do not already have strong direct text matches, keeping Ask
   // prompts compact while still answering niche local record questions.
-  if (generation === null && directHits < 2 && parsed.terms.length > 0) {
+  if (
+    generation !== null &&
+    parsed.terms.length > 0 &&
+    !directHits &&
+    !namedTracker &&
+    !civicQuestion(args.question, place) &&
+    !receipts.some(
+      (row) =>
+        relevantQuote(parsed.terms, receiptText(row)) ||
+        row.citations.some(
+          (c) => numbers.length > 0 || relevantQuote(parsed.terms, c.quote),
+        ),
+    )
+  ) {
+    archivedDocs.push(
+      ...(await searchArchive(ctx, generation, parsed.terms, place, numbers)),
+    )
+  } else if (generation === null && directHits < 2 && parsed.terms.length > 0) {
     const archivedRows = await ctx.db
       .query('sourceDocuments')
       .withSearchIndex('search_extractedText', (q) =>
@@ -701,6 +733,7 @@ async function receiptForAsk(ctx: QueryCtx, { slug }: { slug: string }) {
   const generation = await activeGeneration(ctx)
   const current =
     generation !== null ? await releasedBySlug(ctx, generation, slug) : null
+  if (current?.decision.underReview) return null
   const row = current ?? (await published(ctx, slug))
   if (!row) return null
   const receipt = await toRetrieved(ctx, row)
@@ -1320,7 +1353,40 @@ export async function answerGeneral(
       ...(jurisdiction === undefined ? {} : { jurisdictionSlug: jurisdiction }),
     },
   )
-  if (receipts.length === 0 && archivedDocs.length === 0) {
+  // A verified receipt takes precedence. When only the historical source
+  // matches, quote it directly. Never send a raw archive line to a model
+  // or let it establish a current decision, deadline or action.
+  const archived = archivedDocs.at(0)
+  if (read.generation !== null && archived) {
+    return await finish(
+      ctx,
+      { ...asker, read },
+      {
+        outcome: 'answered',
+        answer:
+          'The archived record says “' +
+          archived.excerpt +
+          '” This passage alone does not confirm the current status.',
+        citations: [
+          {
+            slug: '',
+            headline: archived.title,
+            receiptUrl: archived.url,
+            pdfUrl: archived.url,
+            quote: archived.excerpt,
+          },
+        ],
+      },
+      [],
+    )
+  }
+  const parsed = parseQuestion(asker.question)
+  if (
+    receipts.length === 0 &&
+    archivedDocs.length === 0 &&
+    (read.generation === null ||
+      !civicQuestion(asker.question, jurisdiction ?? parsed.jurisdictionSlug))
+  ) {
     return await finish(
       ctx,
       asker,
@@ -1328,7 +1394,6 @@ export async function answerGeneral(
       [],
     )
   }
-  const parsed = parseQuestion(asker.question)
   const aboutText = receipts.map(receiptText).join('\n')
   const sections: Array<[string, string]> = [
     ...civicSection(asker.question, {

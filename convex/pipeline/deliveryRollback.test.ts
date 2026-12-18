@@ -1,5 +1,4 @@
 // @vitest-environment node
-import { createHash } from 'node:crypto'
 import { convexTest } from 'convex-test'
 import type { FunctionReturnType } from 'convex/server'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -8,9 +7,6 @@ import { api, internal } from '../_generated/api'
 import { instantBatchEmail, weeklyEmail } from '../email/alertEmails'
 import { toAlertReceipt } from '../email/alerts'
 import type { Doc, Id } from '../_generated/dataModel'
-import { enforceHeatBand } from '../receipts/heat'
-import { reviewedFields } from '../receipts/pipeline'
-import { cleanDraft } from '../receipts/testDocument.fixture'
 import schema from '../schema'
 import { modules } from '../test.setup'
 import type { ReceiptStatus } from '../validators'
@@ -30,13 +26,21 @@ import {
   deliveryEventForDraft,
   deliveryReceiptMapping,
 } from './deliveryHistory'
+import { sha256HexOfText } from '../lib/hashing'
+import { KNOWN_GAP_SLUGS } from './launchScope'
+import { releaseHash } from './release'
+import {
+  acceptNextModelItem,
+  claimStage,
+  seedTestSource,
+  storeTextRaw,
+} from './testHelpers.fixture'
 
 const {
   queue,
   archive,
   backfill,
   worker,
-  results,
   historyReview,
   historyLegacy,
   historyViews,
@@ -143,21 +147,7 @@ async function add(
     meetingDay: fixture.meetingDay ?? '2026-12-21',
     postedDay: fixture.postedDay ?? '2026-12-21',
   }
-  const storageId = await t.run((ctx) => ctx.storage.store(new Blob([text])))
-  const raw = {
-    storageId,
-    digest: createHash('sha256').update(text).digest('hex'),
-    bytes: Buffer.byteLength(text),
-    contentType: 'text/plain',
-    finalUrl: url,
-  }
-  const claim = async (stage: 'fetch' | 'read' | 'model') => {
-    const ticket = await t.mutation(queue.claimNext, { generation })
-    if (!ticket) throw new Error('No ' + stage + ' ticket.')
-    const job = await t.run((ctx) => ctx.db.get('pipelineJobs', ticket.jobId))
-    if (job?.stage !== stage) throw new Error('Expected ' + stage + ' job.')
-    return { ticket, job }
-  }
+  const raw = await storeTextRaw(t, text, url)
   const run = await t.run((ctx) =>
     ctx.db
       .query('pipelineGenerations')
@@ -169,25 +159,19 @@ async function add(
   else {
     if (source !== 'queued') await t.mutation(archive.stage, stage)
     if (source === 'delayed') vi.setSystemTime(Date.now() + 2 * minute)
-    const { ticket } = await claim('fetch')
+    const { ticket } = await claimStage(t, generation, 'fetch')
     expect(
       (await t.mutation(archive.acceptFetch, { ...ticket, raw })).accepted,
     ).toBe(true)
   }
-  expect(await t.action(worker.process, (await claim('read')).ticket)).toBe(
-    true,
-  )
-  const { ticket, job } = await claim('model')
-  const item = await t.run((ctx) => ctx.db.get('pipelineItems', job.itemId!))
-  if (!item) throw new Error('The reader did not save the item.')
-  const receipt = reviewedFields(
+  expect(
+    await t.action(worker.process, (await claimStage(t, generation, 'read')).ticket),
+  ).toBe(true)
+  const stored = await acceptNextModelItem(
+    t,
+    generation,
+    { ...document, sourceName: 'Test board' },
     {
-      ...document,
-      sourceName: 'Test board',
-      text: item.evidence,
-      jurisdictionSlug: 'louisiana',
-    },
-    cleanDraft({
       headline: fixture.statement,
       plainEnglishSummary: fixture.statement,
       tldrBullets: [fixture.statement],
@@ -201,52 +185,21 @@ async function add(
       citations: [{ quote: heading }, { quote: fixture.statement }],
       heatSignals: ['budget'],
       heatReason: 'The school roof budget.',
-    }),
-    'google/gemini-4-neon',
-    {
-      reviewModel: 'meta/muse-ember-1.1',
-      decision: {
-        reviewState: 'verified',
-        reviewNotes: 'Synthetic verdict.',
-        heat: enforceHeatBand(60, ['budget']),
-      },
     },
+    { heatScore: 60, heatSignals: ['budget'], reviewNotes: 'Synthetic verdict.' },
   )
-  expect(
-    await t.mutation(results.accept, {
-      ...ticket,
-      result: {
-        verified: [receipt],
-        flagged: [],
-        disposition: 'verified',
-        fingerprint: item.fingerprint,
-        reason: 'Fixture.',
-      },
-    }),
-  ).toBe(true)
-  return t.run(async (ctx) => {
-    const draft = await ctx.db
-      .query('pipelineDrafts')
-      .withIndex('by_itemId', (q) => q.eq('itemId', item._id))
-      .unique()
-    const evidence = await ctx.db
-      .query('historyEvidence')
-      .withIndex('by_generation_and_itemKey', (q) =>
-        q.eq('generation', generation).eq('itemKey', item.itemKey),
-      )
-      .unique()
-    if (!draft?.eventKey || !draft.matterKey || !evidence)
-      throw new Error('Missing reviewed history.')
-    return {
-      draft,
-      jobId: ticket.jobId,
-      eventKey: draft.eventKey,
-      matterKey: draft.matterKey,
-      evidence,
-      generation,
-      text: item.evidence,
-    }
-  })
+  const draft = (await t.run((ctx) =>
+    ctx.db.get('pipelineDrafts', stored.draftId),
+  ))!
+  return {
+    draft,
+    jobId: stored.jobId,
+    eventKey: stored.eventKey,
+    matterKey: stored.matterKey,
+    evidence: stored.evidence,
+    generation,
+    text: stored.item.evidence,
+  }
 }
 type RecordFixture = Awaited<ReturnType<typeof add>>
 async function pair(t: Harness, fixture: Fixture) {
@@ -408,29 +361,32 @@ async function archiveReceipt(
   publishedAt: number,
 ) {
   const { evidence, text } = row
+  const [contentHash, existing] = await Promise.all([
+    sha256HexOfText(text),
+    t.run((ctx) =>
+      ctx.db
+        .query('sources')
+        .withIndex('by_slug', (q) => q.eq('slug', evidence.sourceSlug))
+        .unique(),
+    ),
+  ])
+  const sourceId =
+    existing?._id ??
+    (await seedTestSource(t, {
+      slug: evidence.sourceSlug,
+      name: 'Test board',
+      category: 'utility',
+      rootUrl: new URL(evidence.url).origin,
+      allowedHosts: [new URL(evidence.url).hostname],
+      adapterType: 'html',
+      jurisdictionSlug: 'louisiana',
+    }))
   return t.run(async (ctx) => {
-    const source = await ctx.db
-      .query('sources')
-      .withIndex('by_slug', (q) => q.eq('slug', evidence.sourceSlug))
-      .unique()
-    const sourceId =
-      source?._id ??
-      (await ctx.db.insert('sources', {
-        slug: evidence.sourceSlug,
-        name: 'Test board',
-        category: 'utility',
-        rootUrl: new URL(evidence.url).origin,
-        allowedHosts: [new URL(evidence.url).hostname],
-        adapterType: 'html',
-        jurisdictionSlug: 'louisiana',
-        cadenceHours: 24,
-        status: 'active',
-      }))
     const documentId = await ctx.db.insert('sourceDocuments', {
       sourceId,
       url: evidence.url,
       title: 'Archived test record',
-      contentHash: createHash('sha256').update(text).digest('hex'),
+      contentHash,
       extractedText: text,
       extractedTextTruncated: false,
       fetchedAt: publishedAt,
@@ -1056,6 +1012,20 @@ async function stageRelease(t: Harness, generation: string, count = 1) {
     })
     if (!slug) slug = 'decision-' + record.matterKey
   }
+  await t.run(async (ctx) => {
+    const listings = await ctx.db
+      .query('pipelineListings')
+      .withIndex('by_generation_and_listingKey', (q) =>
+        q.eq('generation', generation),
+      )
+      .collect()
+    for (const listing of listings)
+      await ctx.db.patch('pipelineListings', listing._id, {
+        lastAttemptAt: monday,
+        lastSuccessAt: monday,
+        lastCompleteAt: monday,
+      })
+  })
   await t.mutation(queue.setState, { generation, state: 'sealed' })
   let row = await t.mutation(releaseBuild.begin, {
     generation,
@@ -1299,4 +1269,246 @@ test('sealing a replay cannot make it a release on a hosted deployment', async (
     /sealed backfill/,
   )
   expect(await t.query(release.current, {})).toBeNull()
+})
+
+test('queue.start excludes known-gap sources from allSources unless includeKnownGaps is set, while explicit sourceSlugs still allow them', async () => {
+  const t = setup()
+  const gapSlug = [...KNOWN_GAP_SLUGS][0]
+  expect(gapSlug).toBeTruthy()
+  const defaultAll = await t.mutation(queue.start, {
+    generation: 'all-default',
+    mode: 'backfill',
+    allSources: true,
+  })
+  const withGaps = await t.mutation(queue.start, {
+    generation: 'all-with-gaps',
+    mode: 'backfill',
+    allSources: true,
+    includeKnownGaps: true,
+  })
+  const explicitGap = await t.mutation(queue.start, {
+    generation: 'explicit-gap',
+    mode: 'backfill',
+    sourceSlugs: [gapSlug],
+  })
+  const [defaultRun, gapRun, explicitRun] = await t.run((ctx) =>
+    Promise.all([
+      ctx.db
+        .query('pipelineGenerations')
+        .withIndex('by_generation', (q) => q.eq('generation', 'all-default'))
+        .unique(),
+      ctx.db
+        .query('pipelineGenerations')
+        .withIndex('by_generation', (q) => q.eq('generation', 'all-with-gaps'))
+        .unique(),
+      ctx.db
+        .query('pipelineGenerations')
+        .withIndex('by_generation', (q) => q.eq('generation', 'explicit-gap'))
+        .unique(),
+    ]),
+  )
+  expect(defaultAll.sources).toBe(withGaps.sources - KNOWN_GAP_SLUGS.size)
+  expect(defaultRun!.sourceSlugs.some((s) => KNOWN_GAP_SLUGS.has(s))).toBe(
+    false,
+  )
+  expect(gapRun!.sourceSlugs).toContain(gapSlug)
+  expect(explicitGap.sources).toBe(1)
+  expect(explicitRun!.sourceSlugs).toEqual([gapSlug])
+})
+
+test('backfill seals with held/dead jobs and held matters, builds without legacy-claim blockers, activates without review, and serves pre-v2 links as archive', async () => {
+  const t = setup()
+  const generation = 'backfill-launch'
+  vi.setSystemTime(monday)
+  await start(t, generation, 'backfill')
+  const first = await add(t, generation, vote)
+  const second = await add(t, generation, { ...vote, number: 9102 })
+  const legacy = await archiveReceipt(t, first, 'pre-v2-roof-budget', liveFrom)
+  await t.mutation(historyReview.reviewEvent, {
+    ...audit,
+    generation,
+    action: 'hold',
+    evidenceId: second.evidence._id,
+  })
+  const seededJobs = await t.run(async (ctx) => {
+    const scan = (await ctx.db
+      .query('pipelineScans')
+      .withIndex('by_generation_and_startedAt', (q) =>
+        q.eq('generation', generation),
+      )
+      .first())!
+    const base = {
+      generation,
+      sourceSlug: 'lpsc',
+      scanId: scan._id,
+      stage: 'fetch' as const,
+      lane: 'current' as const,
+      attempts: 1,
+      dueAt: monday,
+      createdAt: monday,
+      updatedAt: monday,
+    }
+    const queuedJobId = await ctx.db.insert('pipelineJobs', {
+      ...base,
+      state: 'queued',
+    })
+    const heldJobId = await ctx.db.insert('pipelineJobs', {
+      ...base,
+      state: 'held',
+      reason: 'upstream_500',
+    })
+    const deadJobId = await ctx.db.insert('pipelineJobs', {
+      ...base,
+      state: 'dead',
+      reason: 'permanent_404',
+    })
+    return { scanId: scan._id, queuedJobId, deadJobId, heldJobId }
+  })
+  expect(seededJobs.scanId).toBeTruthy()
+  expect(seededJobs.heldJobId).toBeTruthy()
+  expect(seededJobs.deadJobId).toBeTruthy()
+  await expect(
+    t.mutation(queue.setState, { generation, state: 'sealed' }),
+  ).rejects.toThrow(/Resolve all work/)
+  await t.run((ctx) => ctx.db.delete('pipelineJobs', seededJobs.queuedJobId))
+  await t.mutation(queue.setState, { generation, state: 'sealed' })
+  // No listing has lastCompleteAt or lastSuccessAt yet -> cannot build.
+  await expect(t.mutation(releaseBuild.begin, { generation })).rejects.toThrow(
+    /Complete at least one listing/,
+  )
+  // Mark one listing with lastSuccessAt + lastProblem/refreshPending (no lastCompleteAt)
+  // and advance the clock to a different day; simplified ensureFullInventory still allows build.
+  await t.run(async (ctx) => {
+    const listing = (await ctx.db
+      .query('pipelineListings')
+      .withIndex('by_generation_and_listingKey', (q) =>
+        q.eq('generation', generation),
+      )
+      .first())!
+    await ctx.db.patch('pipelineListings', listing._id, {
+      lastSuccessAt: monday,
+      lastProblem: 'partial_fetch',
+      refreshPending: true,
+    })
+  })
+  vi.setSystemTime(monday + 48 * 60 * minute)
+  let row = await t.mutation(releaseBuild.begin, { generation })
+  for (let n = 0; n < 10 && row.state === 'building'; n++) {
+    row = await t.mutation(releaseBuild.advance, {
+      generation,
+      digest: row.digest,
+    })
+  }
+  expect(row).toMatchObject({
+    state: 'ready',
+    phase: 'done',
+    scanned: 2,
+    visible: 1,
+    skipped: 1,
+    problems: [],
+  })
+  const sampleReview = {
+    commit: 'a'.repeat(40),
+    report: '1'.repeat(64),
+    roster: '2'.repeat(64),
+    coverage: '3'.repeat(64),
+    service: '4'.repeat(64),
+    restore: '5'.repeat(64),
+    month: '2026-11',
+    parishes: ['orleans-parish'],
+    remaining: 0,
+  }
+  await expect(
+    t.mutation(release.activate, {
+      generation,
+      epoch: 0,
+      expectedDigest: row.digest,
+      reason,
+      review: { ...sampleReview, commit: 'not-a-sha' },
+    }),
+  ).rejects.toThrow(/incomplete/)
+  vi.stubEnv('PIPELINE_RELEASE_SHA256', 'f'.repeat(64))
+  await expect(
+    t.mutation(release.activate, {
+      generation,
+      epoch: 0,
+      expectedDigest: row.digest,
+      reason,
+      review: sampleReview,
+    }),
+  ).rejects.toThrow(/changed/)
+  const expectedHash = await releaseHash(row, 0, sampleReview)
+  expect(expectedHash).toHaveLength(64)
+  vi.stubEnv('PIPELINE_RELEASE_SHA256', undefined)
+  const activated = await t.mutation(release.activate, {
+    generation,
+    epoch: 0,
+    expectedDigest: row.digest,
+    reason,
+  })
+  expect(activated).toMatchObject({ generation, epoch: 1, sender: 'paused' })
+  const storedRelease = await t.query(releaseBuild.status, { generation })
+  expect(storedRelease?.approvalHash).toBe(row.digest)
+  const preV2 = await t.query(publicReads.bySlug, { slug: legacy.slug })
+  expect(preV2?.archive).toEqual({
+    state: 'archive',
+    publishedAt: liveFrom,
+    notices: [],
+  })
+  const rolledBack = await t.mutation(release.rollback, {
+    generation,
+    epoch: 1,
+    reason,
+  })
+  expect(rolledBack).toMatchObject({ epoch: 2, sender: 'paused' })
+  expect(rolledBack.generation).toBeUndefined()
+})
+
+test('a backfill with only held matters still blocks with empty_release', async () => {
+  const t = setup()
+  const generation = 'all-held'
+  vi.setSystemTime(monday)
+  await start(t, generation, 'backfill')
+  const only = await add(t, generation, vote)
+  await t.mutation(historyReview.reviewEvent, {
+    ...audit,
+    generation,
+    action: 'hold',
+    evidenceId: only.evidence._id,
+  })
+  await t.mutation(queue.setState, { generation, state: 'sealed' })
+  await t.run(async (ctx) => {
+    const listing = (await ctx.db
+      .query('pipelineListings')
+      .withIndex('by_generation_and_listingKey', (q) =>
+        q.eq('generation', generation),
+      )
+      .first())!
+    await ctx.db.patch('pipelineListings', listing._id, {
+      lastCompleteAt: monday,
+    })
+  })
+  let row = await t.mutation(releaseBuild.begin, { generation })
+  for (let n = 0; n < 10 && row.state === 'building'; n++) {
+    row = await t.mutation(releaseBuild.advance, {
+      generation,
+      digest: row.digest,
+    })
+  }
+  expect(row).toMatchObject({
+    state: 'blocked',
+    phase: 'done',
+    scanned: 1,
+    visible: 0,
+    skipped: 1,
+    problems: ['empty_release'],
+  })
+  await expect(
+    t.mutation(release.activate, {
+      generation,
+      epoch: 0,
+      expectedDigest: row.digest,
+      reason,
+    }),
+  ).rejects.toThrow(/cannot be released/)
 })

@@ -1,7 +1,12 @@
 import { documentLinks } from '../../sources/adapters'
 import { publishedFiles } from './northDiscovery'
-import { readListing } from './riverFetch'
+import { readListing } from './shared'
 import type { BodyCheck, ExtraSource } from './types'
+
+const MONROE_SCHEDULE_BLOCK =
+  /The (20\d\d) Monroe City School Board Meeting Schedule is now available\s*(?:<\/span>\s*){0,8}(<a\b[^>]*>[\s\S]{1,900}?<\/a>)/gi
+const MONROE_HERE_PDF =
+  /^https:\/\/www\.mcschools\.net\/_files\/ugd\/c49263_[a-f\d]{32}\.pdf HERE$/i
 
 const calendar =
   'https://resources.finalsite.net/images/v1796954684/rpsbus/ktwclebop2j06pjadujd/RPSBCalendar2027-2028.pdf'
@@ -50,16 +55,14 @@ export const sources: ExtraSource[] = [
       const html = await readListing(source, source.rootUrl)
       const year = now.getUTCFullYear()
       const files = []
-      for (const hit of html.matchAll(
-        /The (20\d\d) Monroe City School Board Meeting Schedule is now available\s*(?:<\/span>\s*){0,8}(<a\b[^>]*>[\s\S]{1,900}?<\/a>)/gi,
-      )) {
+      for (const hit of html.matchAll(MONROE_SCHEDULE_BLOCK)) {
         if (![year, year + 1].includes(Number(hit[1]))) continue
-        const [doc] = documentLinks(
+        const doc = documentLinks(
           hit[2],
           source.rootUrl,
-          /^https:\/\/www\.mcschools\.net\/_files\/ugd\/c49263_[a-f\d]{32}\.pdf HERE$/i,
+          MONROE_HERE_PDF,
           source.allowedHosts,
-        )
+        ).at(0)
         if (doc)
           files.push({
             url: doc.url,

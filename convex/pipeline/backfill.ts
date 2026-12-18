@@ -8,7 +8,13 @@ import { internalMutation, internalQuery } from '../_generated/server'
 import type { MutationCtx } from '../_generated/server'
 import { sha256HexOfText } from '../lib/hashing'
 import schema from '../schema'
-import { lane, manualScan, metadata, observe } from './archive'
+import {
+  lane,
+  manualScan,
+  metadata,
+  observe,
+  promoteUnresolvedTarget,
+} from './archive'
 import { candidateSources, listingInfo, MAX_LISTINGS } from './catalog'
 import type { ExtraSource } from './coverage/types'
 import { chicagoDay } from './followups'
@@ -21,16 +27,14 @@ import type { Generation } from './work'
 type Entry = Omit<Doc<'pipelineArchiveImports'>, '_creationTime' | '_id'>
 type Progress = Omit<Doc<'pipelineWatermarks'>, '_creationTime' | '_id'>
 const generation = v.string()
+const sourceBySlug = new Map(candidateSources.map((s) => [s.slug, s]))
 
 // Only use these fallbacks when a legacy URL is missing from the official
 // discovery response. Ambiguous agencies stay out of each other's histories.
 export function legacyListing(source: ExtraSource, doc: Discovery) {
   const listings = listingInfo(source)
   if (listings.length === 1) return listings[0].listingKey
-  const { hostname, path } = {
-    hostname: new URL(doc.url).hostname,
-    path: new URL(doc.url).pathname,
-  }
+  const { hostname, pathname: path } = new URL(doc.url)
   const sourceText = doc.title + ' ' + path
   switch (source.slug) {
     case 'rapides-parish':
@@ -63,7 +67,12 @@ async function importRecord(
   document: Doc<'sourceDocuments'>,
   now: number,
 ): Promise<Entry> {
-  const sourceRow = await ctx.db.get('sources', document.sourceId)
+  const [sourceRow, storedFile] = await Promise.all([
+    ctx.db.get('sources', document.sourceId),
+    document.storageId
+      ? ctx.db.system.get('_storage', document.storageId)
+      : null,
+  ])
   const common = {
     generation: run.generation,
     documentId: document._id,
@@ -72,11 +81,9 @@ async function importRecord(
     sourceSlug: sourceRow?.slug,
     undated: !validDay(document.publishedDate),
     unresolved: false,
-    missingOriginal:
-      !document.storageId ||
-      !(await ctx.db.system.get('_storage', document.storageId)),
+    missingOriginal: !storedFile,
   }
-  const source = candidateSources.find((s) => s.slug === sourceRow?.slug)
+  const source = sourceRow ? sourceBySlug.get(sourceRow.slug) : undefined
   if (!source) return { ...common, status: 'held', reason: 'unmapped_source' }
   if (!run.sourceSlugs.includes(source.slug))
     return { ...common, status: 'other_source' }
@@ -114,8 +121,23 @@ async function importRecord(
   // A prior failed request still has a durable job. Never duplicate one or
   // use a cached text hash as proof that a new download matches the old file.
   if (seen && seen.selection !== 'outside') {
-    if (common.unresolved)
-      await ctx.db.patch('pipelineTargets', seen.targetId, { unresolved: true })
+    if (common.unresolved) {
+      const target = await ctx.db.get('pipelineTargets', seen.targetId)
+      if (target) {
+        if (!target.unresolved) {
+          await ctx.db.patch('pipelineTargets', target._id, {
+            unresolved: true,
+          })
+        }
+        await promoteUnresolvedTarget(
+          ctx,
+          run,
+          { ...target, unresolved: true },
+          seen.scanId,
+          now,
+        )
+      }
+    }
     return {
       ...common,
       status: 'rediscovered',
@@ -125,8 +147,13 @@ async function importRecord(
     }
   }
   const original = seen ? metadata(seen) : doc
-  const selection = selectForBackfill(original, asOf, common.unresolved)
-  if (selection === 'outside' && !common.undated)
+  const selection = selectForBackfill(original, asOf, common.unresolved, {
+    windowDays: run.backfillWindowDays,
+  })
+  if (
+    selection === 'outside' &&
+    (!common.undated || !run.includeUndatedPaid)
+  )
     return { ...common, status: 'outside', selection }
   const existingScan = seen
     ? await ctx.db.get('pipelineScans', seen.scanId)
@@ -148,7 +175,10 @@ async function importRecord(
     scan,
     original,
     now,
-    common.unresolved || (common.undated && selection === 'outside'),
+    common.unresolved ||
+      (Boolean(run.includeUndatedPaid) &&
+        common.undated &&
+        selection === 'outside'),
   )
   if (!result || result.selection === 'outside')
     throw new Error('Archive selection changed inside a transaction.')
@@ -251,16 +281,18 @@ export const refreshWindow = internalMutation({
       run.asOfDay > day
     )
       throw new Error('Check the latest completed archive pass and cutoff.')
-    for (const state of ['queued', 'running'] as const) {
-      const pending = await ctx.db
-        .query('pipelineJobs')
-        .withIndex('by_generation_and_state_and_expiresAt', (q) =>
-          q.eq('generation', args.generation).eq('state', state),
-        )
-        .first()
-      if (pending)
-        throw new Error('Drain outstanding jobs before moving the window.')
-    }
+    const pending = await Promise.all(
+      (['queued', 'running'] as const).map((state) =>
+        ctx.db
+          .query('pipelineJobs')
+          .withIndex('by_generation_and_state_and_expiresAt', (q) =>
+            q.eq('generation', args.generation).eq('state', state),
+          )
+          .first(),
+      ),
+    )
+    if (pending.some(Boolean))
+      throw new Error('Drain outstanding jobs before moving the window.')
     const listings = await ctx.db
       .query('pipelineListings')
       .withIndex('by_generation_and_listingKey', (q) =>

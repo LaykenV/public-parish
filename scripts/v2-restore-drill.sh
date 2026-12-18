@@ -44,7 +44,7 @@ trap stopScratchBackend EXIT
 trap 'exit 1' INT TERM
 # Snapshot just the source files. Exclude local env files, keys and schedules.
 mkdir -p "$lab/code/convex" "$lab/code/src/lib" "$lab/code/scripts"
-cp scripts/v2-isolated.ts scripts/v2-read-fixtures.ts scripts/v2-release-fixture.ts "$lab/code/scripts/"
+cp scripts/v2-evidence.ts scripts/v2-manifest.ts scripts/v2-isolated.ts scripts/v2-read-fixtures.ts scripts/v2-release-fixture.ts "$lab/code/scripts/"
 cp convex.json package.json package-lock.json tsconfig.json "$lab/code/"
 rsync -a --exclude '*.test.*' --exclude 'crons.ts' --exclude '*.md' --include '*/' --include '*.ts' --include '*.js' --include '*.json' --exclude '*' convex/ "$lab/code/convex/"
 rsync -a --exclude '*.test.*' --include '*.ts' --exclude '*' src/lib/ "$lab/code/src/lib/"

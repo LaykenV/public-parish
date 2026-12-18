@@ -4,7 +4,7 @@ import { LIMITS } from '../receipts/validation'
 import type { ModelReceipt } from './modelSchema'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { reconcileFollowup } from './followups'
-import { getGeneration } from './work'
+import { getGeneration, sameCitation } from './work'
 import { suggestedLinks } from './matterLinks'
 import { deriveEvent, keyFor } from './matterEvidence'
 import { checkedVotes, matchesBallot } from './matterVotes'
@@ -12,6 +12,15 @@ import type { VerifiedHistoryInput } from './matterEvidence'
 
 export type { VerifiedHistoryInput } from './matterEvidence'
 type Event = Doc<'historyEvents'>
+
+const DOCKET_HEADING_RE = /^(?:DOCKET (?:NO\.?|NUMBER)|ORDER NUMBER)\s+[A-Z]-\d{5}$/i
+const ORDER_PAGE_RE = /^Order No\.?\s+[A-Z]-\d{5}\s+Page \d{1,4}$/i
+const IMPLEMENTATION_ACTIONS = new Set([
+  'award',
+  'contract',
+  'payment',
+  'completed',
+])
 
 // Model citations stay in their original positions. The optional printed
 // heading and one full roll call must follow the last reviewed quotation.
@@ -65,10 +74,8 @@ export function matchesReceiptEvidence(
         ?.trim()
       const docket =
         proof.bodyKey === 'lpsc' &&
-        (/^(?:DOCKET (?:NO\.?|NUMBER)|ORDER NUMBER)\s+[A-Z]-\d{5}$/i.test(
-          heading.quote,
-        ) ||
-          /^Order No\.?\s+[A-Z]-\d{5}\s+Page \d{1,4}$/i.test(heading.quote)) &&
+        (DOCKET_HEADING_RE.test(heading.quote) ||
+          ORDER_PAGE_RE.test(heading.quote)) &&
         text.slice(0, 400).includes(heading.quote)
       if (!docket && line !== heading.quote) return false
     }
@@ -78,15 +85,11 @@ export function matchesReceiptEvidence(
     checkedVotes(receipt, receipt.citations, proof.rollCall, itemText).hold
   )
     return false
-  return receipt.citations.every((citation, index) => {
-    const stored = proof.citations[index]
-    return (
+  return receipt.citations.every(
+    (citation, index) =>
       citation.url === proof.url &&
-      stored.url === citation.url &&
-      stored.quote === citation.quote &&
-      stored.pageOrSection === citation.pageOrSection
-    )
-  })
+      sameCitation(proof.citations[index], citation),
+  )
 }
 
 export async function ensureReviewable(ctx: QueryCtx, generation: string) {
@@ -147,6 +150,20 @@ function precedence(e: Event) {
   return 1
 }
 
+function latestOf(rows: Event[]): Event | undefined {
+  let best: Event | undefined
+  for (const row of rows) {
+    if (
+      !best ||
+      ((row.occurredDate ?? '').localeCompare(best.occurredDate ?? '') ||
+        precedence(row) - precedence(best) ||
+        best.eventKey.localeCompare(row.eventKey)) > 0
+    )
+      best = row
+  }
+  return best
+}
+
 // Only occurrence and explicit supersession can advance a question. A
 // newly downloaded agenda cannot move a verified vote back to "scheduled".
 export function currentEvent(events: Event[]): {
@@ -157,13 +174,6 @@ export function currentEvent(events: Event[]): {
     return { current: null, hold: 'history_needs_paged_review' }
   const active = events.filter((e) => !e.hold && !e.supersededBy)
   const onHold = events.find((e) => e.hold && !e.supersededBy)?.hold
-  const latest = (rows: Event[]) =>
-    rows.sort(
-      (a, b) =>
-        (b.occurredDate ?? '').localeCompare(a.occurredDate ?? '') ||
-        precedence(b) - precedence(a) ||
-        a.eventKey.localeCompare(b.eventKey),
-    )[0] as Event | undefined
   // A filing can explain an upcoming vote. Joining it to that vote
   // cannot clear the meeting day or undo a formal decision.
   const hasSpecific = active.some((e) => e.action !== 'ongoing')
@@ -172,48 +182,53 @@ export function currentEvent(events: Event[]): {
   )
   const terminals = outcomes.filter((e) => finalActions.has(e.action))
   const open = active.filter((e) => notices.has(e.action))
-  const deferral = latest(open.filter((e) => e.action === 'deferred'))
+  const deferral = latestOf(open.filter((e) => e.action === 'deferred'))
   const pending = open.filter(
     (e) => e.action === 'scheduled' || e.scheduledDate,
   )
   const dates = new Set(pending.map((e) => e.scheduledDate).filter(Boolean))
   const notice =
     deferral ??
-    (dates.size <= 1 ? (latest(pending) ?? latest(open)) : undefined)
+    (dates.size <= 1 ? (latestOf(pending) ?? latestOf(open)) : undefined)
   const orders = outcomes.filter((e) => e.action === 'order')
-  const implementation = outcomes.filter((e) =>
-    ['award', 'contract', 'payment', 'completed'].includes(e.action),
+  const hasImplementation = outcomes.some((e) =>
+    IMPLEMENTATION_ACTIONS.has(e.action),
   )
   const incompatible =
-    implementation.length > 0 &&
+    hasImplementation &&
     (terminals.some((e) => e.action !== 'approved') ||
       orders.some((e) => e.orderDecision === 'denied'))
-  const conflicts = outcomes.some((e, i) =>
-    outcomes
-      .slice(i + 1)
-      .some(
-        (o) =>
-          o.action === e.action &&
-          o.occurredDate === e.occurredDate &&
-          ((o.tally && e.tally && o.tally !== e.tally) ||
-            (o.rollCallDigest &&
-              e.rollCallDigest &&
-              o.rollCallDigest !== e.rollCallDigest) ||
-            (o.amountUsd !== undefined &&
-              e.amountUsd !== undefined &&
-              o.amountUsd !== e.amountUsd) ||
-            (o.effectiveDate &&
-              e.effectiveDate &&
-              o.effectiveDate !== e.effectiveDate)),
-      ),
-  )
+  let conflicts = false
+  for (let i = 0; i < outcomes.length && !conflicts; i++) {
+    const e = outcomes[i]
+    for (let j = i + 1; j < outcomes.length; j++) {
+      const o = outcomes[j]
+      if (
+        o.action === e.action &&
+        o.occurredDate === e.occurredDate &&
+        ((o.tally && e.tally && o.tally !== e.tally) ||
+          (o.rollCallDigest &&
+            e.rollCallDigest &&
+            o.rollCallDigest !== e.rollCallDigest) ||
+          (o.amountUsd !== undefined &&
+            e.amountUsd !== undefined &&
+            o.amountUsd !== e.amountUsd) ||
+          (o.effectiveDate &&
+            e.effectiveDate &&
+            o.effectiveDate !== e.effectiveDate))
+      ) {
+        conflicts = true
+        break
+      }
+    }
+  }
   if (terminals.length > 1 || orders.length > 1 || incompatible || conflicts) {
     // Do not choose between conflicting votes or amended amounts by ingest
     // time. Keep the original notice as the last uncontested information.
     return { current: notice ?? null, hold: 'conflicting_records' }
   }
   if (outcomes.length) {
-    const current = latest(outcomes)!
+    const current = latestOf(outcomes)!
     if (outcomes.length > 1 && outcomes.some((e) => !e.occurredDate)) {
       return { current: null, hold: 'unknown_event_order' }
     }
@@ -396,15 +411,17 @@ export async function recordVerifiedHistory(
       citations: facts.citations,
     })
     if (links.length <= 64) {
-      for (const link of links) {
-        await ctx.db.insert('historyLinks', {
-          generation,
-          eventKey,
-          evidenceId,
-          bodyKey: facts.bodyKey,
-          ...link,
-        })
-      }
+      await Promise.all(
+        links.map((link) =>
+          ctx.db.insert('historyLinks', {
+            generation,
+            eventKey,
+            evidenceId,
+            bodyKey: facts.bodyKey,
+            ...link,
+          }),
+        ),
+      )
     }
   }
   const { hold } = await rebuildMatter(ctx, generation, matterKey, verifiedAt)

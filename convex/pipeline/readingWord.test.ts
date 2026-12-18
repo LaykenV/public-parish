@@ -1,6 +1,12 @@
 // @vitest-environment node
 import { strToU8, zipSync } from 'fflate'
 import { expect, test } from 'vitest'
+import { convexTest } from 'convex-test'
+import { internal } from '../_generated/api'
+import schema from '../schema'
+import { modules } from '../test.setup'
+import { createHash } from 'node:crypto'
+import { claimStage } from './testHelpers.fixture'
 import { readPacket, primaryEvidence } from './reading'
 import { DOCX } from './readingWord'
 
@@ -10,20 +16,29 @@ const rel = 'http://schemas.openxmlformats.org/package/2006/relationships'
 const office =
   'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument'
 const types = 'http://schemas.openxmlformats.org/package/2006/content-types'
-function doc(body: string, parts: Record<string, string> = {}) {
+function doc(
+  body: string,
+  parts: Record<string, string> = {},
+  type = '',
+  relation = '',
+) {
   const files = {
     '[Content_Types].xml':
       '<Types xmlns="' +
       types +
       '"><Override PartName="/word/document.xml" ContentType="' +
       DOCX +
-      '.main+xml"/></Types>',
+      '.main+xml"/>' +
+      type +
+      '</Types>',
     '_rels/.rels':
       '<Relationships xmlns="' +
       rel +
       '"><Relationship Id="r1" Type="' +
       office +
-      '" Target="word/document.xml"/></Relationships>',
+      '" Target="word/document.xml"/>' +
+      relation +
+      '</Relationships>',
     'word/document.xml':
       '<w:document xmlns:w="' +
       w +
@@ -140,4 +155,100 @@ test('bounds expanded bytes and XML depth and checks the directory CRC', async (
   const directory = bad.readUInt32LE(bad.length - 6)
   bad[directory + 16] ^= 1
   expect((await readPacket(bad, options)).issues).toContain('invalid_docx')
+})
+
+test('independent lettered lists resume in order and reject rollover or ambiguous counters', async () => {
+  const p = (id: number) =>
+    `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="${id}"/></w:numPr></w:pPr><w:r><w:t>Motion</w:t></w:r></w:p>`
+  const level =
+    '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%1)"/></w:lvl>'
+  const list = `<w:numbering xmlns:w="${w}"><w:abstractNum w:abstractNumId="1">${level}</w:abstractNum><w:num w:numId="4"><w:abstractNumId w:val="1"/></w:num><w:num w:numId="5"><w:abstractNumId w:val="1"/></w:num></w:numbering>`
+  const read = (xml: string, body = p(4) + p(5) + p(4)) =>
+    readPacket(doc(body, { 'word/numbering.xml': xml }), options)
+  expect((await read(list)).pages.map((page) => page.text)).toEqual([
+    'a) Motion',
+    'a) Motion',
+    'b) Motion',
+  ])
+  for (const held of [
+    await read(list.replace(level, level + level)),
+    await read(list.replace('val="1"', 'val="26"')),
+    await read(list.replace('%1)', '%1.%2')),
+    await read(list, p(4).replace('val="0"', 'val="1"')),
+  ])
+    expect(held.issues).toContain('docx_numbering_review')
+})
+
+test('only an explicitly linked, text-free Office classification label is metadata', async () => {
+  const path = 'docMetadata/LabelInfo.xml'
+  const type = `<Override PartName="/${path}" ContentType="application/vnd.ms-office.classificationlabels+xml"/>`
+  const link = `<Relationship Id="r2" Type="http://schemas.microsoft.com/office/2020/02/relationships/classificationlabels" Target="${path}"/>`
+  const label =
+    '<labelList xmlns="http://schemas.microsoft.com/office/2020/mipLabelMetadata"><label contentBits="0"/></labelList>'
+  const read = (xml: string, rels = link) =>
+    readPacket(doc(record, { [path]: xml }, type, rels), options)
+  expect((await read(label)).pages.map((p) => p.text)).toEqual([
+    'Minutes & exhibits',
+  ])
+  for (const held of [
+    await read(label, ''),
+    await read(label.replace('="0"', '="1"')),
+    await read(label.replace('/>', '>Missing motion</label>')),
+    await read(label.replace('/>', '><object/></label>')),
+  ]) {
+    expect(held.issues).toContain('docx_attachment_review')
+    expect(held.items).toEqual([])
+  }
+})
+
+test('an unreadable DOCX holds the actual listing scan after successful discovery', async () => {
+  const t = convexTest(schema, modules)
+  const { queue, worker, archive } = internal.pipeline
+  const generation = 'word-status'
+  const sourceSlug = 'port-manchac-notices'
+  await t.mutation(queue.start, {
+    generation,
+    mode: 'backfill',
+    sourceSlugs: [sourceSlug],
+  })
+  await t.mutation(queue.refresh, { generation, sourceSlug })
+  const { ticket } = await claimStage(t, generation, 'discover')
+  const url = 'https://www.doa.la.gov/media/test/agenda-12-16-26.docx'
+  await t.mutation(archive.discoverBatch, {
+    ...ticket,
+    last: true,
+    incomplete: false,
+    documents: [
+      { url, title: 'Agenda', recordKind: 'agenda', meetingDay: '2026-12-16' },
+    ],
+  })
+  const bytes = doc(record, { 'word/media/image1.png': 'unsupported' })
+  const storageId = await t.run((ctx) =>
+    ctx.storage.store(new Blob([Uint8Array.from(bytes)])),
+  )
+  const raw = {
+    storageId,
+    bytes: bytes.length,
+    digest: createHash('sha256').update(bytes).digest('hex'),
+    finalUrl: url,
+    contentType: DOCX,
+  }
+  await t.mutation(archive.acceptFetch, {
+    ...(await claimStage(t, generation, 'fetch')).ticket,
+    raw,
+  })
+  await t.action(
+    worker.process,
+    (await claimStage(t, generation, 'read')).ticket,
+  )
+  await t.run(async (ctx) => {
+    expect(await ctx.db.query('pipelineScans').unique()).toMatchObject({
+      held: 1,
+      pending: 0,
+    })
+    const listing = await ctx.db.query('pipelineListings').unique()
+    expect(listing?.lastProblem).toBe('incomplete_review')
+    expect(listing?.lastCompleteAt).toBeUndefined()
+    expect(await ctx.db.query('pipelineItems').first()).toBeNull()
+  })
 })

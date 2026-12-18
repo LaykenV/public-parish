@@ -1077,7 +1077,7 @@ export const bySlug = query({
       return {
         ...original,
         archive: {
-          state: 'review',
+          state: 'archive',
           publishedAt: receipt.publishedAt,
           notices: [],
         },

@@ -1,4 +1,9 @@
 import { listDocuments } from '../sources/adapters'
+import {
+  coastalCalendar,
+  emptyFuturePage,
+  unpublishedArchive,
+} from './coverage/annual'
 import type { ExtraSource } from './coverage/types'
 import {
   corroboratedErathDays,
@@ -59,6 +64,7 @@ export async function discoverListing(
     rows = []
     let firstFailure: unknown
     for (const year of years) {
+      const future = year > asOfDay.slice(0, 4)
       try {
         const page = await listDocuments(
           source,
@@ -67,16 +73,58 @@ export async function discoverListing(
           report,
           true,
         )
+        // A proposed budget can bear next year's fiscal label. Only a
+        // dated hearing or meeting on this archive establishes its year.
+        if (source.slug === 'plaquemines-port-budget') {
+          for (const row of page) {
+            const day = listingMeetingDay(source.slug, row, listing.label)
+            if (day) row.meetingDay = day
+          }
+        }
+        const repeated =
+          future &&
+          source.slug === 'cpra' &&
+          page.length > 0 &&
+          page.length === rows.length &&
+          page.every(
+            (file, i) =>
+              rows[i].url === file.url &&
+              rows[i].meetingDay === file.meetingDay,
+          )
+        rows.push(...page)
         // CPRA can serve the current archive under next year's URL with a 200.
         if (
           !page.some((row) =>
             (row.meetingDay ?? row.publishedDate)?.startsWith(year + '-'),
           )
         ) {
+          if (
+            future &&
+            !page.length &&
+            (await emptyFuturePage(source, listing, year))
+          )
+            continue
+          if (repeated) {
+            const upcoming = await coastalCalendar(
+              source,
+              listing,
+              year,
+              report,
+            )
+            if (upcoming) {
+              rows.push(...upcoming)
+              continue
+            }
+          }
           report('No dated records from the requested ' + year + ' archive.')
         }
-        rows.push(...page)
       } catch (error) {
+        if (
+          future &&
+          rows.length &&
+          (await unpublishedArchive(source, year, error))
+        )
+          continue
         firstFailure ??= error
         report('Could not read the ' + year + ' archive.')
       }

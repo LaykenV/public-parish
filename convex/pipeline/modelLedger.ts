@@ -18,13 +18,16 @@ import {
   lastAttempt,
   matchesJob,
   modelBudget,
+  peerAttempt,
 } from './modelCharges'
-import { modelAttemptState } from './modelSchema'
-import { getGeneration, owns } from './work'
+import type { ModelIntent } from './modelSchema'
+import { modelAttemptState, modelIntent } from './modelSchema'
+import { clampInt, getGeneration, owns } from './work'
 
 const PILOT_TOTAL = 5 * MICROS_PER_DOLLAR
 const PILOT_PACKET = MICROS_PER_DOLLAR / 2
 const DAY_MS = 86_400_000
+const REFERENCE_RE = /^[a-zA-Z0-9._/-]{4,128}$/
 
 function amount(value: number, max: number) {
   if (!Number.isSafeInteger(value) || value < 1 || value > max) {
@@ -39,7 +42,7 @@ export const authorize = internalMutation({
   args: {
     generation: v.string(),
     enabled: v.boolean(),
-    mode: v.optional(literals('pilot', 'backfill')),
+    mode: v.optional(literals('pilot', 'backfill', 'monitor')),
     expiresAt: v.optional(v.number()),
     totalMicros: v.optional(v.number()),
     packetMicros: v.optional(v.number()),
@@ -68,8 +71,8 @@ export const authorize = internalMutation({
     }
     const mode = args.mode ?? 'pilot'
     if (
-      mode === 'backfill' &&
-      (run.mode !== 'backfill' ||
+      mode !== 'pilot' &&
+      (run.mode !== (mode === 'monitor' ? 'shadow' : 'backfill') ||
         [
           args.expiresAt,
           args.totalMicros,
@@ -78,7 +81,9 @@ export const authorize = internalMutation({
           args.liveReserveMicros,
         ].includes(undefined))
     )
-      throw new Error('A backfill needs explicit limits and an expiration.')
+      throw new Error(
+        'A backfill or monitor needs a matching generation, explicit limits and an expiration.',
+      )
     const expiresAt = args.expiresAt ?? now + DAY_MS
     if (
       !Number.isSafeInteger(expiresAt) ||
@@ -125,8 +130,14 @@ export const bindReplay = internalMutation({
   args: { generation: v.string(), sourceGeneration: v.string() },
   returns: v.number(),
   handler: async (ctx, { generation, sourceGeneration }) => {
-    const target = await getGeneration(ctx, generation)
-    const source = await getGeneration(ctx, sourceGeneration)
+    const [target, source, prior] = await Promise.all([
+      getGeneration(ctx, generation),
+      getGeneration(ctx, sourceGeneration),
+      ctx.db
+        .query('pipelineModelReplays')
+        .withIndex('by_generation', (q) => q.eq('generation', generation))
+        .unique(),
+    ])
     if (
       target?.mode !== 'replay' ||
       target.state === 'sealed' ||
@@ -139,10 +150,6 @@ export const bindReplay = internalMutation({
         'Choose an offline replay and a paused or sealed comparison.',
       )
     }
-    const prior = await ctx.db
-      .query('pipelineModelReplays')
-      .withIndex('by_generation', (q) => q.eq('generation', generation))
-      .unique()
     if (prior && prior.sourceGeneration !== sourceGeneration)
       throw new Error('Replay is already bound.')
     if (prior) return prior.through
@@ -156,14 +163,15 @@ export const bindReplay = internalMutation({
   },
 })
 
-async function lookup(ctx: QueryCtx, generation: string, callKey: string) {
+async function lookup(ctx: QueryCtx, intent: ModelIntent) {
+  const { generation, callKey } = intent
   const own = await lastAttempt(ctx, generation, callKey)
-  if (own) return own
+  if (own && own.state !== 'retry' && own.state !== 'released') return own
   const binding = await ctx.db
     .query('pipelineModelReplays')
     .withIndex('by_generation', (q) => q.eq('generation', generation))
     .unique()
-  if (!binding) return null
+  if (!binding) return (await peerAttempt(ctx, intent, Date.now())) ?? own
   const original = await lastAttempt(ctx, binding.sourceGeneration, callKey)
   if (
     original?.state !== 'cached' ||
@@ -177,33 +185,34 @@ async function lookup(ctx: QueryCtx, generation: string, callKey: string) {
 // A repeated completion or a retry of the same job counts once per call.
 export const recordReuse = internalMutation({
   args: {
-    generation: v.string(),
-    jobId: v.id('pipelineJobs'),
-    claimToken: v.string(),
-    callKey: v.string(),
-    itemKey: v.string(),
-    versionKey: v.string(),
+    intent: modelIntent,
+    attemptId: v.id('pipelineModelAttempts'),
+    responseDigest: v.string(),
   },
   returns: v.boolean(),
-  handler: async (ctx, args) => {
-    const { generation, jobId, callKey } = args
+  handler: async (ctx, { intent, attemptId, responseDigest }) => {
+    const { generation, jobId, callKey } = intent
     const now = Date.now()
-    const active = await owns(ctx, args, 'model', now)
+    const active = await owns(ctx, intent, 'model', now)
     if (!active || active.run.generation !== generation) return false
-    const prior = await ctx.db
-      .query('pipelineModelUses')
-      .withIndex('by_jobId_and_callKey', (q) =>
-        q.eq('jobId', jobId).eq('callKey', callKey),
-      )
-      .unique()
-    const row = await lookup(ctx, generation, callKey)
+    const [prior, row] = await Promise.all([
+      ctx.db
+        .query('pipelineModelUses')
+        .withIndex('by_jobId_and_callKey', (q) =>
+          q.eq('jobId', jobId).eq('callKey', callKey),
+        )
+        .unique(),
+      lookup(ctx, intent),
+    ])
     if (
       row?.state !== 'cached' ||
+      row._id !== attemptId ||
+      row.responseDigest !== responseDigest ||
       row.sourceSlug !== active.job.sourceSlug ||
       !(await matchesJob(ctx, active.job, {
         ...row,
-        itemKey: args.itemKey,
-        versionKey: args.versionKey,
+        itemKey: intent.itemKey,
+        versionKey: intent.versionKey,
       }))
     )
       return false
@@ -246,6 +255,7 @@ const call = schema
   .doc('pipelineModelAttempts')
   .pick(
     '_id',
+    'generation',
     'state',
     'detail',
     'servedModel',
@@ -259,39 +269,27 @@ const call = schema
     'responseDigest',
   )
 export const latest = internalQuery({
-  args: { generation: v.string(), callKey: v.string() },
+  args: modelIntent,
   returns: v.union(v.null(), call),
   handler: async (ctx, args) => {
-    const row = await lookup(ctx, args.generation, args.callKey)
-    if (!row) return null
-    const {
-      _id,
-      state,
-      detail,
-      servedModel,
-      route,
-      requestedModel,
-      wireModel,
-      fingerprint,
-      evidenceDigest,
-      promptDigest,
-      responseJson,
-      responseDigest,
-    } = row
-    return {
-      _id,
-      state,
-      detail,
-      servedModel,
-      route,
-      requestedModel,
-      wireModel,
-      fingerprint,
-      evidenceDigest,
-      promptDigest,
-      responseJson,
-      responseDigest,
-    }
+    const row = await lookup(ctx, args)
+    return row
+      ? {
+          _id: row._id,
+          generation: row.generation,
+          state: row.state,
+          detail: row.detail,
+          servedModel: row.servedModel,
+          route: row.route,
+          requestedModel: row.requestedModel,
+          wireModel: row.wireModel,
+          fingerprint: row.fingerprint,
+          evidenceDigest: row.evidenceDigest,
+          promptDigest: row.promptDigest,
+          responseJson: row.responseJson,
+          responseDigest: row.responseDigest,
+        }
+      : null
   },
 })
 
@@ -315,32 +313,38 @@ export const status = internalQuery({
     more: v.boolean(),
   }),
   handler: async (ctx, { generation, state, limit = 10, cursor }) => {
-    const count = Math.min(25, Math.max(1, Math.floor(limit)))
-    const attempts = await ctx.db
-      .query('pipelineModelAttempts')
-      .withIndex('by_generation_and_state', (q) =>
-        q.eq('generation', generation).eq('state', state),
-      )
-      .paginate({ numItems: count, cursor: cursor ?? null })
-    return {
-      budget: await modelBudget(ctx, generation),
-      replay: await ctx.db
+    const count = clampInt(limit, 1, 25, 10)
+    const [attempts, budget, replay, stages, parishes] = await Promise.all([
+      ctx.db
+        .query('pipelineModelAttempts')
+        .withIndex('by_generation_and_state', (q) =>
+          q.eq('generation', generation).eq('state', state),
+        )
+        .paginate({ numItems: count, cursor: cursor ?? null }),
+      modelBudget(ctx, generation),
+      ctx.db
         .query('pipelineModelReplays')
         .withIndex('by_generation', (q) => q.eq('generation', generation))
         .unique(),
-      cursor: attempts.isDone ? null : attempts.continueCursor,
-      stages: await ctx.db
+      ctx.db
         .query('pipelineModelSpend')
         .withIndex('by_generation_and_kind_and_key', (q) =>
           q.eq('generation', generation).eq('kind', 'stage'),
         )
         .take(4),
-      parishes: await ctx.db
+      ctx.db
         .query('pipelineModelSpend')
         .withIndex('by_generation_and_kind_and_key', (q) =>
           q.eq('generation', generation).eq('kind', 'parish'),
         )
         .take(65),
+    ])
+    return {
+      budget,
+      replay,
+      cursor: attempts.isDone ? null : attempts.continueCursor,
+      stages,
+      parishes,
       attempts: attempts.page.map(
         ({ claimToken: _token, responseJson: _json, ...summary }) => summary,
       ),
@@ -359,14 +363,16 @@ export const holdExpired = internalMutation({
       .withIndex('by_state_and_expiresAt', (q) =>
         q.eq('state', 'in_flight').lte('expiresAt', now),
       )
-      .take(Math.min(50, Math.max(1, Math.floor(limit))))
-    for (const attempt of rows) {
-      await ctx.db.patch('pipelineModelAttempts', attempt._id, {
-        state: 'uncertain',
-        detail:
-          'The worker stopped before settlement. Check provider usage before retrying.',
-      })
-    }
+      .take(clampInt(limit, 1, 50, 25))
+    await Promise.all(
+      rows.map((attempt) =>
+        ctx.db.patch('pipelineModelAttempts', attempt._id, {
+          state: 'uncertain',
+          detail:
+            'The worker stopped before settlement. Check provider usage before retrying.',
+        }),
+      ),
+    )
     return rows.length
   },
 })
@@ -383,7 +389,7 @@ export const resolve = internalMutation({
   },
   returns: v.null(),
   handler: async (ctx, { attemptId, reference, decision, confirmedMicros }) => {
-    if (!/^[a-zA-Z0-9._/-]{4,128}$/.test(reference)) {
+    if (!REFERENCE_RE.test(reference)) {
       throw new Error(
         'Use an invoice or incident reference without personal data.',
       )

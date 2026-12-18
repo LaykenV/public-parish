@@ -41,16 +41,40 @@ function commission(record: LocalRecord) {
 // sentences from these minutes and check the surrounding motion as well.
 const exception =
   /\b(?:except|excluding|excluded|unless|if|not|previously|prior|instead|only|condition(?:al|ally)?|contingent|partial(?:ly)?|deferred|delayed|reconsidered|revisited|subject to|with (?:a |the )?(?:change|amendment|exception|reduction))\b/i
+const BEFORE_OK_RE = /(?:without objection,|advised)$/
+const AFTER_EXCEPT_RE = /^(?:except|excluding|subject to|however|but|unless|if)\b/i
+const CASE_ID_RE = /^[LS]\d{2}-\d{3}[A-Z]?$/
+const ITEM_NUM_RE = /^[1-9]\d{0,2}$/
+const AGENDA_ITEM_HEAD_RE = /^\d{1,3}\. [LS]\d{2}-\d{3}[A-Z]? - /gm
+const SECONDED_NO_OBJ_RE =
+  /^The motion was seconded by [A-Za-z ]+, and without objection,$/
+const MOVED_APPROVED_RE =
+  /^[A-Za-z ]+ moved approval, seconded by [A-Za-z ]+, and without objection,$/
+const ELECTIONS_LABEL_RE =
+  /^LOCAL GOVERNMENTAL UNITS - ELECTIONS \([A-Z]+ \d{1,2}, 20\d{2}\)$/
+const RANGE_MOTION_RE =
+  /^(?:[A-Za-z ]+ was recused from Items? [0-9, and]+\. )?[A-Za-z ]+ moved approval, seconded by [A-Za-z ]+, and without objection,$/
+const CERT_CASE_RE = /^\d{6}$/
+const CERT_SEAL_RE = /\(SEAL\) \/s\/ [A-Za-z .]+$/
+const CERT_PROJECT_RE = /^\d{6} \d{2}-[A-Z0-9]{3} /
+const PROPOSAL_HEAD_RE = /^Proposal:\s*([^\n]+)$/gm
+const PROPOSAL_HEADER_RE =
+  /^Proposal:[^\n]+\nParish(\(es\))?:[ \t]*([^\n]+)\n(?:Route\(s\):[^\n]+\n)?Description:([^\n]+)/
+const PROPOSAL_DISQUAL_RE =
+  /\b(?:rejected|withdrawn|cancelled|no apparent low bidder)\b/i
+const LETTING_ID_RE = /^H\.\d{6}\.\d+$/
+const LOW_BIDDER_RE = /^Low Bidder:([^\n]+)\nAmount:(\$[\d,]+\.\d{2})$/gm
+const RANKED_FIRST_RE =
+  /^Rank License Bidder Construction Bid\n1 \d+ ([^\n]+) (\$[\d,]+\.\d{2})$/m
+
 function disposition(p: Passage) {
   const before = compact(p.primary.slice(0, p.offset))
   const after = compact(p.primary.slice(endOf(p)))
   const sentence = before.split('. ').at(-1) ?? ''
   return (
-    (!before ||
-      before.endsWith('.') ||
-      /(?:without objection,|advised)$/.test(before)) &&
+    (!before || before.endsWith('.') || BEFORE_OK_RE.test(before)) &&
     !exception.test(sentence) &&
-    !/^(?:except|excluding|subject to|however|but|unless|if)\b/i.test(after)
+    !AFTER_EXCEPT_RE.test(after)
   )
 }
 
@@ -62,6 +86,8 @@ function matchAgenda(
   effect: Passage,
 ): Match | null {
   const { match } = request
+  const minutesOpening = compact(minutes.opening)
+  const agendaOpening = compact(agenda.opening)
   if (
     (match.kind !== 'case' && match.kind !== 'agenda') ||
     !commission(minutes) ||
@@ -69,20 +95,20 @@ function matchAgenda(
     minutes.recordKind !== 'minutes' ||
     agenda.recordKind !== 'agenda' ||
     !['proposed', 'scheduled'].includes(agenda.action) ||
-    !compact(minutes.opening)
+    !minutesOpening
       .replace(/^Page 1 of \d+ /, '')
       .startsWith('MINUTES STATE BOND COMMISSION ' + printed(minutes) + ' ') ||
-    !compact(agenda.opening)
+    !agendaOpening
       .replace(/^1 /, '')
       .startsWith(
         'FINAL AGENDA STATE BOND COMMISSION ' + printed(agenda) + ' ',
       ) ||
-    !/^[LS]\d{2}-\d{3}[A-Z]?$/.test(match.caseId) ||
-    !disposition(vote)
+    !CASE_ID_RE.test(match.caseId) ||
+    !disposition(vote) ||
+    !ITEM_NUM_RE.test(agenda.label)
   )
     return null
   const item = Number(agenda.label)
-  if (!/^[1-9]\d{0,2}$/.test(agenda.label)) return null
   const prefix = agenda.label + '. ' + match.caseId + ' - '
   const heading = one(
     agenda,
@@ -90,8 +116,7 @@ function matchAgenda(
   )
   if (
     !heading ||
-    [...heading.primary.matchAll(/^\d{1,3}\. [LS]\d{2}-\d{3}[A-Z]? - /gm)]
-      .length !== 1
+    [...heading.primary.matchAll(AGENDA_ITEM_HEAD_RE)].length !== 1
   )
     return null
   const raw = agendaPlace(request, effect, heading)
@@ -135,7 +160,7 @@ function matchAgenda(
       !compact(vote.primary.slice(0, condition.offset)).includes(
         'synopsis on Item ' + item + ', ' + name + '.',
       ) ||
-      !/^The motion was seconded by [A-Za-z ]+, and without objection,$/.test(
+      !SECONDED_NO_OBJ_RE.test(
         compact(vote.primary.slice(endOf(condition), vote.offset)),
       ) ||
       !compact(effect.primary.slice(0, work.offset)).endsWith(
@@ -146,12 +171,7 @@ function matchAgenda(
     return {
       raw: site,
       bridge: [condition, work],
-      reason:
-        'The commission required a financing commitment letter for the site work in item ' +
-        item +
-        ' (' +
-        match.caseId +
-        ').',
+      reason: `The commission required a financing commitment letter for the site work in item ${item} (${match.caseId}).`,
     }
   }
   if (!raw) return null
@@ -171,7 +191,7 @@ function matchAgenda(
       ) ||
       first > item ||
       last < item ||
-      !compact(minutes.opening).includes(
+      !minutesOpening.includes(
         'The items listed on the Agenda are incorporated and considered to be a part of the minutes herein.',
       )
     )
@@ -191,13 +211,7 @@ function matchAgenda(
         const parts = before.split(
           'synopsis on ' + subject + ', ' + name + '. ',
         )
-        if (
-          parts.length !== 2 ||
-          !/^[A-Za-z ]+ moved approval, seconded by [A-Za-z ]+, and without objection,$/.test(
-            parts[1],
-          )
-        )
-          return null
+        if (parts.length !== 2 || !MOVED_APPROVED_RE.test(parts[1])) return null
       }
     } else {
       const range = 'Items ' + first + ' through ' + last
@@ -223,13 +237,9 @@ function matchAgenda(
         .toUpperCase()
       const motion = compact(vote.primary.slice(endOf(scope), vote.offset))
       if (
-        !compact(agenda.opening).includes(label) ||
-        !/^LOCAL GOVERNMENTAL UNITS - ELECTIONS \([A-Z]+ \d{1,2}, 20\d{2}\)$/.test(
-          label,
-        ) ||
-        !/^(?:[A-Za-z ]+ was recused from Items? [0-9, and]+\. )?[A-Za-z ]+ moved approval, seconded by [A-Za-z ]+, and without objection,$/.test(
-          motion,
-        ) ||
+        !agendaOpening.includes(label) ||
+        !ELECTIONS_LABEL_RE.test(label) ||
+        !RANGE_MOTION_RE.test(motion) ||
         exception.test(motion)
       )
         return null
@@ -239,12 +249,7 @@ function matchAgenda(
   return {
     raw,
     bridge,
-    reason:
-      'The meeting agenda identifies this parish in item ' +
-      item +
-      ' (' +
-      match.caseId +
-      ').',
+    reason: `The meeting agenda identifies this parish in item ${item} (${match.caseId}).`,
   }
 }
 
@@ -259,13 +264,10 @@ function certificate(
     !commission(record) ||
     record.action !== 'approved' ||
     record.recordKind !== 'other' ||
-    !/^\d{6}$/.test(caseId)
+    !CERT_CASE_RE.test(caseId)
   )
     return null
   const head = compact(decision.primary)
-  const opening = 'Certificate I, '
-  const certification =
-    'Director/Secretary, State Bond Commission, do hereby certify that '
   const date = printed(record)
   const credit =
     'lines of credit are hereby granted and approved at its meeting on ' + date
@@ -277,15 +279,15 @@ function certificate(
     ? 'a ' + rescind + ', for the project'
     : credit + ', for each of the Priority 2 projects'
   if (
-    !head.startsWith(opening) ||
+    !head.startsWith('Certificate I, ') ||
     (!cut && words(decision) !== credit) ||
     !head.includes(
-      certification +
+      'Director/Secretary, State Bond Commission, do hereby certify that ' +
         grant +
         ' described on Exhibit A attached hereto, identified herewith and made a part hereof' +
         (cut ? '.' : ','),
     ) ||
-    !/\(SEAL\) \/s\/ [A-Za-z .]+$/.test(head)
+    !CERT_SEAL_RE.test(head)
   )
     return null
   const exhibit = compact(effect.primary)
@@ -301,17 +303,14 @@ function certificate(
     )
   )
     return null
-  const project = one(record, (p) => /^\d{6} \d{2}-[A-Z0-9]{3} /.test(words(p)))
+  const project = one(record, (p) => CERT_PROJECT_RE.test(words(p)))
   if (!project) return null
   const raw = projectPlace(place, effect, project, caseId)
   return raw
     ? {
         raw,
         bridge: project === effect ? [] : [project],
-        reason:
-          'The commission lists this parish for project ' +
-          caseId +
-          ' in Exhibit A.',
+        reason: `The commission lists this parish for project ${caseId} in Exhibit A.`,
       }
     : null
 }
@@ -320,7 +319,7 @@ function certificate(
 // named proposal, then compare the first ranked bidder on the detail page.
 function proposal(p: Passage, id: string, detail: boolean) {
   const text = p.primary
-  const heads = [...text.matchAll(/^Proposal:\s*([^\n]+)$/gm)]
+  const heads = [...text.matchAll(PROPOSAL_HEAD_RE)]
   const index = heads.findIndex((h) => h[1] === id)
   if (
     index < 0 ||
@@ -331,15 +330,12 @@ function proposal(p: Passage, id: string, detail: boolean) {
     return null
   const end = heads.at(index + 1)?.index ?? text.length
   const row = text.slice(p.offset, end)
-  const header =
-    /^Proposal:[^\n]+\nParish(\(es\))?:[ \t]*([^\n]+)\n(?:Route\(s\):[^\n]+\n)?Description:([^\n]+)/.exec(
-      row,
-    )
+  const header = PROPOSAL_HEADER_RE.exec(row)
   if (
     !header ||
     Boolean(header[1]) === detail ||
     words(p) !== compact(header[0]) ||
-    /\b(?:rejected|withdrawn|cancelled|no apparent low bidder)\b/i.test(row)
+    PROPOSAL_DISQUAL_RE.test(row)
   )
     return null
   const start = p.offset + row.indexOf(':', row.indexOf('\n')) + 1
@@ -361,7 +357,7 @@ function letting(
 ): Match | null {
   if (
     place.role !== 'site' ||
-    !/^H\.\d{6}\.\d+$/.test(id) ||
+    !LETTING_ID_RE.test(id) ||
     ![bids, detail].every(
       (r) =>
         r.sourceSlug === 'dotd-lettings' &&
@@ -373,14 +369,10 @@ function letting(
   const [year, month, day] = bids.day.split('-')
   const root = 'https://wwwapps.dotd.la.gov/engineering/lettings/bidstabs/'
   const date = year + month + day
-  const banner =
-    'Bid Tabulations for the Letting of ' +
-    [month, day, year].join('/') +
-    ' LA DOTD Headquarters\n'
+  const banner = `Bid Tabulations for the Letting of ${month}/${day}/${year} LA DOTD Headquarters\n`
   if (
     bids.url !== root + 'bthq' + date + '.aspx' ||
-    detail.url !==
-      root + 'tabulations/btitems.aspx?LetId=' + date + '&propid=' + id ||
+    detail.url !== `${root}tabulations/btitems.aspx?LetId=${date}&propid=${id}` ||
     !low.primary.includes(banner) ||
     !effect.primary.includes(banner)
   )
@@ -404,16 +396,9 @@ function letting(
       compact(effect.primary.slice(local.start, local.fieldEnd))
   )
     return null
-  const winner = [
-    ...summary.row.matchAll(
-      /^Low Bidder:([^\n]+)\nAmount:(\$[\d,]+\.\d{2})$/gm,
-    ),
-  ]
+  const winner = [...summary.row.matchAll(LOW_BIDDER_RE)]
   if (winner.length !== 1 || words(low) !== compact(winner[0][0])) return null
-  const ranked =
-    /^Rank License Bidder Construction Bid\n1 \d+ ([^\n]+) (\$[\d,]+\.\d{2})$/m.exec(
-      local.row,
-    )
+  const ranked = RANKED_FIRST_RE.exec(local.row)
   if (!ranked || ranked[1] !== winner[0][1] || ranked[2] !== winner[0][2])
     return null
   const first = one(
@@ -430,10 +415,7 @@ function letting(
     ? {
         raw,
         bridge: [header, first],
-        reason:
-          'DOTD lists this parish for proposal ' +
-          id +
-          '. The record shows a low bid.',
+        reason: `DOTD lists this parish for proposal ${id}. The record shows a low bid.`,
       }
     : null
 }

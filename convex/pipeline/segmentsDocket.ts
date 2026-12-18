@@ -6,12 +6,26 @@ import type { Boundary, PacketPage, PacketSpan } from './segments'
 // denote new Commission votes. Keep the printed caption with each section.
 const hearingSection =
   /^(?:Procedural History|Pre-Filed Direct Testimony|Contested Issues|Hearing|Post-Hearing Briefing Schedule|Conclusion)$/gm
+const LPSC_SOURCE_RE = /^lpsc-[a-z]-\d{5}$/
+const ALJ_REPORT_RE =
+  /^REPORT OF PROCEEDINGS\s+BY THE ADMINISTRATIVE LAW JUDGE$/im
+const CAPTION_RE =
+  /\b(?:DOCKET|ORDER) (?:NO\.?|NUMBER)[: ]+\s*\b[A-Z]-\d{5}(?:-[A-Z])?\b/i
+const BEFORE_THE_RE = /\bBEFORE THE\b/i
+const LPSC_TITLE_RE = /LOUISIANA PUBLIC SERVICE COMMISSION/i
+const FILING_RE =
+  /^(?:MOTION FOR APPROVAL OF SETTLEMENT[^\n]{0,90}|NOTICE OF SETTLEMENT|ORDER NUMBER [A-Z]-\d{5}(?:-[A-Z])?)$/im
+const EXHIBIT_MAIN_RE =
+  /^(?:FINAL STIPULATED SETTLEMENT TERM SHEET|ATTACHMENT [1-9]|Attachment [1-9] to the Final Stipulated Settlement Term Sheet[^\n]{0,100})$/m
+const EXHIBIT_ALT_RE =
+  /^(?:Exhibit [A-Z](?:\s*[-–]\s*Final Stipulated Settlement)?|CERTIFICATE OF SERVICE|Service List for [A-Z]-\d{5})/i
+const EXHIBIT_PREFIX_RE = /^Exhibit /i
 
 export function docketOutline(
   pages: PacketPage[],
   source: string,
 ): Boundary[] | null {
-  if (!/^lpsc-[a-z]-\d{5}$/.test(source)) return null
+  if (!LPSC_SOURCE_RE.test(source)) return null
   const cuts: Boundary[] = []
   let caption: PacketSpan | undefined
   let heading = '',
@@ -38,15 +52,9 @@ export function docketOutline(
       continue
     }
     const top = text.slice(0, 600)
-    const report =
-      /^REPORT OF PROCEEDINGS\s+BY THE ADMINISTRATIVE LAW JUDGE$/im.test(top)
-    const captionText =
-      /\b(?:DOCKET|ORDER) (?:NO\.?|NUMBER)[: ]+\s*\b[A-Z]-\d{5}(?:-[A-Z])?\b/i.exec(
-        top,
-      )
-    const captioned =
-      /\bBEFORE THE\b/i.test(top) &&
-      /LOUISIANA PUBLIC SERVICE COMMISSION/i.test(top)
+    const report = ALJ_REPORT_RE.test(top)
+    const captionText = CAPTION_RE.exec(top)
+    const captioned = BEFORE_THE_RE.test(top) && LPSC_TITLE_RE.test(top)
     if (report || captioned || !heading) {
       inReport = report
       if (captionText) {
@@ -58,17 +66,9 @@ export function docketOutline(
         }
       }
     }
-    const filing =
-      /^(?:MOTION FOR APPROVAL OF SETTLEMENT[^\n]{0,90}|NOTICE OF SETTLEMENT|ORDER NUMBER [A-Z]-\d{5}(?:-[A-Z])?)$/im.exec(
-        top,
-      )
+    const filing = FILING_RE.exec(top)
     const exhibit =
-      /^(?:FINAL STIPULATED SETTLEMENT TERM SHEET|ATTACHMENT [1-9]|Attachment [1-9] to the Final Stipulated Settlement Term Sheet[^\n]{0,100})$/m.exec(
-        top,
-      )?.[0] ??
-      /^(?:Exhibit [A-Z](?:\s*[-–]\s*Final Stipulated Settlement)?|CERTIFICATE OF SERVICE|Service List for [A-Z]-\d{5})/i.exec(
-        top,
-      )?.[0]
+      EXHIBIT_MAIN_RE.exec(top)?.[0] ?? EXHIBIT_ALT_RE.exec(top)?.[0]
     if (report) {
       add(number, 0, 'Report of Proceedings', 'item')
     } else if (filing) {
@@ -81,7 +81,7 @@ export function docketOutline(
         heading !== exhibit &&
         !(
           heading === 'FINAL STIPULATED SETTLEMENT TERM SHEET' &&
-          /^Exhibit /i.test(exhibit)
+          EXHIBIT_PREFIX_RE.test(exhibit)
         )
       ) {
         add(number, 0, exhibit)

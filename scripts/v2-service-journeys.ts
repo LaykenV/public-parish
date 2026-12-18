@@ -1,7 +1,7 @@
 import { chicagoDay } from '../src/lib/chicago-day'
 import { day, hour, instant, monthOf, proved, text } from './v2-service-ledger'
 import type { Citation, Journey, Target, Trial } from './v2-service-ledger'
-import type { Report } from './v2-service-metrics'
+import type { Report } from './v2-service'
 
 function matches(t: Target, c?: Citation) {
   return (
@@ -21,13 +21,14 @@ export function journey(
   posted: number,
   now: number,
   deadline = NaN,
+  isProved = proved,
 ) {
   const observed = instant(trace?.observedAt)
   const confirmedAt = instant(trace?.confirmedAt)
   const visible = instant(trace?.visibleAt)
   const recorded =
     !!trace &&
-    proved(trace.proof) &&
+    isProved(trace.proof) &&
     observed <= now &&
     (!Number.isFinite(posted) || observed >= posted)
   const confirmed =
@@ -139,18 +140,32 @@ export function scoreTrial(
   const post = instant(agency?.postedAt, true)
   const posted = t.postedAt
     ? instant(t.postedAt, true)
-    : proved(agency?.proof)
+    : report.isProved(agency?.proof)
       ? post
       : NaN
-  const deadline = proved(agency?.proof)
+  const deadline = report.isProved(agency?.proof)
     ? instant(agency?.deadlineAt, true)
     : NaN
-  const baseline = journey(t, trial?.baseline, posted, now, deadline)
-  const candidate = journey(t, trial?.candidate, posted, now, deadline)
+  const baseline = journey(
+    t,
+    trial?.baseline,
+    posted,
+    now,
+    deadline,
+    report.isProved,
+  )
+  const candidate = journey(
+    t,
+    trial?.candidate,
+    posted,
+    now,
+    deadline,
+    report.isProved,
+  )
   const { blockers } = report
   if (
     agency &&
-    (!proved(agency.proof) ||
+    (!report.isProved(agency.proof) ||
       (agency.postedAt !== undefined &&
         (!Number.isFinite(post) || post !== posted)) ||
       (agency.accessibleAt !== undefined &&
@@ -185,7 +200,7 @@ export function countTrial(
   const r = at(t.parish, t.date.slice(0, 7))
   const known = Number.isFinite(posted)
   const trace = trial?.candidate
-  const measured = proved(trace?.proof, true)
+  const measured = report.isProved(trace?.proof, true)
   r.add('targets')
   r.add(pinned ? 'sampleTargets' : 'extras')
   r.measure('postingTimes', known)
@@ -210,7 +225,7 @@ export function countTrial(
     blockers.add(t.id + ': incomplete or incorrect candidate journey')
   if (
     !known &&
-    !(proved(trial?.agency?.proof) && text(trial?.agency?.unknownReason))
+    !(report.isProved(trial?.agency?.proof) && text(trial?.agency?.unknownReason))
   )
     blockers.add(t.id + ': posting time not accounted for')
   r.measure('confirmed', c.confirmed)
@@ -302,7 +317,7 @@ export function countTrial(
   const meter = at(t.parish, known ? monthOf(posted) : t.date.slice(0, 7))
   if (
     !measured ||
-    !proved(trial?.agency?.proof, true) ||
+    !report.isProved(trial?.agency?.proof, true) ||
     !Number.isFinite(deadline)
   )
     blockers.add(t.id + ': missing live notice clock')
@@ -318,7 +333,7 @@ export function countTrial(
         'advance24h',
         measured && c.found && deadline - c.visible >= day,
       )
-    if (!onTime && !proved(trial?.investigation, true))
+    if (!onTime && !report.isProved(trial?.investigation, true))
       blockers.add(t.id + ': investigate missed notice')
   }
   meter.measure('beforeDeadline', measured && c.found && c.visible < deadline)
@@ -343,7 +358,7 @@ function countOutcome(
   if (deadline > now) {
     const due = instant(check?.nextCheckAt)
     if (
-      !proved(check?.proof, true) ||
+      !report.isProved(check?.proof, true) ||
       check?.status !== 'scheduled' ||
       !(due >= deadline) ||
       chicagoDay(due) > tomorrow
@@ -353,7 +368,7 @@ function countOutcome(
   }
   const valid =
     !!check &&
-    proved(check.proof, true) &&
+    report.isProved(check.proof, true) &&
     at >= deadline &&
     at <= now &&
     chicagoDay(at) <= tomorrow &&
@@ -387,7 +402,9 @@ function countOutcome(
     result.target.body === t.body &&
     result.target.date >= t.date
   const clock =
-    proved(check.proof, true) && accessible >= deadline && accessible <= now
+    report.isProved(check.proof, true) &&
+    accessible >= deadline &&
+    accessible <= now
   const held =
     clock && explained && hold >= accessible && hold - accessible <= day
   if (check.resultId && !linked) {
@@ -430,7 +447,7 @@ export function standaloneResults(
       t,
       row,
       accessible,
-      proved(trial?.agency?.proof, true),
+      report.isProved(trial?.agency?.proof, true),
       false,
       report,
     )
@@ -449,7 +466,7 @@ function update(
     clock &&
     !!result &&
     result.candidate.found &&
-    proved(result.trial?.candidate?.proof, true) &&
+    report.isProved(result.trial?.candidate?.proof, true) &&
     result.candidate.observed >= accessible &&
     result.candidate.visible - accessible <= day
   const updates = report.at(

@@ -57,6 +57,7 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
   const display = receiptDisplay(receipt, today)
   const archived = receipt.decision?.archived || !!receipt.archive
   const reviewing =
+    receipt.decision?.underReview ||
     receipt.archive?.state === 'review' ||
     receipt.archive?.state === 'revoked' ||
     !!receipt.archive?.notices.length
@@ -86,6 +87,12 @@ function ReceiptBody({ receipt }: { receipt: PublicReceipt }) {
         <BackLink />
         <Bookmark slug={receipt.slug} />
       </div>
+      {receipt.decision?.underReview && (
+        <p className="mb-3 text-alert">
+          We found conflicting records for this decision. The earlier report
+          below is under review.
+        </p>
+      )}
       {receipt.archive && <ArchiveNotice archive={receipt.archive} />}
       {reviewing && <p className="receipt-stamp mb-2">Original report</p>}
       <Stamp

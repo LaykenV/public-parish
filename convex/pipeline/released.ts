@@ -3,6 +3,9 @@
 import type { Doc } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
 import type { JurisdictionSlug, ReceiptCategory } from '../validators'
+import { clampInt } from './work'
+
+const DECISION_SLUG_RE = /^decision-[0-9a-f]{64}$/
 
 export type Publication = Doc<'pipelinePublications'>
 export type Placement = Doc<'pipelinePlacements'>
@@ -58,7 +61,23 @@ export async function releasedMatter(ctx: QueryCtx, matterKey: string) {
 export async function previousPublication(ctx: QueryCtx, slug: string) {
   // Only a previously activated release can have a shared link. Never
   // resolve a private staging row, even for a guessed valid slug.
-  if (!/^decision-[0-9a-f]{64}$/.test(slug)) return null
+  if (!DECISION_SLUG_RE.test(slug)) return null
+  // Removing a question introduced by a live update must not uncover
+  // a different edition with the same slug. A full rollback changes the
+  // generation and restores its own link policy.
+  const generation = await activeGeneration(ctx)
+  if (generation) {
+    const removed = await ctx.db
+      .query('pipelineUpdateReverts')
+      .withIndex('by_generation_and_matterKey', (q) =>
+        q
+          .eq('generation', generation)
+          .eq('matterKey', slug.slice('decision-'.length)),
+      )
+      .order('desc')
+      .first()
+    if (removed && !removed.restoredId) return null
+  }
   const entries = await ctx.db
     .query('pipelinePublications')
     .withIndex('by_slug', (q) => q.eq('slug', slug))
@@ -88,9 +107,11 @@ export async function materialize(
   generation: string,
   hits: Placement[],
 ) {
-  const results: Publication[] = []
-  for (const hit of hits) {
-    const row = await ctx.db.get('pipelinePublications', hit.publicationId)
+  const rows = await Promise.all(
+    hits.map((hit) => ctx.db.get('pipelinePublications', hit.publicationId)),
+  )
+  return hits.map((hit, i) => {
+    const row = rows[i]
     if (!row || row.generation !== generation || row.decision.archived)
       throw new Error('Public index mismatch.')
     const decision =
@@ -102,12 +123,11 @@ export async function materialize(
             localSupport: hit.support,
           }
         : row.decision
-    results.push({ ...row, decision })
-  }
-  return results
+    return { ...row, decision }
+  })
 }
 const bounded = (n: number) =>
-  Number.isSafeInteger(n) ? Math.max(1, Math.min(120, n)) : 10
+  Number.isSafeInteger(n) ? clampInt(n, 1, 120) : 10
 export async function releasedSearch(
   ctx: QueryCtx,
   generation: string,

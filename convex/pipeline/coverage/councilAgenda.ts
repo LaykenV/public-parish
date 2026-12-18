@@ -1,8 +1,16 @@
 import { documentLinks } from '../../sources/adapters'
 import { sourceConfig } from '../../sources/registry'
 import { isCalendarDay } from '../../../src/lib/chicago-day'
-import { readListing } from './riverFetch'
+import { readListing } from './shared'
 import type { ExtraSource, BodyCheck } from './types'
+
+const UPCOMING_LINK = / Council Agenda\s*\(Upcoming\)\s*$/i
+const VIEW_DOC_PATH = /^\/OBCouncil\/ViewDocument\.aspx$/i
+const DOC_ID_RE = /^\d{1,12}$/
+const HEADING_RE =
+  /\b(?:REGULAR|SPECIAL) MEETING LAFAYETTE (PARISH|CITY) COUNCIL .{1,260}?\b([A-Z]+DAY), ([A-Z]+) (\d{1,2}),? (20\d{2})\s+[\d:]+\s*[AP]\.?M\.?\s+AGENDA\b/
+const MEASURE_CODE = /^\s*\d{1,3}\.\s+([CPJ])[OR]-\d{3}-20\d{2}\b/gim
+const WHITESPACE = /\s+/g
 
 const council = sourceConfig('lafayette-parish')!
 const slug = 'lafayette-upcoming'
@@ -18,19 +26,16 @@ export const sources: ExtraSource[] = [
       const page = await readListing(source, source.rootUrl)
       // Use the ID on the council page. It can keep the same link as a new
       // agenda replaces the prior one, so the version digest is essential.
-      const links = documentLinks(
-        page,
-        source.rootUrl,
-        / Council Agenda\s*\(Upcoming\)\s*$/i,
-        ['apps.lafayettela.gov'],
-      )
+      const links = documentLinks(page, source.rootUrl, UPCOMING_LINK, [
+        'apps.lafayettela.gov',
+      ])
       const records = links.flatMap((link) => {
         const u = new URL(link.url)
         const id = u.searchParams.get('docID')
         if (
-          !/^\/OBCouncil\/ViewDocument\.aspx$/i.test(u.pathname) ||
+          !VIEW_DOC_PATH.test(u.pathname) ||
           !id ||
-          !/^\d{1,12}$/.test(id) ||
+          !DOC_ID_RE.test(id) ||
           u.searchParams.size !== 1
         ) {
           report('Unrecognized council agenda link.')
@@ -82,11 +87,11 @@ const weekdays =
 export function combinedMeetingDay(pages: ReadonlyArray<{ text: string }>) {
   const days = new Map<string, string>()
   for (const page of pages) {
-    const header = page.text.slice(0, 1200).toUpperCase().replace(/\s+/g, ' ')
-    const m =
-      /\b(?:REGULAR|SPECIAL) MEETING LAFAYETTE (PARISH|CITY) COUNCIL .{1,260}?\b([A-Z]+DAY), ([A-Z]+) (\d{1,2}),? (20\d{2})\s+[\d:]+\s*[AP]\.?M\.?\s+AGENDA\b/.exec(
-        header,
-      )
+    const header = page.text
+      .slice(0, 1200)
+      .toUpperCase()
+      .replace(WHITESPACE, ' ')
+    const m = HEADING_RE.exec(header)
     if (!m) continue
     const day = [
       m[5],
@@ -108,9 +113,7 @@ export function councilItemBody(
 ) {
   if (sourceSlug !== slug) return bodyKey
   const codes = new Set(
-    [...primary.matchAll(/^\s*\d{1,3}\.\s+([CPJ])[OR]-\d{3}-20\d{2}\b/gim)].map(
-      (m) => m[1].toUpperCase(),
-    ),
+    [...primary.matchAll(MEASURE_CODE)].map((m) => m[1].toUpperCase()),
   )
   if (codes.size !== 1) return bodyKey
   if (codes.has('C')) return 'lafayette-city'

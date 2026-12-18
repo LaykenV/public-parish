@@ -1,5 +1,8 @@
 // @vitest-environment node
-import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { fixtures } from '../../scripts/v2-read-fixtures'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { internal } from '../_generated/api'
@@ -8,6 +11,8 @@ import {
   GEMINI_DECISIONS_URL,
   OPENROUTER_CHAT_URL,
 } from '../ai/chatCompletions'
+import { enforceHeatBand } from '../receipts/heat'
+import { reviewedFields } from '../receipts/pipeline'
 import {
   cleanDraft,
   supportedReview,
@@ -18,12 +23,21 @@ import { modules } from '../test.setup'
 import { LEASE_MS, MAX_ATTEMPTS } from './work'
 import { configuration } from './catalog'
 import {
+  archiveOnlyReason,
   authority,
+  isPaidExtractionSelection,
   officialKey,
   sameListingContext,
   selectForBackfill,
+  shouldForceExtract,
   toDiscovery,
 } from './policy'
+import { bindingDigest } from './modelCharges'
+import {
+  chatResponse,
+  decisionResponse,
+  storeTextRaw,
+} from './testHelpers.fixture'
 
 const pipe = internal.pipeline
 const generation = 'private-pilot'
@@ -51,18 +65,12 @@ function setup() {
   const step = () => t.action(pipe.worker.step, args)
   const next = () => t.mutation(pipe.queue.claimNext, args)
   const stage = async (text: string, rawDigest?: string) => {
-    const storageId = await t.run((ctx) => ctx.storage.store(new Blob([text])))
+    const raw = await storeTextRaw(t, text, url)
     return t.mutation(pipe.archive.stage, {
       generation,
       listingKey,
       document,
-      raw: {
-        storageId,
-        digest: rawDigest ?? createHash('sha256').update(text).digest('hex'),
-        bytes: Buffer.byteLength(text),
-        contentType: 'text/plain',
-        finalUrl: url,
-      },
+      raw: rawDigest ? { ...raw, digest: rawDigest } : raw,
     })
   }
   const inspect = () =>
@@ -199,6 +207,100 @@ describe('backfill selection and identity', () => {
 })
 
 describe('durable private worker', () => {
+  test.runIf(process.env.RUN_V2_ST_BERNARD === '1')(
+    'St. Bernard archives 13 blank forms and queues both hearings after the last scan is read',
+    async () => {
+      const { t, start, step, inspect } = setup()
+      const fixture = fixtures.stBernard
+      const file = join(homedir(), '.cache/public-parish-v2/read', fixture.name)
+      const bytes = readFileSync(file)
+      await start('backfill', [fixture.sourceSlug])
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          async () =>
+            new Response(bytes, {
+              headers: { 'Content-Type': 'application/pdf' },
+            }),
+        ),
+      )
+      await t.mutation(pipe.archive.stage, {
+        generation,
+        listingKey: fixture.sourceSlug + ':0',
+        document: {
+          url: fixture.url,
+          title: 'Council meeting agenda for December 15th, 2026 (PDF).',
+          recordKind: 'agenda',
+          meetingDay: '2026-12-15',
+          postedDay: '2026-12-10',
+        },
+      })
+      await step()
+      await step()
+      const before = await inspect()
+      expect(before.versions[0]?.digest, JSON.stringify(before.jobs)).toBe(
+        fixture.digest,
+      )
+      expect(before.readings[0]?.complete).toBe(false)
+      expect(before.jobs.filter((j) => j.stage === 'model')).toHaveLength(0)
+      const read = before.jobs.find((j) => j.stage === 'read')!
+      const ocrStorageId = await t.run((ctx) =>
+        ctx.storage.store(new Blob([readFileSync(file + '.ocr.json', 'utf8')])),
+      )
+      await t.mutation(pipe.queue.retry, {
+        generation,
+        jobId: read._id,
+        ocrStorageId,
+      })
+      await step()
+      const db = await inspect()
+      const readingId = db.targets[0].currentReadingId!
+      expect(
+        db.readings.find((r) => r._id === readingId),
+        JSON.stringify(db.jobs.slice(0, 2)),
+      ).toMatchObject({
+        complete: true,
+        pages: 75,
+        queuedThrough: 75,
+        issues: [],
+      })
+      const rows = await t.run((ctx) =>
+        ctx.db
+          .query('pipelineItems')
+          .withIndex('by_readingId_and_ordinal', (q) =>
+            q.eq('readingId', readingId),
+          )
+          .take(100),
+      )
+      const forms = rows.filter((i) => i.status === 'held')
+      expect(forms).toHaveLength(13)
+      const queued = new Set(
+        db.jobs.filter((j) => j.stage === 'model').map((j) => j.itemId),
+      )
+      expect(queued.size).toBe(62)
+      for (const form of forms) {
+        expect(form).toMatchObject({
+          disposition: 'archived',
+          reason: 'unfilled_vote_template',
+        })
+        expect(queued.has(form._id)).toBe(false)
+      }
+      for (const [label, landmark] of [
+        ['7', 'PARIS ROAD'],
+        ['9', 'HANNAN TRACT'],
+      ]) {
+        const hearing = rows.find((item) => item.label === label)!
+        expect(hearing.evidence).toContain('PUBLIC HEARINGS')
+        expect(hearing.itemText).toContain(landmark)
+        expect(hearing.itemText).not.toContain('cast his vote as')
+        expect(queued.has(hearing._id)).toBe(true)
+      }
+      expect(db.scans[0]).toMatchObject({ archived: 13, pending: 62 })
+      expect(db.charges).toHaveLength(0)
+      expect(fetch).toHaveBeenCalledTimes(1)
+    },
+    45000,
+  )
   test('offline replay reads the whole record, keeps the fourth item, and never schedules mail', async () => {
     const { t, start, step, plan, inspect, stage } = setup()
     await start('replay')
@@ -443,31 +545,15 @@ describe('durable private worker', () => {
         }
         const req = JSON.parse(String(init.body)) as { model: string }
         seen.push(input)
-        if (input === GEMINI_DECISIONS_URL)
-          return Response.json({
-            answers: {
-              has_consequential_impact: { noul: 0.99 },
-              is_routine_or_ceremonial_only: { noul: 0.01 },
-              lane: { choice: 'standard', confidence: 0.99 },
-            },
-            usage: { total_input_tokens: 500 },
-          })
+        if (input === GEMINI_DECISIONS_URL) return decisionResponse('standard')
         if (input !== GEMINI_CHAT_URL && input !== OPENROUTER_CHAT_URL)
           throw new Error('Unexpected destination')
-        const output =
+        return chatResponse(
+          req.model,
           input === GEMINI_CHAT_URL
             ? { receipts: [draft], emptyReason: null }
-            : supportedReview(draft)
-        return Response.json({
-          model: req.model,
-          choices: [
-            {
-              finish_reason: 'stop',
-              message: { content: JSON.stringify(output) },
-            },
-          ],
-          usage: { prompt_tokens: 400, completion_tokens: 500 },
-        })
+            : supportedReview(draft),
+        )
       }),
     )
     await t.mutation(internal.ai.spendingLedger.renewFromCli, {
@@ -668,5 +754,387 @@ test('a fetch that started against an old version must recheck before writing ev
   expect(db.jobs[0]).toMatchObject({
     state: 'queued',
     reason: 'version_changed_during_fetch',
+  })
+})
+
+describe('tightened backfill scope and archive-only defaults', () => {
+  test('supports configurable backfill windows and keeps undated/context records archive_only by default', () => {
+    expect(
+      selectForBackfill(
+        { url, title: 'test', publishedDate: '2026-12-04' },
+        asOfDay,
+        false,
+        { windowDays: 14 },
+      ),
+    ).toBe('current')
+    expect(
+      selectForBackfill(
+        { url, title: 'test', publishedDate: '2026-12-03' },
+        asOfDay,
+        false,
+        { windowDays: 14 },
+      ),
+    ).toBe('context')
+    expect(() =>
+      selectForBackfill(document, asOfDay, false, { windowDays: 0 }),
+    ).toThrow(/between 1 and 90/)
+    expect(isPaidExtractionSelection('upcoming')).toBe(true)
+    expect(isPaidExtractionSelection('current')).toBe(true)
+    expect(isPaidExtractionSelection('unresolved')).toBe(true)
+    expect(isPaidExtractionSelection('undated')).toBe(false)
+    expect(isPaidExtractionSelection('context')).toBe(false)
+    expect(archiveOnlyReason('undated')).toBe('undated_archive_only')
+    expect(archiveOnlyReason('context')).toBe('context_archive_only')
+    expect(
+      isPaidExtractionSelection('undated', { includeUndated: true }),
+    ).toBe(true)
+    expect(
+      isPaidExtractionSelection('context', { includeContext: true }),
+    ).toBe(true)
+  })
+
+  test('undated backfill records are read and archived without queueing paid model jobs unless explicitly opted in', async () => {
+    const undatedDoc = {
+      url: 'https://lpsc.louisiana.gov/docs/archive-packet.txt',
+      title: 'Historical archive packet',
+    }
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(TEST_DOCUMENT_TEXT, {
+          status: 200,
+          headers: { 'content-type': 'text/plain' },
+        }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    // Default backfill: undated record is fetched and read, then archived with zero model jobs.
+    const defaultRun = setup()
+    await defaultRun.t.mutation(pipe.queue.start, {
+      generation,
+      sourceSlugs: [sourceSlug],
+      mode: 'backfill',
+      asOfDay,
+      backfillWindowDays: 14,
+    })
+    await defaultRun.t.mutation(pipe.archive.stage, {
+      generation,
+      listingKey,
+      document: undatedDoc,
+    })
+    expect(await defaultRun.step()).toBe(true) // fetch
+    expect(await defaultRun.step()).toBe(true) // read + archive_only fanOut
+    expect(await defaultRun.step()).toBe(false) // no model job queued
+    const dbDefault = await defaultRun.inspect()
+    expect(dbDefault.versions[0].selection).toBe('undated')
+    expect(dbDefault.items.length).toBeGreaterThan(0)
+    expect(
+      dbDefault.items.every(
+        (i) =>
+          i.disposition === 'archived' && i.reason === 'undated_archive_only',
+      ),
+    ).toBe(true)
+    expect(dbDefault.jobs.filter((j) => j.stage === 'model')).toHaveLength(0)
+    expect(dbDefault.scans[0]).toMatchObject({
+      pending: 0,
+      archived: dbDefault.items.length,
+    })
+
+    // Opt-in backfill: includeUndatedPaid queues model stage as requested.
+    const optInRun = setup()
+    await optInRun.t.mutation(pipe.queue.start, {
+      generation,
+      sourceSlugs: [sourceSlug],
+      mode: 'backfill',
+      asOfDay,
+      includeUndatedPaid: true,
+    })
+    await optInRun.t.mutation(pipe.archive.stage, {
+      generation,
+      listingKey,
+      document: undatedDoc,
+    })
+    expect(await optInRun.step()).toBe(true) // fetch
+    expect(await optInRun.step()).toBe(true) // read + fanOut to model
+    const dbOptIn = await optInRun.inspect()
+    expect(dbOptIn.jobs.filter((j) => j.stage === 'model').length).toBe(
+      dbOptIn.items.length,
+    )
+
+    // Discovery-before-reconciliation: if archive reconciliation later marks
+    // the rediscovered target as unresolved, archived items are promoted and
+    // enqueued exactly once as followup model jobs.
+    const cfg = configuration(sourceSlug)
+    await defaultRun.t.run(async (ctx) => {
+      const legacySourceId = await ctx.db.insert('sources', {
+        slug: cfg.slug,
+        name: cfg.name,
+        jurisdictionSlug: cfg.jurisdictionSlug,
+        category: cfg.category,
+        rootUrl: cfg.rootUrl,
+        allowedHosts: [...cfg.allowedHosts],
+        cadenceHours: cfg.cadenceHours,
+        status: 'active',
+        adapterType: 'html',
+      })
+      const docId = await ctx.db.insert('sourceDocuments', {
+        sourceId: legacySourceId,
+        url: undatedDoc.url,
+        title: undatedDoc.title,
+        contentHash: 'legacy-hash',
+        extractedText: 'Legacy text',
+        extractedTextTruncated: false,
+        fetchedAt: Date.now(),
+        status: 'extracted',
+      })
+      const receipt = reviewedFields(
+        {
+          url: undatedDoc.url,
+          title: undatedDoc.title,
+          text: TEST_DOCUMENT_TEXT,
+          sourceName: cfg.name,
+          jurisdictionSlug: cfg.jurisdictionSlug,
+        },
+        cleanDraft({
+          status: 'upcoming_vote',
+          nextDeadline: { action: 'Vote', date: '2026-12-20' },
+        }),
+        'google/gemini-4-hydrogen',
+        {
+          reviewModel: 'meta/muse-ember-1.1',
+          decision: {
+            reviewState: 'verified',
+            reviewNotes: 'Fixture',
+            heat: enforceHeatBand(50, []),
+          },
+        },
+      )
+      await ctx.db.insert('receipts', {
+        ...receipt,
+        slug: 'legacy-unresolved-1',
+        sourceId: legacySourceId,
+        documentId: docId,
+        publishedAt: Date.now(),
+        trackerIds: [],
+        filmedStatus: 'unfilmed',
+      })
+    })
+    // Ensure mark.through is >= convex-test's wall-clock _creationTime.
+    vi.useRealTimers()
+    const { pass } = await defaultRun.t.mutation(pipe.backfill.begin, {
+      generation,
+    })
+    await defaultRun.t.mutation(pipe.backfill.advance, { generation, pass })
+    const dbAfterReconcile = await defaultRun.inspect()
+    expect(dbAfterReconcile.targets[0].unresolved).toBe(true)
+    expect(dbAfterReconcile.versions[0].selection).toBe('unresolved')
+    expect(
+      dbAfterReconcile.items.every((i) => i.disposition === 'pending'),
+    ).toBe(true)
+    const modelJobs = dbAfterReconcile.jobs.filter((j) => j.stage === 'model')
+    expect(modelJobs).toHaveLength(dbAfterReconcile.items.length)
+    expect(modelJobs.every((j) => j.lane === 'followup')).toBe(true)
+  })
+
+  test('discoverBatch does not re-infer a conflicting date stripped by discovery', async () => {
+    const run = setup()
+    await run.t.mutation(pipe.queue.start, {
+      generation,
+      sourceSlugs: [sourceSlug],
+      mode: 'backfill',
+      asOfDay,
+    })
+    await run.t.mutation(pipe.queue.planDue, { generation })
+    const ticket = await run.t.mutation(pipe.queue.claimNext, {
+      generation,
+    })
+    expect(ticket).not.toBeNull()
+    // Simulate a record whose conflicting date was stripped by discoverListing
+    // even though the title still mentions a date string inside the window.
+    await run.t.mutation(pipe.archive.discoverBatch, {
+      jobId: ticket!.jobId,
+      claimToken: ticket!.claimToken,
+      documents: [
+        {
+          url: 'https://lpsc.louisiana.gov/docs/agenda/2026-12-08-agenda.pdf',
+          title: 'Board Meeting December 9, 2026',
+          recordKind: 'agenda',
+        },
+      ],
+      last: true,
+      incomplete: false,
+    })
+    const observations = await run.t.run((ctx) =>
+      ctx.db.query('pipelineObservations').collect(),
+    )
+    expect(observations).toHaveLength(1)
+    expect(observations[0].publishedDate).toBeUndefined()
+    expect(observations[0].meetingDay).toBeUndefined()
+    expect(observations[0].selection).toBe('undated')
+  })
+
+  test('rediscovering an unresolved undated target on a newer scan promotes cleanly without negative scan accounting', async () => {
+    const undatedDoc = {
+      url: 'https://lpsc.louisiana.gov/docs/cross-scan-archive.txt',
+      title: 'Cross-scan archive packet',
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(TEST_DOCUMENT_TEXT, {
+            status: 200,
+            headers: { 'content-type': 'text/plain' },
+          }),
+      ),
+    )
+    const run = setup()
+    await run.t.mutation(pipe.queue.start, {
+      generation,
+      sourceSlugs: [sourceSlug],
+      mode: 'backfill',
+      asOfDay,
+    })
+    // Scan 1 reads and archives the undated items.
+    const scan1 = await run.t.mutation(pipe.archive.stage, {
+      generation,
+      listingKey,
+      document: undatedDoc,
+    })
+    expect(await run.step()).toBe(true) // fetch
+    expect(await run.step()).toBe(true) // read -> archive_only on scan1
+
+    // Scan 2 observes the same URL with zero archived items on scan2.
+    const scan2 = await run.t.mutation(pipe.archive.stage, {
+      generation,
+      listingKey,
+      document: undatedDoc,
+    })
+    expect(scan2).not.toBe(scan1)
+    const cfg = configuration(sourceSlug)
+    await run.t.run(async (ctx) => {
+      const legacySourceId = await ctx.db.insert('sources', {
+        slug: cfg.slug,
+        name: cfg.name,
+        jurisdictionSlug: cfg.jurisdictionSlug,
+        category: cfg.category,
+        rootUrl: cfg.rootUrl,
+        allowedHosts: [...cfg.allowedHosts],
+        cadenceHours: cfg.cadenceHours,
+        status: 'active',
+        adapterType: 'html',
+      })
+      const docId = await ctx.db.insert('sourceDocuments', {
+        sourceId: legacySourceId,
+        url: undatedDoc.url,
+        title: undatedDoc.title,
+        contentHash: 'cross-scan-hash',
+        extractedText: 'Legacy text',
+        extractedTextTruncated: false,
+        fetchedAt: Date.now(),
+        status: 'extracted',
+      })
+      const receipt = reviewedFields(
+        {
+          url: undatedDoc.url,
+          title: undatedDoc.title,
+          text: TEST_DOCUMENT_TEXT,
+          sourceName: cfg.name,
+          jurisdictionSlug: cfg.jurisdictionSlug,
+        },
+        cleanDraft({
+          status: 'upcoming_vote',
+          nextDeadline: { action: 'Vote', date: '2026-12-20' },
+        }),
+        'google/gemini-4-hydrogen',
+        {
+          reviewModel: 'meta/muse-ember-1.1',
+          decision: {
+            reviewState: 'verified',
+            reviewNotes: 'Fixture',
+            heat: enforceHeatBand(50, []),
+          },
+        },
+      )
+      await ctx.db.insert('receipts', {
+        ...receipt,
+        slug: 'cross-scan-unresolved',
+        sourceId: legacySourceId,
+        documentId: docId,
+        publishedAt: Date.now(),
+        trackerIds: [],
+        filmedStatus: 'unfilmed',
+      })
+    })
+    vi.useRealTimers()
+    const { pass } = await run.t.mutation(pipe.backfill.begin, { generation })
+    await run.t.mutation(pipe.backfill.advance, { generation, pass })
+    const db = await run.inspect()
+    const s1 = db.scans.find((s) => s._id === scan1)!
+    const s2 = db.scans.find((s) => s._id === scan2)!
+    expect(s1.archived).toBe(0)
+    expect(s2.archived).toBe(0)
+    expect(s2.pending).toBeGreaterThan(0)
+    expect(db.items.every((i) => i.disposition === 'pending')).toBe(true)
+  })
+
+  test('replay staging does not mark a current document unresolved and preserves cached model fingerprints', async () => {
+    const run = setup()
+    await run.t.mutation(pipe.queue.start, {
+      generation: 'live-gen',
+      sourceSlugs: [sourceSlug],
+      mode: 'shadow',
+      asOfDay,
+    })
+    await run.t.mutation(pipe.queue.start, {
+      generation: 'replay-gen',
+      sourceSlugs: [sourceSlug],
+      mode: 'replay',
+      asOfDay,
+    })
+    const raw = await storeTextRaw(run.t, TEST_DOCUMENT_TEXT, url)
+    await run.t.mutation(pipe.archive.stage, {
+      generation: 'live-gen',
+      listingKey,
+      document,
+    })
+    await run.t.mutation(pipe.archive.stage, {
+      generation: 'replay-gen',
+      listingKey,
+      document,
+      raw,
+    })
+    const targets = await run.t.run((ctx) =>
+      ctx.db.query('pipelineTargets').collect(),
+    )
+    const liveTarget = targets.find((t) => t.generation === 'live-gen')!
+    const replayTarget = targets.find((t) => t.generation === 'replay-gen')!
+    expect(liveTarget.unresolved).toBeUndefined()
+    expect(replayTarget.unresolved).toBeUndefined()
+    const versions = await run.t.run((ctx) =>
+      ctx.db.query('pipelineVersions').collect(),
+    )
+    const replayVersion = versions.find((v) => v.generation === 'replay-gen')!
+    expect(replayVersion.selection).toBe('current')
+    // Confirm identical model binding digest (same forceExtract = false).
+    const baseBind = {
+      ...replayVersion,
+      publishedDate: replayVersion.postedDay ?? replayVersion.publishedDate,
+      itemText: TEST_DOCUMENT_TEXT,
+      itemFingerprint: 'fp-1',
+      text: TEST_DOCUMENT_TEXT,
+    }
+    const liveDigest = await bindingDigest({
+      ...baseBind,
+      forceExtract: shouldForceExtract('current', liveTarget.unresolved, false),
+    })
+    const replayDigest = await bindingDigest({
+      ...baseBind,
+      forceExtract: shouldForceExtract(
+        replayVersion.selection,
+        replayTarget.unresolved,
+        false,
+      ),
+    })
+    expect(replayDigest).toBe(liveDigest)
   })
 })

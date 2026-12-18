@@ -1,7 +1,6 @@
 // The comparison runs both pipelines in convex-test. Only charge accounting
 // crosses the boundary to dev. The deployed ledger predates item processing.
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { parseEnv } from 'node:util'
@@ -16,6 +15,7 @@ import {
   OPENROUTER_CHAT_URL,
 } from '../convex/ai/chatCompletions'
 import { MODEL_TIMEOUT_MS } from '../convex/pipeline/modelCharges'
+import { hash } from '../scripts/v2-evidence'
 
 const ledger = internal.ai.spendingLedger
 type Reserve = FunctionArgs<typeof ledger.reserve>
@@ -44,8 +44,7 @@ export const ROLES = {
   MODEL_PRIMARY_ID: 'google/gemini-4-neon',
   MODEL_REVIEW_ID: 'meta/muse-ember-1.1',
 }
-export const digest = (data: string | Uint8Array) =>
-  createHash('sha256').update(data).digest('hex')
+export const digest = hash
 
 // Call the installed CLI with an explicit target and no push or deploy flags.
 // Neither CLI errors (which can contain argument values) nor credentials go
@@ -169,7 +168,6 @@ export class ComparisonMeter {
     private send: typeof fetch,
     readonly prior: Spend = { item: 0, document: 0, packets: {} },
     readonly secondary = false,
-    readonly repairOnly = false,
   ) {}
 
   check() {
@@ -216,38 +214,6 @@ export class ComparisonMeter {
       requestedModel !== ROLES[`${role}_ID`]
     )
       return this.stop('Unexpected role, scope or pipeline.')
-    if (
-      this.repairOnly &&
-      (!this.secondary ||
-        location.packet !== 'plaquemines' ||
-        location.target !== 'PLAQ-26-353' ||
-        !(
-          (this.calls.length === 0 &&
-            role === 'MODEL_PRIMARY' &&
-            args.pipeline?.stage === 'repair') ||
-          (this.calls.length === 1 &&
-            this.calls[0]?.role === 'MODEL_PRIMARY' &&
-            this.calls[0].outcome === 'success' &&
-            role === 'MODEL_REVIEW' &&
-            args.pipeline?.stage === 'review')
-        ))
-    )
-      return this.stop(
-        'Only one new repair and its independent review are eligible.',
-      )
-    if (this.secondary && location.packet === 'plaquemines') {
-      if (location.target !== 'PLAQ-26-353')
-        return this.stop('Unexpected follow-up target.')
-      if (
-        role === 'MODEL_PRIMARY' &&
-        this.calls.some((entry) => entry.role === 'MODEL_PRIMARY')
-      ) {
-        const block = { ...location, micros, reason: 'single_extraction_limit' }
-        this.blocked.push(block)
-        this.record({ event: 'blocked', ...block, role, purpose })
-        return null
-      }
-    }
     if (!this.canAfford(location, micros)) {
       const block = { ...location, micros, reason: 'pilot_cap' }
       this.blocked.push(block)

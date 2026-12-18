@@ -20,10 +20,28 @@ import { assessLegacy, claims, digest } from './historyLegacy'
 import type { legacyPassage, legacyTargetClaim } from './historySchema'
 import { keyFor } from './matterEvidence'
 import { present } from './presentation'
+import { HTTP_URL, matchesStorageSha256, sameCitation } from './work'
 
 type Receipt = Doc<'receipts'>
 export type Passage = Infer<typeof legacyPassage>
 export type Target = Infer<typeof legacyTargetClaim>
+type ParsedSegments = ReturnType<typeof parseRecord>['segments']
+
+const LOCATOR_RE = /^(?:Page|Section) .+$/
+const STATUS_CHECK_RE = /^(?:approved|denied|upcoming_vote)$/
+const APPROVED_SUPPORT_RE =
+  /\b(?:adopted|approved|carried|passed|granted|awarded|voted to|ordered|authorized)\b/i
+const APPROVED_NEGATED_RE =
+  /\b(?:(?:if|not|previously) (?:approved|adopted)|(?:vote[ds]?|motion) to (?:deny|defer|reject|table)|was denied)\b/i
+const DENIED_SUPPORT_RE =
+  /\b(?:denied|failed|rejected|defeated|against|not approved|voted to deny)\b/i
+const UPCOMING_SUPPORT_RE =
+  /\b(?:vote|voting|hearing|discussion|consider|consideration|agenda|scheduled|adoption|adopt|meeting|introduction|motion)\b/i
+
+const parsedCache = new WeakMap<
+  Doc<'sourceDocuments'>,
+  { extracted?: ParsedSegments; reparsed?: ParsedSegments }
+>()
 
 export const selection = v.object({
   linkId: v.id('historyLegacy'),
@@ -33,23 +51,32 @@ export const selection = v.object({
 type Selection = Infer<typeof selection>
 
 export async function inspectedArchive(ctx: QueryCtx, row: Receipt) {
-  const document = await ctx.db.get('sourceDocuments', row.documentId)
-  const source = await ctx.db.get('sources', row.sourceId)
+  const [document, source] = await Promise.all([
+    ctx.db.get('sourceDocuments', row.documentId),
+    ctx.db.get('sources', row.sourceId),
+  ])
   if (
     !document ||
     !source ||
     source._id !== document.sourceId ||
     !document.contentHash ||
-    !/^https?:\/\//i.test(document.url)
+    !HTTP_URL.test(document.url)
   )
     return null
-  const original = document.storageId
-    ? await ctx.db.system.get('_storage', document.storageId)
-    : null
+  const [original, rowDigest, extractedHash, reparsedHash] = await Promise.all([
+    document.storageId
+      ? ctx.db.system.get('_storage', document.storageId)
+      : null,
+    digest(row),
+    sha256HexOfText(document.extractedText),
+    document.reparsedText === undefined
+      ? null
+      : sha256HexOfText(document.reparsedText),
+  ])
   const fingerprint = await keyFor(
     'legacy-claim-review-1',
     row._id,
-    await digest(row),
+    rowDigest,
     row.citizenHeatScore,
     row.heatSignals,
     row.trackerIds,
@@ -64,10 +91,8 @@ export async function inspectedArchive(ctx: QueryCtx, row: Receipt) {
     document.publishedDate,
     document.fetchedAt,
     document.extractedTextTruncated,
-    await sha256HexOfText(document.extractedText),
-    document.reparsedText === undefined
-      ? null
-      : await sha256HexOfText(document.reparsedText),
+    extractedHash,
+    reparsedHash,
   )
   return {
     document,
@@ -88,47 +113,39 @@ export function exactPassage(archive: Archive, source: Passage) {
   if (
     !text ||
     citation.url !== archive.document.url ||
-    !/^((Page|Section) .+)$/.test(citation.pageOrSection) ||
+    !LOCATOR_RE.test(citation.pageOrSection) ||
     citation.quote.length > LIMITS.maxQuote ||
     needle.length < LIMITS.minQuote
   )
     return false
-  const segments = parseRecord(text).segments
-  const found = segments
-    .filter((s) => s.locator === citation.pageOrSection)
-    .flatMap((s) => boundaryMatches(s.folded, needle))
-  return found.length === 1
+  let cached = parsedCache.get(archive.document)
+  if (!cached) {
+    cached = {}
+    parsedCache.set(archive.document, cached)
+  }
+  const segments = (cached[reading] ??= parseRecord(text).segments)
+  let count = 0
+  for (const s of segments) {
+    if (s.locator !== citation.pageOrSection) continue
+    count += boundaryMatches(s.folded, needle).length
+    if (count > 1) return false
+  }
+  return count === 1
 }
 
 // A reviewer decides meaning. Reject a currency value mechanically if
 // the selected quotation does not contain it or the sign is ambiguous.
 export function supportsClaim(key: string, text: string, quote: string) {
   if (key === 'date') return extractPublishedDate('', quote) === text
-  if (key === 'status' && /^(?:approved|denied|upcoming_vote)$/.test(text)) {
+  if (key === 'status' && STATUS_CHECK_RE.test(text)) {
     const words = foldForMatch(quote)
     if (
       text === 'approved' &&
-      (!/\b(?:adopted|approved|carried|passed|granted|awarded|voted to|ordered|authorized)\b/i.test(
-        words,
-      ) ||
-        /\b(?:(?:if|not|previously) (?:approved|adopted)|(?:vote[ds]?|motion) to (?:deny|defer|reject|table)|was denied)\b/i.test(
-          words,
-        ))
+      (!APPROVED_SUPPORT_RE.test(words) || APPROVED_NEGATED_RE.test(words))
     )
       return false
-    if (
-      text === 'denied' &&
-      !/\b(?:denied|failed|rejected|defeated|against|not approved|voted to deny)\b/i.test(
-        words,
-      )
-    )
-      return false
-    if (
-      text === 'upcoming_vote' &&
-      !/\b(?:vote|voting|hearing|discussion|consider|consideration|agenda|scheduled|adoption|adopt|meeting|introduction|motion)\b/i.test(
-        words,
-      )
-    )
+    if (text === 'denied' && !DENIED_SUPPORT_RE.test(words)) return false
+    if (text === 'upcoming_vote' && !UPCOMING_SUPPORT_RE.test(words))
       return false
   }
   const cited = readMoney(quote).figures.filter(
@@ -160,14 +177,17 @@ export async function inspectSelection(
   ids: Selection,
   keepHistorical = false,
 ) {
-  const link = await ctx.db.get('historyLegacy', ids.linkId)
-  const evidence = await ctx.db.get('historyEvidence', ids.evidenceId)
-  const draft = await ctx.db.get('pipelineDrafts', ids.draftId)
+  const [link, evidence, draft, rowDigest] = await Promise.all([
+    ctx.db.get('historyLegacy', ids.linkId),
+    ctx.db.get('historyEvidence', ids.evidenceId),
+    ctx.db.get('pipelineDrafts', ids.draftId),
+    digest(row),
+  ])
   if (
     !link ||
     link.state !== 'linked' ||
     link.receiptId !== row._id ||
-    link.receiptDigest !== (await digest(row)) ||
+    link.receiptDigest !== rowDigest ||
     !evidence ||
     !draft ||
     link.generation !== evidence.generation ||
@@ -183,14 +203,16 @@ export async function inspectSelection(
     ) ||
     row.jurisdictionSlug !== draft.jurisdictionSlug ||
     row.jurisdictionSlug !== draft.receipt.jurisdictionSlug ||
-    !/^https?:\/\//i.test(evidence.url)
+    !HTTP_URL.test(evidence.url)
   )
     return null
 
   const { generation, eventKey } = evidence
-  const prior = await ctx.db.get('historyEvidence', link.evidenceId)
-  const original = await getEvent(ctx, generation, link.eventKey)
-  const event = await getEvent(ctx, generation, eventKey)
+  const [prior, original, event] = await Promise.all([
+    ctx.db.get('historyEvidence', link.evidenceId),
+    getEvent(ctx, generation, link.eventKey),
+    getEvent(ctx, generation, eventKey),
+  ])
   const matter = event && (await getMatter(ctx, generation, event.matterKey))
   if (
     !prior ||
@@ -269,8 +291,10 @@ export async function inspectSelection(
     if (!approval) return null
   }
 
-  const item = await ctx.db.get('pipelineItems', draft.itemId)
-  const version = await ctx.db.get('pipelineVersions', draft.versionId)
+  const [item, version] = await Promise.all([
+    ctx.db.get('pipelineItems', draft.itemId),
+    ctx.db.get('pipelineVersions', draft.versionId),
+  ])
   if (
     !item ||
     !version ||
@@ -286,8 +310,11 @@ export async function inspectSelection(
     !matchesReceiptEvidence(evidence, draft.receipt, item.itemText)
   )
     return null
-  const reading = await ctx.db.get('pipelineReadings', item.readingId)
-  const target = await ctx.db.get('pipelineTargets', version.targetId)
+  const [reading, target, file] = await Promise.all([
+    ctx.db.get('pipelineReadings', item.readingId),
+    ctx.db.get('pipelineTargets', version.targetId),
+    ctx.db.system.get('_storage', version.storageId),
+  ])
   if (
     !reading ||
     !reading.complete ||
@@ -296,22 +323,8 @@ export async function inspectSelection(
     reading.versionId !== version._id ||
     target?.generation !== generation ||
     target.currentVersionId !== version._id ||
-    target.currentReadingId !== reading._id
-  )
-    return null
-
-  const file = await ctx.db.system.get('_storage', version.storageId)
-  if (
-    !file ||
-    file.size !== version.bytes ||
-    !/^[a-f0-9]{64}$/.test(version.digest) ||
-    (file.sha256 !== version.digest &&
-      file.sha256 !==
-        btoa(
-          version.digest.replace(/../g, (pair) =>
-            String.fromCharCode(parseInt(pair, 16)),
-          ),
-        ))
+    target.currentReadingId !== reading._id ||
+    !matchesStorageSha256(file, version.digest, version.bytes)
   )
     return null
   const view = present(
@@ -324,10 +337,7 @@ export async function inspectSelection(
   if (
     view.hold ||
     (draft.contextCitation &&
-      (draft.contextCitation.url !== view.contextCitation?.url ||
-        draft.contextCitation.pageOrSection !==
-          view.contextCitation.pageOrSection ||
-        draft.contextCitation.quote !== view.contextCitation.quote))
+      !sameCitation(draft.contextCitation, view.contextCitation))
   )
     return null
   const replacement = claims(view.receipt)

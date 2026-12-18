@@ -7,6 +7,7 @@ export type Fixture = {
   count: number
   scans?: number
   held?: boolean
+  archivedTemplates?: number
   blocked?: number[]
 }
 
@@ -83,7 +84,7 @@ export const fixtures = {
     digest: 'f3deaa956058940367f97eeb4955aa237926a756a48913d5e34337ef8c20dd5b',
     count: 75,
     scans: 1,
-    held: true,
+    archivedTemplates: 13,
   },
   school: {
     sourceSlug: 'tangipahoa-school-board',

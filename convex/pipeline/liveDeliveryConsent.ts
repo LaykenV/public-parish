@@ -1,20 +1,24 @@
 import type { OutboundId } from '@agentmail/convex'
+import { isCalendarDay } from '../../src/lib/chicago-day'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx } from '../_generated/server'
 import { agentmail } from '../email/agentmail'
-import { weekKeyFor } from '../email/alertRuns'
-import { MAX_FOLLOWS_PER_SUBSCRIBER } from '../email/subscriptions'
 import { mapReceiptDeliveries } from './delivery'
 import type {
-  DeliveryFollow,
   DeliveryRecord,
   ReceiptMapping,
   SyntheticReader,
 } from './delivery'
-import { deliveryReceiptMapping } from './deliveryHistory'
+import {
+  deliveryReceiptMapping,
+  legacyDeliveryRecord,
+  loadVerifiedFollows,
+  validTimestamp,
+} from './deliveryHistory'
 import { canRetire, hasSuppression, STATUS_RETENTION } from './liveDelivery'
 import type { Permit } from './liveDelivery'
 import { keyFor } from './matterEvidence'
+import { SHA256_HEX } from './work'
 
 type Subscriber = Doc<'emailSubscribers'>
 type Delivery = Doc<'emailDeliveries'>
@@ -22,15 +26,6 @@ type Box = Doc<'pipelineDeliveryOutbox'>
 const MAX_HISTORY = 200
 const MAX_RECEIPTS = 20
 const MAX_STATUS_CHECKS = 40
-
-function timestamp(value: number | undefined, now: number): value is number {
-  return (
-    value !== undefined &&
-    Number.isSafeInteger(value) &&
-    value > 0 &&
-    value <= now
-  )
-}
 
 export async function suppress(
   ctx: MutationCtx,
@@ -163,25 +158,6 @@ export async function refreshStatus(
   return true
 }
 
-function asLegacy(row: Delivery): DeliveryRecord | null {
-  const { receiptIds, subscriberId, idempotencyKey } = row
-  if (row.kind === 'instant_alert')
-    return receiptIds.length === 1 &&
-      idempotencyKey === 'instant:' + subscriberId + ':' + receiptIds[0]
-      ? { timing: 'instant', receiptIds }
-      : null
-  const prefix = 'weekly:' + subscriberId + ':'
-  const weekKey = idempotencyKey.slice(prefix.length)
-  return row.kind === 'weekly_roundup' &&
-    idempotencyKey.startsWith(prefix) &&
-    weekKey <= weekKeyFor(row.createdAt) &&
-    receiptIds.length > 0 &&
-    receiptIds.length <= 10 &&
-    new Set(receiptIds).size === receiptIds.length
-    ? { timing: 'weekly', weekKey, receiptIds }
-    : null
-}
-
 function unitKeys(units: readonly { eventKey: string; revision: string }[]) {
   return JSON.stringify(units.map((u) => [u.eventKey, u.revision]).sort())
 }
@@ -195,16 +171,19 @@ async function history(
   now: number,
 ) {
   const subscriberId = account._id
-  const rows = await ctx.db
-    .query('emailDeliveries')
-    .withIndex('by_subscriberId_and_createdAt', (q) =>
-      q.eq('subscriberId', subscriberId),
-    )
-    .take(MAX_HISTORY + 1)
-  const saved = await ctx.db
-    .query('pipelineDeliveryLegacy')
-    .withIndex('by_subscriberId', (q) => q.eq('subscriberId', subscriberId))
-    .take(MAX_HISTORY + 1)
+  const [rows, saved] = await Promise.all([
+    ctx.db
+      .query('emailDeliveries')
+      .withIndex('by_subscriberId_and_createdAt', (q) =>
+        q.eq('subscriberId', subscriberId),
+      )
+      .order('desc')
+      .take(MAX_HISTORY + 1),
+    ctx.db
+      .query('pipelineDeliveryLegacy')
+      .withIndex('by_subscriberId', (q) => q.eq('subscriberId', subscriberId))
+      .take(MAX_HISTORY + 1),
+  ])
   const previous = new Map(saved.map((v) => [v.deliveryId, v]))
   if (
     rows.length > MAX_HISTORY ||
@@ -221,7 +200,7 @@ async function history(
   >[] = []
   let checks = 0
   for (const row of rows) {
-    if (!timestamp(row.createdAt, now) || keys.has(row.idempotencyKey))
+    if (!validTimestamp(row.createdAt, now) || keys.has(row.idempotencyKey))
       return null
     keys.add(row.idempotencyKey)
     const box = await ctx.db
@@ -244,21 +223,50 @@ async function history(
       continue
     }
     if (row.kind !== 'instant_alert' && row.kind !== 'weekly_roundup') continue
-    const old = asLegacy(row)
+    const old = legacyDeliveryRecord(row)
     if (!old) return null
+    const linkedReceiptIds: Id<'receipts'>[] = []
     for (const id of row.receiptIds) {
-      if (checked.has(id)) continue
-      if (checked.size >= MAX_RECEIPTS) return null
+      if (checked.has(id)) {
+        if (checked.get(id)?.state === 'linked') linkedReceiptIds.push(id)
+        continue
+      }
+      if (checked.size >= MAX_RECEIPTS) continue
       const match = await deliveryReceiptMapping(ctx, id, [
         permit.shadow,
         permit.generation,
       ])
-      if (match.state !== 'linked') return null
       checked.set(id, match)
+      if (match.state === 'linked') linkedReceiptIds.push(id)
     }
+    if (!linkedReceiptIds.length) {
+      if (old.timing === 'weekly') {
+        if (
+          !isCalendarDay(old.weekKey) ||
+          new Date(old.weekKey).getUTCDay() !== 1
+        )
+          return null
+        delivered.push({
+          timing: 'weekly',
+          weekKey: old.weekKey,
+          units: [
+            { eventKey: 'legacy:' + row._id, revision: 'legacy:' + row._id },
+          ],
+        })
+      }
+      continue
+    }
+    const partial: DeliveryRecord =
+      old.timing === 'weekly'
+        ? {
+            timing: 'weekly',
+            weekKey: old.weekKey,
+            receiptIds: linkedReceiptIds,
+          }
+        : { timing: 'instant', receiptIds: linkedReceiptIds }
     const translated = mapReceiptDeliveries(
-      { slot: 1, state: 'verified', follows: [], delivered: [old] },
-      [...checked.values()],
+      { slot: 1, state: 'verified', follows: [], delivered: [partial] },
+      [...checked.values()].filter((m) => m.state === 'linked'),
     )
     const mapped = translated?.delivered[0]
     if (!mapped || !('units' in mapped)) return null
@@ -301,61 +309,30 @@ export async function consent(
     !account ||
     account.state !== 'verified' ||
     account.unsubscribedAt !== undefined ||
-    !timestamp(account.verifiedAt, now) ||
-    !timestamp(account.createdAt, account.verifiedAt) ||
-    !/^[a-f0-9]{64}$/.test(account.addressHash) ||
+    !validTimestamp(account.verifiedAt, now) ||
+    !validTimestamp(account.createdAt, account.verifiedAt) ||
+    !SHA256_HEX.test(account.addressHash) ||
     !account.encryptedAddress
   )
     return null
-  const accounts = await ctx.db
-    .query('emailSubscribers')
-    .withIndex('by_addressHash', (q) =>
-      q.eq('addressHash', account.addressHash),
-    )
-    .take(2)
-  if (accounts.length !== 1) return null
-  if (await hasSuppression(ctx, account)) return null
-  const choices = await ctx.db
-    .query('follows')
-    .withIndex('by_subscriberId_and_targetType_and_targetKey', (q) =>
-      q.eq('subscriberId', subscriberId),
-    )
-    .take(MAX_FOLLOWS_PER_SUBSCRIBER + 1)
-  if (!choices.length || choices.length > MAX_FOLLOWS_PER_SUBSCRIBER)
-    return null
-  const seen = new Set<string>()
-  const follows: DeliveryFollow[] = []
-  for (const row of choices) {
-    const { targetType, targetKey, cadence, updatedAt, createdAt } = row
-    const key = JSON.stringify([targetType, targetKey])
-    if (
-      !targetKey.trim() ||
-      seen.has(key) ||
-      !timestamp(createdAt, now) ||
-      !timestamp(updatedAt, now) ||
-      updatedAt < createdAt ||
-      createdAt < account.verifiedAt
-    )
-      return null
-    seen.add(key)
-    const since = Math.max(account.verifiedAt, updatedAt)
-    if (row.targetType === 'matter') {
-      if (
-        !row.changes.length ||
-        !row.question.trim() ||
-        new Set(row.changes).size !== row.changes.length
+  const [accounts, suppressed, loaded] = await Promise.all([
+    ctx.db
+      .query('emailSubscribers')
+      .withIndex('by_addressHash', (q) =>
+        q.eq('addressHash', account.addressHash),
       )
-        return null
-      follows.push({
-        targetType: 'matter',
-        targetKey,
-        cadence,
-        since,
-        changes: row.changes,
-      })
-    } else
-      follows.push({ targetType: row.targetType, targetKey, cadence, since })
-  }
+      .take(2),
+    hasSuppression(ctx, account),
+    loadVerifiedFollows(
+      ctx,
+      subscriberId,
+      account.verifiedAt,
+      account.verifiedAt,
+      now,
+    ),
+  ])
+  if (accounts.length !== 1 || suppressed || !loaded) return null
+  const { follows, choices } = loaded
   const delivered = await history(ctx, permit, account, now)
   if (!delivered) return null
   // One reader per planning transaction. Subscriber IDs never become part
@@ -384,12 +361,14 @@ export async function observeDue(ctx: MutationCtx, now: number) {
     .withIndex('by_nextAt', (q) => q.gte('nextAt', 0).lte('nextAt', now))
     .take(12)
   for (const ack of due) {
-    const row = await ctx.db.get('emailDeliveries', ack.deliveryId)
-    const account = await ctx.db.get('emailSubscribers', ack.subscriberId)
-    const box = await ctx.db
-      .query('pipelineDeliveryOutbox')
-      .withIndex('by_deliveryId', (q) => q.eq('deliveryId', ack.deliveryId))
-      .unique()
+    const [row, account, box] = await Promise.all([
+      ctx.db.get('emailDeliveries', ack.deliveryId),
+      ctx.db.get('emailSubscribers', ack.subscriberId),
+      ctx.db
+        .query('pipelineDeliveryOutbox')
+        .withIndex('by_deliveryId', (q) => q.eq('deliveryId', ack.deliveryId))
+        .unique(),
+    ])
     if (
       !row ||
       !account ||

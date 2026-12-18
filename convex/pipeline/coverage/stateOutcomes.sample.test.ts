@@ -9,6 +9,23 @@ import { discoverListing } from '../discovery'
 import { authority } from '../policy'
 import { ocrFromArchive, readPacket } from '../reading'
 import { sources } from './stateOutcomes'
+import { discoverLettings } from './stateOutcomesDotd'
+import type { ExtraSource } from './types'
+
+const DOTD_LETTINGS_URL = 'https://wwwapps.dotd.la.gov/engineering/lettings/'
+const dotdBenchmarkSource: ExtraSource = {
+  slug: 'dotd-lettings',
+  name: 'Louisiana DOTD construction notices, addenda and bid results',
+  jurisdictionSlug: 'louisiana',
+  category: 'budget',
+  rootUrl: DOTD_LETTINGS_URL,
+  allowedHosts: [new URL(DOTD_LETTINGS_URL).hostname],
+  cadenceHours: 6,
+  maxDocsPerRun: 8,
+  firecrawl: 'never',
+  listings: [],
+  discover: discoverLettings,
+}
 
 const originals = join(
   homedir(),
@@ -25,10 +42,14 @@ test.runIf(process.env.RUN_STATE_OUTCOMES_SAMPLE === '1')(
   'finds each state effect document once and locates all passages in ready items',
   async () => {
     const found = []
-    for (const { slug } of sources) {
+    for (const source of [
+      ...sources.map(({ slug }) => configuration(slug)),
+      dotdBenchmarkSource,
+    ]) {
+      const { slug } = source
       const issues: string[] = []
       const result = await discoverListing(
-        configuration(slug),
+        source,
         0,
         '2026-12-17',
         (problem) => issues.push(problem),
@@ -79,7 +100,7 @@ test.runIf(process.env.RUN_STATE_OUTCOMES_SAMPLE === '1')(
       validatePacket(packet, r.sha256, slug)
       expect(packet.complete, name).toBe(true)
       expect(packet.totalPages, name).toBe(r.units)
-      for (const ref of references.filter((ref) => ref.source === name)) {
+      for (const ref of references.filter((item) => item.source === name)) {
         expect(locateStateQuote(packet, ref).source).toBe(name)
         located++
       }

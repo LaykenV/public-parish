@@ -6,7 +6,7 @@ import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { internalMutation, internalQuery } from '../_generated/server'
 import { sha256HexOfText } from '../lib/hashing'
 import { checkFields, followupTarget } from './historySchema'
-import { getGeneration } from './work'
+import { clampInt, getGeneration } from './work'
 import { checkedRecord, watchChannels } from './checks'
 
 const HOUR = 3_600_000
@@ -133,7 +133,7 @@ export async function dueFollowups(
         .eq('state', 'open')
         .lte('dueAt', args.now),
     )
-    .take(Math.max(1, Math.min(100, Math.floor(args.limit ?? 40))))
+    .take(clampInt(args.limit, 1, 100, 40))
   return jobs.map((job) => ({
     followupId: job._id,
     generation: job.generation,
@@ -182,10 +182,12 @@ export async function recordFollowupCheck(
   ctx: MutationCtx,
   args: Infer<typeof checkFields>,
 ): Promise<boolean> {
-  const run = await getGeneration(ctx, args.generation)
-  if (run?.state !== 'running') return false
-  const watch = await ctx.db.get('historyFollowups', args.followupId)
+  const [run, watch] = await Promise.all([
+    getGeneration(ctx, args.generation),
+    ctx.db.get('historyFollowups', args.followupId),
+  ])
   if (
+    run?.state !== 'running' ||
     !watch ||
     watch.state !== 'open' ||
     watch.generation !== args.generation ||
@@ -204,11 +206,13 @@ export async function recordFollowupCheck(
     expected === 'result' && watch.scheduledDate
       ? Math.max(watch.dueAt, dayStart(watch.scheduledDate, 1))
       : watch.dueAt
+  const scans = await Promise.all(
+    scanIds.map((id) => ctx.db.get('pipelineScans', id)),
+  )
   let stale = false
   let failed = false
   let incomplete = false
-  for (const id of scanIds) {
-    const scan = await ctx.db.get('pipelineScans', id)
+  for (const scan of scans) {
     if (
       !scan ||
       scan.generation !== args.generation ||
@@ -292,11 +296,14 @@ export const recordCheck = internalMutation({
       followupId: watch._id,
       expected: expectedAt(watch, args.checkedAt),
     }
-    const match = await watchChannels(ctx, run, request)
+    const uniqueIds = [...new Set(args.scanIds)]
+    const [match, scans] = await Promise.all([
+      watchChannels(ctx, run, request),
+      Promise.all(uniqueIds.map((id) => ctx.db.get('pipelineScans', id))),
+    ])
     const remaining = new Set(match?.channels.map((c) => c.listingKey))
     let eligible = false
-    for (const id of new Set(args.scanIds)) {
-      const scan = await ctx.db.get('pipelineScans', id)
+    for (const scan of scans) {
       if (
         !scan ||
         scan.generation !== run.generation ||

@@ -17,6 +17,18 @@ type Node = DefaultTreeAdapterTypes.Node
 type Element = DefaultTreeAdapterTypes.Element
 type Html = Extract<Listing, { kind: 'html' }>
 
+const SKIP_TAGS = new Set(['script', 'style', 'template', 'noscript', 'svg'])
+const INLINE_TAGS = new Set([
+  'a',
+  'b',
+  'em',
+  'i',
+  'span',
+  'strong',
+  'sup',
+  'time',
+])
+
 function attr(node: Element, name: string) {
   return node.attrs.find((a) => a.name === name)?.value ?? ''
 }
@@ -29,10 +41,7 @@ function* walk(root: Node) {
   const stack = [root]
   while (stack.length) {
     const node = stack.pop()!
-    if (
-      ['script', 'style', 'template', 'noscript', 'svg'].includes(node.nodeName)
-    )
-      continue
+    if (SKIP_TAGS.has(node.nodeName)) continue
     yield node
     if ('childNodes' in node) {
       for (let i = node.childNodes.length - 1; i >= 0; i--)
@@ -80,13 +89,7 @@ function line(link: Element) {
   const parts: string[] = []
   for (let i = nodes.indexOf(link) - 1; i >= 0; i--) {
     const node = nodes[i]
-    if (
-      'tagName' in node &&
-      !['a', 'b', 'em', 'i', 'span', 'strong', 'sup', 'time'].includes(
-        node.tagName,
-      )
-    )
-      break
+    if ('tagName' in node && !INLINE_TAGS.has(node.tagName)) break
     if (node.nodeName !== 'a') parts.unshift(text(node))
   }
   return parts.join(' ').trim()

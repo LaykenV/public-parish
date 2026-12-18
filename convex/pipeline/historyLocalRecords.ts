@@ -15,6 +15,16 @@ import { authority, validDay } from './policy'
 import { assembleEvidence, primaryEvidence, READER_VERSION } from './segments'
 import type { PacketItem, PacketPage } from './segments'
 import { containsPaymentDetails } from './segmentsSensitive'
+import { findUnfinishedItemDisposition, matchesStorageSha256 } from './work'
+
+const sourceBySlug = new Map(candidateSources.map((s) => [s.slug, s]))
+const PAGE_LOCATOR_RE = /^(?:Page|Section) ([1-9]\d*)$/
+const REGEX_ESCAPE_RE = /[.*+?^${}()|[\]\\]/g
+const MULTI_WS_RE = /\s+/g
+const LEADING_DIGIT_RE = /^\d/
+const TRAILING_NUM_PUNCT_RE = /\d[,.]$/
+const TRAILING_DIGIT_RE = /\d$/
+const LEADING_PUNCT_NUM_RE = /^[,.]\d/
 
 export type Citation = Infer<typeof storedCitation>
 export type Passage = {
@@ -48,7 +58,7 @@ export function primaryPassage(
   citation: Citation,
 ): Passage | null {
   const { quote, pageOrSection } = citation
-  const number = /^(?:Page|Section) ([1-9]\d*)$/.exec(pageOrSection)
+  const number = PAGE_LOCATOR_RE.exec(pageOrSection)
   const page = number && pages[Number(number[1]) - 1]
   if (
     !page ||
@@ -64,19 +74,21 @@ export function primaryPassage(
     return null
   const escaped = quote
     .trim()
-    .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    .replace(/\s+/g, '\\s+')
+    .replace(REGEX_ESCAPE_RE, '\\$&')
+    .replace(MULTI_WS_RE, '\\s+')
   const pattern = new RegExp(
     '(?<![\\p{L}\\p{N}_])' + escaped + '(?![\\p{L}\\p{N}_])',
     'gu',
   )
-  const hits = [...page.text.matchAll(pattern)]
-  if (hits.length !== 1) return null
-  const start = hits[0].index
-  const end = start + hits[0][0].length
+  const first = pattern.exec(page.text)
+  if (!first || pattern.exec(page.text)) return null
+  const start = first.index
+  const end = start + first[0].length
   if (
-    (/^\d/.test(quote) && /\d[,.]$/.test(page.text.slice(0, start))) ||
-    (/\d$/.test(quote) && /^[,.]\d/.test(page.text.slice(end)))
+    (LEADING_DIGIT_RE.test(quote) &&
+      TRAILING_NUM_PUNCT_RE.test(page.text.slice(0, start))) ||
+    (TRAILING_DIGIT_RE.test(quote) &&
+      LEADING_PUNCT_NUM_RE.test(page.text.slice(end)))
   )
     return null
   const spans = item.spans.filter(
@@ -100,31 +112,20 @@ async function original(
   digest: string,
   size?: number,
 ) {
-  const file = await ctx.db.system.get('_storage', id)
-  if (
-    !file?.size ||
-    (size !== undefined && file.size !== size) ||
-    !/^[a-f0-9]{64}$/.test(digest)
-  )
-    return false
-  return (
-    file.sha256 === digest ||
-    file.sha256 ===
-      btoa(
-        digest.replace(/../g, (pair) =>
-          String.fromCharCode(parseInt(pair, 16)),
-        ),
-      )
+  return matchesStorageSha256(
+    await ctx.db.system.get('_storage', id),
+    digest,
+    size,
   )
 }
 
 type Checked = NonNullable<Awaited<ReturnType<typeof currentDraft>>>
 async function checkedPages(ctx: QueryCtx, { reading, item }: Checked) {
-  const numbers = new Set([1, ...item.spans.map((s) => s.page)])
+  const numbers = [...new Set([1, ...item.spans.map((s) => s.page)])]
   // Bound the recheck even for a very large budget. A wider citation chain
   // needs a separate review before it can be used for a parish placement.
   if (
-    numbers.size > 12 ||
+    numbers.length > 12 ||
     !item.spans.length ||
     reading.readerVersion !== READER_VERSION ||
     reading.issues.length ||
@@ -138,39 +139,44 @@ async function checkedPages(ctx: QueryCtx, { reading, item }: Checked) {
     !item.modelFingerprint ||
     containsPaymentDetails(item.evidence) ||
     Boolean(reading.ocrStorageId) !== Boolean(reading.ocrDigest) ||
-    (reading.ocrStorageId &&
-      !(await original(ctx, reading.ocrStorageId, reading.ocrDigest!)))
+    numbers.some((n) => !Number.isSafeInteger(n) || n < 1 || n > reading.pages)
   )
     return null
-  for (const disposition of ['pending', 'blocked', 'held'] as const) {
-    const unfinished = await ctx.db
-      .query('pipelineItems')
-      .withIndex('by_readingId_and_disposition', (q) =>
-        q.eq('readingId', reading._id).eq('disposition', disposition),
-      )
-      .first()
-    if (unfinished) return null
-  }
+  const [ocrOk, unfinished, pageRows] = await Promise.all([
+    reading.ocrStorageId
+      ? original(ctx, reading.ocrStorageId, reading.ocrDigest!)
+      : true,
+    findUnfinishedItemDisposition(ctx, reading._id),
+    Promise.all(
+      numbers.map((number) =>
+        ctx.db
+          .query('pipelinePages')
+          .withIndex('by_readingId_and_number', (q) =>
+            q.eq('readingId', reading._id).eq('number', number),
+          )
+          .take(2),
+      ),
+    ),
+  ])
+  if (!ocrOk || unfinished) return null
   const pages: PacketPage[] = []
-  for (const number of numbers) {
-    if (!Number.isSafeInteger(number) || number < 1 || number > reading.pages)
-      return null
-    const rows = await ctx.db
-      .query('pipelinePages')
-      .withIndex('by_readingId_and_number', (q) =>
-        q.eq('readingId', reading._id).eq('number', number),
-      )
-      .take(2)
+  const digests = await Promise.all(
+    pageRows.map((rows) =>
+      rows.length === 1 ? sha256HexOfText(rows[0].text) : null,
+    ),
+  )
+  for (let i = 0; i < numbers.length; i++) {
+    const rows = pageRows[i]
     const page = rows[0]
     if (
       rows.length !== 1 ||
       page.issues.length ||
       page.method === 'blocked' ||
       (page.method === 'ocr' && !reading.ocrStorageId) ||
-      page.digest !== (await sha256HexOfText(page.text))
+      page.digest !== digests[i]
     )
       return null
-    pages[number - 1] = page
+    pages[numbers[i] - 1] = page
   }
   try {
     if (
@@ -181,10 +187,11 @@ async function checkedPages(ctx: QueryCtx, { reading, item }: Checked) {
   } catch {
     return null
   }
-  if (
-    (await sha256HexOfText(item.evidence)) !== item.digest ||
-    (await keyFor(reading._id, item.ordinal, item.digest)) !== item.itemKey
-  )
+  const [evidenceDigest, expectedItemKey] = await Promise.all([
+    sha256HexOfText(item.evidence),
+    keyFor(reading._id, item.ordinal, item.digest),
+  ])
+  if (evidenceDigest !== item.digest || expectedItemKey !== item.itemKey)
     return null
   return pages
 }
@@ -192,42 +199,41 @@ async function checkedPages(ctx: QueryCtx, { reading, item }: Checked) {
 async function currentFile(ctx: QueryCtx, current: Checked) {
   const { version, event, item } = current
   const { generation, sourceSlug, targetId } = version
-  const source = candidateSources.find((s) => s.slug === sourceSlug)
+  const source = sourceBySlug.get(sourceSlug)
   if (
     !source ||
     source.jurisdictionSlug !== 'louisiana' ||
     ![version.url, version.finalUrl].every(
       (url) =>
         url.startsWith('https://') && hostAllowed(url, source.allowedHosts),
-    ) ||
-    !(await original(ctx, version.storageId, version.digest, version.bytes))
+    )
   )
     return false
-  const target = await ctx.db.get('pipelineTargets', targetId)
-  const previous =
-    version.previousVersionId &&
-    (await ctx.db.get('pipelineVersions', version.previousVersionId))
+  const [origOk, target, previous, observed, jobs] = await Promise.all([
+    original(ctx, version.storageId, version.digest, version.bytes),
+    ctx.db.get('pipelineTargets', targetId),
+    version.previousVersionId
+      ? ctx.db.get('pipelineVersions', version.previousVersionId)
+      : null,
+    ctx.db
+      .query('pipelineObservations')
+      .withIndex('by_targetId_and_observedAt', (q) =>
+        q.eq('targetId', targetId),
+      )
+      .order('desc')
+      .first(),
+    ctx.db
+      .query('pipelineJobs')
+      .withIndex('by_itemId', (q) => q.eq('itemId', item._id))
+      .take(2),
+  ])
   if (
+    !origOk ||
     !target ||
     target.url !== version.url ||
     target.sourceSlug !== sourceSlug ||
     target.bodyKey !== event.bodyKey ||
     (version.previousVersionId && previous?.targetId !== targetId) ||
-    (await keyFor(
-      sourceSlug,
-      target.recordKey,
-      version.url,
-      version.digest,
-      previous?.versionKey,
-    )) !== version.versionKey
-  )
-    return false
-  const observed = await ctx.db
-    .query('pipelineObservations')
-    .withIndex('by_targetId_and_observedAt', (q) => q.eq('targetId', targetId))
-    .order('desc')
-    .first()
-  if (
     !observed ||
     observed.sourceSlug !== sourceSlug ||
     observed.generation !== generation ||
@@ -235,35 +241,41 @@ async function currentFile(ctx: QueryCtx, current: Checked) {
     observed.versionId !== version._id ||
     observed.url !== version.url ||
     observed.meetingDay !== version.meetingDay ||
-    observed.recordKind !== version.recordKind
+    observed.recordKind !== version.recordKind ||
+    jobs.length !== 1
   )
     return false
-  const scan = await ctx.db.get('pipelineScans', observed.scanId)
-  if (
-    !scan ||
-    scan.generation !== generation ||
-    scan.sourceSlug !== sourceSlug ||
-    !scan.finishedAt ||
-    scan.problem ||
-    scan.pending ||
-    scan.failed ||
-    scan.held ||
-    authority(sourceSlug, scan.listingKey, observed) !== event.bodyKey
-  )
-    return false
-  const jobs = await ctx.db
-    .query('pipelineJobs')
-    .withIndex('by_itemId', (q) => q.eq('itemId', item._id))
-    .take(2)
   const job = jobs[0]
+  if (
+    job.state !== 'done' ||
+    job.stage !== 'model' ||
+    job.generation !== generation ||
+    job.sourceSlug !== sourceSlug ||
+    job.versionId !== version._id ||
+    job.targetId !== targetId
+  )
+    return false
+  const [expectedVersionKey, scan] = await Promise.all([
+    keyFor(
+      sourceSlug,
+      target.recordKey,
+      version.url,
+      version.digest,
+      previous?.versionKey,
+    ),
+    ctx.db.get('pipelineScans', observed.scanId),
+  ])
   return (
-    jobs.length === 1 &&
-    job.state === 'done' &&
-    job.stage === 'model' &&
-    job.generation === generation &&
-    job.sourceSlug === sourceSlug &&
-    job.versionId === version._id &&
-    job.targetId === targetId
+    expectedVersionKey === version.versionKey &&
+    !!scan &&
+    scan.generation === generation &&
+    scan.sourceSlug === sourceSlug &&
+    !!scan.finishedAt &&
+    !scan.problem &&
+    !scan.pending &&
+    !scan.failed &&
+    !scan.held &&
+    authority(sourceSlug, scan.listingKey, observed) === event.bodyKey
   )
 }
 
@@ -282,24 +294,26 @@ export async function checkedRecord(
   const { eventKey, sourceSlug, bodyKey, meetingDate: day } = evidence
   // A release can choose among drafts of the same action. A local review
   // cannot silently migrate to a different file or one of two answers.
-  const proofs = await ctx.db
-    .query('historyEvidence')
-    .withIndex('by_generation_and_eventKey', (q) =>
-      q.eq('generation', generation).eq('eventKey', eventKey),
-    )
-    .take(2)
-  const drafts = await ctx.db
-    .query('pipelineDrafts')
-    .withIndex('by_generation_and_eventKey', (q) =>
-      q.eq('generation', generation).eq('eventKey', eventKey),
-    )
-    .take(2)
-  const events = await ctx.db
-    .query('historyEvents')
-    .withIndex('by_generation_and_eventKey', (q) =>
-      q.eq('generation', generation).eq('eventKey', eventKey),
-    )
-    .take(2)
+  const [proofs, drafts, events] = await Promise.all([
+    ctx.db
+      .query('historyEvidence')
+      .withIndex('by_generation_and_eventKey', (q) =>
+        q.eq('generation', generation).eq('eventKey', eventKey),
+      )
+      .take(2),
+    ctx.db
+      .query('pipelineDrafts')
+      .withIndex('by_generation_and_eventKey', (q) =>
+        q.eq('generation', generation).eq('eventKey', eventKey),
+      )
+      .take(2),
+    ctx.db
+      .query('historyEvents')
+      .withIndex('by_generation_and_eventKey', (q) =>
+        q.eq('generation', generation).eq('eventKey', eventKey),
+      )
+      .take(2),
+  ])
   if (
     proofs.length !== 1 ||
     drafts.length !== 1 ||
@@ -330,17 +344,14 @@ export async function checkedRecord(
     !matchesReceiptEvidence(evidence, draft.receipt, item.itemText)
   )
     return null
-  const live = currentEvent(
-    await orderedEvents(ctx, generation, matter.matterKey),
-  )
-  if (
-    live.hold ||
-    live.current?._id !== event._id ||
-    !(await currentFile(ctx, current))
-  )
+  const [matterEvents, fileOk, pages] = await Promise.all([
+    orderedEvents(ctx, generation, matter.matterKey),
+    currentFile(ctx, current),
+    checkedPages(ctx, current),
+  ])
+  const live = currentEvent(matterEvents)
+  if (live.hold || live.current?._id !== event._id || !fileOk || !pages)
     return null
-  const pages = await checkedPages(ctx, current)
-  if (!pages) return null
   const facts = await deriveEvent({
     generation,
     sourceSlug,

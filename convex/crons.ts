@@ -102,4 +102,11 @@ crons.cron(
   { timing: 'weekly' },
 )
 
+crons.interval(
+  'publish approved question updates',
+  { minutes: 1 },
+  internal.pipeline.updates.tick,
+  {},
+)
+
 export default crons

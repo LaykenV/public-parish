@@ -1,26 +1,27 @@
 import { parse } from 'parse5'
 import type { DefaultTreeAdapterTypes } from 'parse5'
+import { isId } from './shared'
 
 type Node = DefaultTreeAdapterTypes.Node
 type Link = { url: string; title: string }
 
-export function isId(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
-}
+const SKIP_TEXT = new Set(['script', 'style', 'template'])
+const GUID_PATH = /^\/document\/([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})\/?$/i
+const FILE_PATH = /^\/document\/(\d+)(?:\/[^/]+\.docx)?\/?$/i
+const HANDLE_QUERY = /^\?handle=[\da-f]{32}$/i
+const OPEN_TAG = /<[a-z]/gi
+const LOAD_IDENTITY = /\bMeetingOutputPage\.load\(\s*(\{[\s\S]*?\})\s*\)/
+const WHITESPACE = /\s+/g
+
+export { isId }
 
 function text(node: Node): string {
   if ('value' in node) return node.value
-  if (
-    !('childNodes' in node) ||
-    /^(script|style|template)$/.test(node.nodeName)
-  )
-    return ''
+  if (!('childNodes' in node) || SKIP_TEXT.has(node.nodeName)) return ''
   return node.childNodes.map(text).join('')
 }
 
-// The print link may end in .docx?handle=... but opens the same HTML as
-// /document/{id}. GUID exhibits have no reliable filename or extension.
-function documentUrl(href: string, origin: string) {
+function documentUrl(href: string, origin: string, originHost: string) {
   let url: URL
   try {
     url = new URL(href, origin)
@@ -28,33 +29,29 @@ function documentUrl(href: string, origin: string) {
     return
   }
   if (
-    !['http:', 'https:'].includes(url.protocol) ||
+    (url.protocol !== 'http:' && url.protocol !== 'https:') ||
     url.username ||
     url.password ||
     url.port ||
-    url.hostname !== new URL(origin).hostname
+    url.hostname !== originHost
   )
     return
-  const guid =
-    /^\/document\/([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})\/?$/i.exec(
-      url.pathname,
-    )
-  if (guid && !url.search) return origin + '/document/' + guid[1].toLowerCase()
-  const file = /^\/document\/(\d+)(?:\/[^/]+\.docx)?\/?$/i.exec(url.pathname)
+  const guid = GUID_PATH.exec(url.pathname)
+  if (guid && !url.search) return `${origin}/document/${guid[1].toLowerCase()}`
+  const file = FILE_PATH.exec(url.pathname)
   if (
     file &&
     isId(Number(file[1])) &&
-    (!url.search || /^\?handle=[\da-f]{32}$/i.test(url.search))
+    (!url.search || HANDLE_QUERY.test(url.search))
   ) {
-    return origin + '/document/' + Number(file[1])
+    return `${origin}/document/${Number(file[1])}`
   }
 }
 
-// Read the portal's embedded identity as data. A meeting page, sign-in
-// prompt or redirect to another meeting must not donate links to this one.
 export function meetingOutput(html: string, origin: string) {
-  if ((html.match(/<[a-z]/gi)?.length ?? 0) > 25_000)
+  if ((html.match(OPEN_TAG)?.length ?? 0) > 25_000)
     throw new Error('Too many HTML tags.')
+  const originHost = new URL(origin).hostname
   const links = new Map<string, Link>()
   let identity: { documentId: number; meetingId: number } | undefined
   let title = ''
@@ -64,9 +61,7 @@ export function meetingOutput(html: string, origin: string) {
     if (node.nodeName === 'script') {
       for (const child of node.childNodes) {
         if (!('value' in child)) continue
-        const match = /\bMeetingOutputPage\.load\(\s*(\{[\s\S]*?\})\s*\)/.exec(
-          child.value,
-        )
+        const match = LOAD_IDENTITY.exec(child.value)
         if (!match) continue
         const value: unknown = JSON.parse(match[1])
         if (
@@ -87,11 +82,11 @@ export function meetingOutput(html: string, origin: string) {
     if (node.nodeName === 'title') title = text(node).trim()
     if (node.nodeName !== 'a' || !('attrs' in node)) return
     const href = node.attrs.find((a) => a.name === 'href')?.value
-    const url = href && documentUrl(href, origin)
+    const url = href && documentUrl(href, origin, originHost)
     if (!url || links.has(url)) return
     links.set(url, {
       url,
-      title: text(node).replace(/\s+/g, ' ').trim().slice(0, 500),
+      title: text(node).replace(WHITESPACE, ' ').trim().slice(0, 500),
     })
   }
   visit(parse(html), 0)

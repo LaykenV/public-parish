@@ -9,6 +9,8 @@ import type { QueryCtx } from '../_generated/server'
 import schema from '../schema'
 import { getEvent, getMatter, HISTORY_WINDOW, orderedEvents } from './history'
 import { moneyKind } from './historySchema'
+import { automaticTrackers } from './historyTrackers'
+import type { TrackerEvidence } from './historyTrackers'
 import { normalizedIdentifier } from './matterEvidence'
 import { proceedingKey, reviewedTotal } from './matterLinks'
 
@@ -16,6 +18,7 @@ type Link = Doc<'historyLinks'>
 const generation = v.string()
 const eventArgs = { generation, eventKey: v.string() }
 const page = { paginationOpts: paginationOptsValidator }
+const maxPublicTrackers = 5 // releaseBuild rejects larger publications.
 
 async function usable(ctx: QueryCtx, link: Link) {
   if (link.state !== 'verified') return false
@@ -35,8 +38,10 @@ async function supportedProject(ctx: QueryCtx, project: Link) {
     !(await usable(ctx, project))
   )
     return false
-  const id = await ctx.db.get('historyLinks', project.identifierId)
-  const party = await ctx.db.get('historyLinks', project.partyId)
+  const [id, party] = await Promise.all([
+    ctx.db.get('historyLinks', project.identifierId),
+    ctx.db.get('historyLinks', project.partyId),
+  ])
   return (
     !!id &&
     !!party &&
@@ -52,6 +57,7 @@ export async function projectsForEvent(
   ctx: QueryCtx,
   gen: string,
   eventKey: string,
+  reviewed?: TrackerEvidence,
 ) {
   const links = await ctx.db
     .query('historyLinks')
@@ -60,6 +66,7 @@ export async function projectsForEvent(
     )
     .take(101)
   const projects = new Map<string, Link>()
+  const decided = new Set<string>()
   const seen = new Set<string>()
   let truncated = links.length > 100
   for (const link of links.slice(0, 100)) {
@@ -80,12 +87,13 @@ export async function projectsForEvent(
           q
             .eq('generation', gen)
             .eq('proceedingKey', link.proceedingKey)
-            .eq('relation', 'project')
-            .eq('state', 'verified'),
+            .eq('relation', 'project'),
       )
       .take(26)
     if (candidates.length > 25) truncated = true
     for (const project of candidates.slice(0, 25)) {
+      // A withdrawn project or broken dependency cannot be restored by a rule.
+      decided.add(project.value)
       if (
         !projects.has(project.value) &&
         (await supportedProject(ctx, project))
@@ -94,7 +102,21 @@ export async function projectsForEvent(
       }
     }
   }
-  return { projects: [...projects.values()], truncated }
+  const trackerSlugs = [...projects.keys()]
+  if (
+    reviewed &&
+    reviewed.proof.generation === gen &&
+    reviewed.proof.eventKey === eventKey &&
+    !truncated &&
+    trackerSlugs.length < maxPublicTrackers
+  ) {
+    const matches = await automaticTrackers(ctx, reviewed, links)
+    for (const slug of matches) {
+      if (!decided.has(slug)) trackerSlugs.push(slug)
+      if (trackerSlugs.length === maxPublicTrackers) break
+    }
+  }
+  return { projects: [...projects.values()], trackerSlugs, truncated }
 }
 
 export const projects = internalQuery({
@@ -103,7 +125,14 @@ export const projects = internalQuery({
     projects: v.array(schema.doc('historyLinks')),
     truncated: v.boolean(),
   }),
-  handler: (ctx, args) => projectsForEvent(ctx, args.generation, args.eventKey),
+  handler: async (ctx, args) => {
+    const result = await projectsForEvent(
+      ctx,
+      args.generation,
+      args.eventKey,
+    )
+    return { projects: result.projects, truncated: result.truncated }
+  },
 })
 
 export const matter = internalQuery({
@@ -128,13 +157,15 @@ export const matter = internalQuery({
     }
     if (!current) return null
     const key = current.matterKey
-    const events = await orderedEvents(ctx, args.generation, key)
-    const followup = await ctx.db
-      .query('historyFollowups')
-      .withIndex('by_generation_and_matterKey', (q) =>
-        q.eq('generation', args.generation).eq('matterKey', key),
-      )
-      .unique()
+    const [events, followup] = await Promise.all([
+      orderedEvents(ctx, args.generation, key),
+      ctx.db
+        .query('historyFollowups')
+        .withIndex('by_generation_and_matterKey', (q) =>
+          q.eq('generation', args.generation).eq('matterKey', key),
+        )
+        .unique(),
+    ])
     return {
       matter: current,
       events: events.slice(0, HISTORY_WINDOW),
@@ -196,12 +227,10 @@ export const byIdentifier = internalQuery({
             .eq('state', 'verified'),
       )
       .paginate(args.paginationOpts)
-    const active = []
-    for (const link of result.page) {
-      if (link.role === (args.role ?? 'primary') && (await usable(ctx, link)))
-        active.push(link)
-    }
-    return { ...result, page: active }
+    const role = args.role ?? 'primary'
+    const matching = result.page.filter((link) => link.role === role)
+    const ok = await Promise.all(matching.map((link) => usable(ctx, link)))
+    return { ...result, page: matching.filter((_, i) => ok[i]) }
   },
 })
 
@@ -254,28 +283,36 @@ export const total = internalQuery({
   handler: async (ctx, args) => {
     if (args.linkIds.length > 100)
       throw new Error('Select up to 100 reviewed amounts.')
-    const amounts = []
-    for (const id of args.linkIds) {
-      const link = await ctx.db.get('historyLinks', id)
+    const fetched = await Promise.all(
+      args.linkIds.map((id) => ctx.db.get('historyLinks', id)),
+    )
+    const amounts: Link[] = []
+    for (const link of fetched) {
       if (!link || link.generation !== args.generation) return null
       amounts.push(link)
     }
     const replaced = new Set(amounts.map((a) => a.money?.replaces))
-    for (const amount of amounts) {
-      if (replaced.has(amount._id)) continue
-      // Reject a stale subtotal even if the caller forgot to include the
-      // revised figure. The selected set must contain every current head.
-      const revision = await ctx.db
-        .query('historyLinks')
-        .withIndex('by_generation_and_money_replaces_and_state', (q) =>
-          q
-            .eq('generation', args.generation)
-            .eq('money.replaces', amount._id)
-            .eq('state', 'verified'),
-        )
-        .first()
-      if (revision || !(await usable(ctx, amount))) return null
-    }
+    const heads = amounts.filter((a) => !replaced.has(a._id))
+    const checks = await Promise.all(
+      heads.map(async (amount) => {
+        // Reject a stale subtotal even if the caller forgot to include the
+        // revised figure. The selected set must contain every current head.
+        const [revision, ok] = await Promise.all([
+          ctx.db
+            .query('historyLinks')
+            .withIndex('by_generation_and_money_replaces_and_state', (q) =>
+              q
+                .eq('generation', args.generation)
+                .eq('money.replaces', amount._id)
+                .eq('state', 'verified'),
+            )
+            .first(),
+          usable(ctx, amount),
+        ])
+        return !revision && ok
+      }),
+    )
+    if (checks.some((ok) => !ok)) return null
     return reviewedTotal(amounts, args.group)
   },
 })
@@ -362,16 +399,14 @@ export const byName = internalQuery({
           .eq('state', 'verified'),
       )
       .paginate(args.paginationOpts)
-    const active = []
-    for (const link of result.page) {
-      if (
-        await (link.relation === 'project'
+    const ok = await Promise.all(
+      result.page.map((link) =>
+        link.relation === 'project'
           ? supportedProject(ctx, link)
-          : usable(ctx, link))
-      )
-        active.push(link)
-    }
-    return { ...result, page: active }
+          : usable(ctx, link),
+      ),
+    )
+    return { ...result, page: result.page.filter((_, i) => ok[i]) }
   },
 })
 

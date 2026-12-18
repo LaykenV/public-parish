@@ -1,8 +1,7 @@
 import type { FoundDocument } from '../../sources/adapters'
 import { hostAllowed } from '../../sources/http'
 import { sourceConfig } from '../../sources/registry'
-import type { Discover, Report } from './riverFetch'
-import { discoverLettings } from './stateOutcomesDotd'
+import type { Discover, Report } from './shared'
 import {
   attr,
   elements,
@@ -18,7 +17,13 @@ import type { BodyCheck, ExtraSource } from './types'
 const packets = sourceConfig('state-bond-commission')!
 const calendar = 'https://www.treasury.la.gov/state-bond-commission'
 const archive = 'https://www.treasury.la.gov/bond-commission-meetings-archive'
-const lettings = 'https://wwwapps.dotd.la.gov/engineering/lettings/'
+
+const UGD_PDF = /^\/(?:_files\/)?ugd\/[\w-]+\.pdf$/i
+const KEY_CLEAN = /[\s()*]/g
+const LOC_KEY = /^LOC\d+$/
+const RES_KEY = /^RES\d+$/
+const PACKET_LINK = /\b(?:packet|agenda)\b/i
+const MEDIA_LINK = /^(?:➲|video|audio)$/i
 
 function pdf(anchor: Element) {
   const href = attr(anchor, 'href')
@@ -27,12 +32,12 @@ function pdf(anchor: Element) {
   url.hash = ''
   if (url.protocol !== 'https:' || !hostAllowed(url.href, packets.allowedHosts))
     return
-  if (!/^\/(?:_files\/)?ugd\/[\w-]+\.pdf$/i.test(url.pathname)) return
+  if (!UGD_PDF.test(url.pathname)) return
   return url.href
 }
 
 function documentLabel(text: string, column: number) {
-  const key = text.toUpperCase().replace(/[\s()*]/g, '')
+  const key = text.toUpperCase().replace(KEY_CLEAN, '')
   if (column === 4 && key === 'PRELIMINARY') return 'Preliminary agenda'
   if (column === 5 && key === 'POSTED') return 'Posted agenda'
   if (column === 6) {
@@ -42,8 +47,8 @@ function documentLabel(text: string, column: number) {
     if (key === 'CANCELLATIONNOTICE') return 'Cancellation notice'
   }
   if (column === 7) {
-    if (/^LOC\d+$/.test(key)) return key + ' line of credit certificate'
-    if (/^RES\d+$/.test(key)) return key + ' rescission certificate'
+    if (LOC_KEY.test(key)) return key + ' line of credit certificate'
+    if (RES_KEY.test(key)) return key + ' rescission certificate'
   }
 }
 
@@ -56,7 +61,7 @@ function meetingRows(page: Page, report: Report, from?: string) {
     const rows = elements(table, 'tr').map((row) =>
       row.childNodes.filter(
         (node): node is Element =>
-          'tagName' in node && ['th', 'td'].includes(node.tagName),
+          'tagName' in node && (node.tagName === 'th' || node.tagName === 'td'),
       ),
     )
     const headers = rows.at(0)?.map((cell) => label(cell).toLowerCase())
@@ -99,7 +104,7 @@ const discoverCommission: Discover = async (source, now, report) => {
   const owned = new Set<string>()
   try {
     for (const link of elements(await read(packets.rootUrl), 'a')) {
-      if (!/\b(?:packet|agenda)\b/i.test(label(link))) continue
+      if (!PACKET_LINK.test(label(link))) continue
       const url = pdf(link)
       if (url) owned.add(url)
     }
@@ -129,7 +134,7 @@ const discoverCommission: Discover = async (source, now, report) => {
     for (let column = 4; column < cells.length; column++) {
       for (const link of elements(cells[column], 'a')) {
         const text = label(link)
-        if (/^(?:➲|video|audio)$/i.test(text)) continue
+        if (MEDIA_LINK.test(text)) continue
         const url = pdf(link)
         if (url && owned.has(url)) continue
         const name = documentLabel(text, column)
@@ -161,7 +166,7 @@ const discoverCommission: Discover = async (source, now, report) => {
         }
         files.set(url, {
           url,
-          title: packets.name + ' · ' + name + ' · ' + day,
+          title: `${packets.name} · ${name} · ${day}`,
           meetingDay: day,
           recordKind,
         })
@@ -206,19 +211,6 @@ export const sources: ExtraSource[] = [
     listings: [],
     discover: discoverCommission,
   },
-  {
-    slug: 'dotd-lettings',
-    name: 'Louisiana DOTD construction notices, addenda and bid results',
-    jurisdictionSlug: 'louisiana',
-    category: 'budget',
-    rootUrl: lettings,
-    allowedHosts: [new URL(lettings).hostname],
-    cadenceHours: 6,
-    maxDocsPerRun: 8,
-    firecrawl: 'never',
-    listings: [],
-    discover: discoverLettings,
-  },
 ]
 
 export const bodies: BodyCheck[] = [
@@ -236,20 +228,5 @@ export const bodies: BodyCheck[] = [
     ],
     fallback:
       'Match the numbered agenda to the minutes. Check the certificate and every exhibit for later credit changes.',
-  },
-  {
-    parish: 'louisiana',
-    body: 'Louisiana Department of Transportation and Development',
-    kind: 'other',
-    officialUrl: lettings,
-    sourceSlugs: [sources[1].slug],
-    checkedOn: '2026-12-17',
-    channels: ['notice', 'result', 'attachment'],
-    gaps: [
-      'A bid result identifies a bid. It cannot establish a contract award, payment or completed work.',
-      'The six-month planning app, restricted plans and bidder registration are outside this check.',
-    ],
-    fallback:
-      'Check addenda for withdrawals or a new opening date. Verify any award separately against a dated agency record for the same proposal.',
   },
 ]

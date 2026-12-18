@@ -15,12 +15,16 @@ import {
   readBoundedBytes,
   USER_AGENT,
 } from '../sources/http'
-import { sameListingContext } from './policy'
+import {
+  archiveOnlyReason,
+  sameListingContext,
+  shouldForceExtract,
+} from './policy'
 import { configuration } from './catalog'
 import { discoverListing } from './discovery'
 import { chicagoDay } from '../../src/lib/chicago-day'
 import { MAX_OCR_ARCHIVE_BYTES, ocrFromArchive, readPacket } from './reading'
-import { MAX_PACKET_PAGES } from './segments'
+import { completeForReview, MAX_PACKET_PAGES } from './segments'
 import { claim } from './tables'
 import type { Ticket } from './work'
 
@@ -33,6 +37,11 @@ type PipelineError = {
   retryAfterMs?: number
 }
 const api = internal.pipeline
+const UNSAFE_LOC_RE = /outside this source.s allowed hosts|exceeded .*redirects/
+const TIMEOUT_RE = /timeout|timed out|aborted/i
+const DIGITS_RE = /^\d+$/
+const PDF_EXT_RE = /\.pdf(?:$|[?#])/i
+const PDF_MIME_RE = /application\/pdf/i
 
 // Limit each transaction by both the document count and the request bytes.
 // The largest single page is bounded separately by the reader.
@@ -66,17 +75,9 @@ function* batches<T>(
 function failure(error: unknown, stage: string): PipelineError {
   if (error instanceof PayloadTooLargeError)
     return { outcome: 'held', reason: 'oversized_file' }
-  if (
-    error instanceof Error &&
-    /outside this source.s allowed hosts|exceeded .*redirects/.test(
-      error.message,
-    )
-  )
+  if (error instanceof Error && UNSAFE_LOC_RE.test(error.message))
     return { outcome: 'held', reason: 'unsafe_location' }
-  if (
-    error instanceof Error &&
-    /timeout|timed out|aborted/i.test(error.name + ' ' + error.message)
-  )
+  if (error instanceof Error && TIMEOUT_RE.test(error.name + ' ' + error.message))
     return { outcome: 'retry', reason: stage + '_timeout' }
   // Never persist raw provider messages, signed URLs or stack traces.
   return { outcome: 'retry', reason: stage + '_failed' }
@@ -148,7 +149,7 @@ async function fetchOriginal(
       [408, 425, 429].includes(response.status) || response.status >= 500
     const retryAfter = response.headers.get('retry-after')
     const delay = retryAfter
-      ? /^\d+$/.test(retryAfter)
+      ? DIGITS_RE.test(retryAfter)
         ? Number(retryAfter) * 1000
         : Date.parse(retryAfter) - Date.now()
       : 0
@@ -170,8 +171,8 @@ async function fetchOriginal(
     !bytes.length ||
     (!pdf &&
       (BLOCKED_PAGE.test(new TextDecoder().decode(bytes.slice(0, 8000))) ||
-        /\.pdf(?:$|[?#])/i.test(observation.url) ||
-        /application\/pdf/i.test(contentType)))
+        PDF_EXT_RE.test(observation.url) ||
+        PDF_MIME_RE.test(contentType)))
   ) {
     await ctx.runMutation(api.queue.fail, {
       ...ticket,
@@ -251,14 +252,15 @@ async function read(ctx: ActionCtx, ticket: Ticket, { job, version }: Context) {
     ocr,
     maxOcrPages: MAX_PACKET_PAGES,
   })
-  const { readerVersion, digest, totalPages, issues, complete } = packet
+  const { readerVersion, digest, totalPages } = packet
+  const complete = completeForReview(packet, job.sourceSlug, version.recordKind)
   const start = await ctx.runMutation(api.packets.begin, {
     ...ticket,
     readerVersion,
     digest,
     totalPages,
     totalItems: packet.items.length,
-    issues,
+    issues: complete ? [] : packet.issues,
     complete,
     ocrDigest,
   })
@@ -293,16 +295,28 @@ async function review(
 ) {
   if (!version || !item || !reading?.sealedAt)
     throw new Error('Missing source item.')
-  if (
+  const forceExtract = shouldForceExtract(
+    version.selection,
+    target?.unresolved,
+    job.lane === 'followup',
+  )
+  const archiveReason =
     target?.currentVersionId !== version._id ||
     target.currentReadingId !== reading._id
-  ) {
-    // The mutation checks this again after any concurrent version change.
+      ? 'superseded_input'
+      : run.mode === 'replay' || forceExtract
+        ? null
+        : archiveOnlyReason(version.selection, {
+            includeUndated: run.includeUndatedPaid,
+            includeContext: run.includeContextPaid,
+          })
+  if (archiveReason) {
+    // The mutation checks currency again after any concurrent version change.
     await ctx.runMutation(api.results.accept, {
       ...ticket,
       result: {
         disposition: 'archived',
-        reason: 'superseded_input',
+        reason: archiveReason,
         verified: [],
         flagged: [],
         fingerprint: item.fingerprint,
@@ -328,7 +342,7 @@ async function review(
     itemText: item.itemText,
     itemFingerprint: item.fingerprint,
     readerVersion: reading.readerVersion,
-    forceExtract: version.selection === 'unresolved',
+    forceExtract,
     allowPaid: run.allowPaid && run.mode !== 'replay',
   })
   await ctx.runMutation(api.results.accept, { ...ticket, result })

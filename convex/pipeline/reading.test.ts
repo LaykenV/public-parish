@@ -13,7 +13,7 @@ import {
 import { sha256 } from './readingOcr'
 import { contrastSlide, measureBlankScan } from './readingScan'
 import type { PacketReading } from './segments'
-import { MAX_EVIDENCE_CHARS } from './segments'
+import { completeForReview, MAX_EVIDENCE_CHARS } from './segments'
 
 const options = {
   contentType: 'application/pdf',
@@ -99,6 +99,69 @@ function checkInventory(reading: PacketReading) {
     expect(Buffer.byteLength(JSON.stringify(item))).toBeLessThan(500 * 1024)
   }
 }
+
+test('only isolated blank council extracts with an earlier agenda item can be archived', async () => {
+  const source = 'st-bernard-parish'
+  const heading =
+    'PUBLIC NOTICE - ST. BERNARD PARISH COUNCIL MEETING - AGENDA\nPUBLIC HEARINGS\n7. Summary No. 1102\nConsider the Paris Road zoning change.'
+  const form = [
+    '#7',
+    'EXTRACT OF THE OFFICIAL PROCEEDINGS OF THE COUNCIL OF THE PARISH',
+    'OF ST. BERNARD, STATE OF LOUISIANA',
+    'On motion of XXXX, seconded by XXXX, it was moved to introduce the following ordinance:',
+    'Summary No. 1102',
+    'YEAS:',
+    'NAYS:',
+    'ABSENT:',
+    'The Council Chair, A. Smith, cast his vote as XXX.',
+    'And the motion was declared adopted.',
+  ].join('\n')
+  const read = (body: string) =>
+    readPacket(packet([{ text: heading }, { text: body }]), {
+      ...options,
+      sourceSlug: source,
+    })
+  const r = await read(form)
+  checkInventory(r)
+  expect(r.complete).toBe(false)
+  expect(r.issues).toEqual(['held_items'])
+  expect(completeForReview(r, source, 'agenda')).toBe(true)
+  expect(completeForReview(r, source, 'minutes')).toBe(false)
+  expect(completeForReview(r, 'other', 'agenda')).toBe(false)
+  expect(r.items.find((i) => i.label === '#7')).toMatchObject({
+    status: 'held',
+    issues: ['unfilled_vote_template'],
+  })
+  for (const changed of [
+    form.replace('#7', '#8'),
+    form.replace('motion of XXXX', 'motion of Smith'),
+    form.replace('as XXX.', 'as YEA.'),
+    form + '\nYEAS: 6 NAYS: 1',
+  ]) {
+    expect(completeForReview(await read(changed), source, 'agenda')).toBe(false)
+  }
+  for (const change of [
+    (p: PacketReading) => {
+      p.pages[1].method = 'ocr'
+    },
+    (p: PacketReading) => {
+      p.pages[0].issues.push('unclear')
+    },
+    (p: PacketReading) => {
+      p.issues.push('item_limit')
+    },
+    (p: PacketReading) => {
+      p.items.at(-1)!.issues.push('payment_details_review')
+    },
+    (p: PacketReading) => {
+      p.items[0].spans.push({ page: 2, start: 0, end: 20, role: 'context' })
+    },
+  ]) {
+    const changed = structuredClone(r)
+    change(changed)
+    expect(completeForReview(changed, source, 'agenda')).toBe(false)
+  }
+})
 
 test('reads past page 20 and 80,000 characters, including a vote on the next page', async () => {
   const input = Array.from({ length: 43 }, (_, i) => ({

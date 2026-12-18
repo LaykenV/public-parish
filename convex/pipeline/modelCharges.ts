@@ -8,6 +8,10 @@ import { env } from '../_generated/server'
 import { sha256HexOfText } from '../lib/hashing'
 import type { AiCallOutcome } from '../validators'
 import type { ModelInput, ModelIntent } from './modelSchema'
+import { activePermit } from './liveDelivery'
+import { activeUpdates } from './updatePermit'
+import { getGeneration, owns } from './work'
+import { shouldForceExtract } from './policy'
 
 export const MODEL_TIMEOUT_MS = 75_000
 const MAX_ATTEMPTS = 3
@@ -103,54 +107,166 @@ export async function matchesJob(
     | 'packetKey'
     | 'bindingDigest'
   >,
+  sharing?: 'source' | 'recipient',
 ) {
   if (!job.itemId || !job.targetId || !job.versionId) return false
-  const item = await ctx.db.get('pipelineItems', job.itemId)
+  const [item, target, version] = await Promise.all([
+    ctx.db.get('pipelineItems', job.itemId),
+    ctx.db.get('pipelineTargets', job.targetId),
+    ctx.db.get('pipelineVersions', job.versionId),
+  ])
   if (
     !item ||
     item.generation !== job.generation ||
     item.itemKey !== intent.itemKey ||
     item.status !== 'ready' ||
-    item.disposition !== 'pending' ||
+    (item.disposition !== 'pending' &&
+      !(
+        sharing === 'source' &&
+        (item.disposition === 'verified' || item.disposition === 'archived')
+      )) ||
     item.digest !== intent.evidenceDigest ||
-    (await sha256HexOfText(item.evidence)) !== intent.evidenceDigest
-  )
-    return false
-  const reading = await ctx.db.get('pipelineReadings', item.readingId)
-  if (
-    !reading?.sealedAt ||
-    reading.generation !== job.generation ||
-    reading.versionId !== job.versionId ||
-    reading.readerVersion !== intent.readerVersion
-  )
-    return false
-  const target = await ctx.db.get('pipelineTargets', job.targetId)
-  if (
     !target ||
     target.generation !== job.generation ||
     target.currentVersionId !== job.versionId ||
-    target.currentReadingId !== item.readingId
+    target.currentReadingId !== item.readingId ||
+    !version ||
+    version.generation !== job.generation ||
+    version.sourceSlug !== job.sourceSlug ||
+    version.targetId !== job.targetId ||
+    version.versionKey !== intent.versionKey
   )
     return false
-  const version = await ctx.db.get('pipelineVersions', job.versionId)
-  return (
-    !!version &&
-    version.generation === job.generation &&
-    version.sourceSlug === job.sourceSlug &&
-    version.targetId === job.targetId &&
-    version.versionKey === intent.versionKey &&
-    (await bindingDigest({
+  const [reading, evidenceHash, bindHash, packetHash] = await Promise.all([
+    ctx.db.get('pipelineReadings', item.readingId),
+    sha256HexOfText(item.evidence),
+    bindingDigest({
       ...version,
       publishedDate: version.postedDay ?? version.publishedDate,
       itemText: item.itemText,
       itemFingerprint: item.fingerprint,
       text: item.evidence,
-      forceExtract: version.selection === 'unresolved',
-    })) === intent.bindingDigest &&
-    (await sha256HexOfText(
-      JSON.stringify([version.sourceSlug, version.url]),
-    )) === intent.packetKey
+      forceExtract: shouldForceExtract(
+        version.selection,
+        target.unresolved,
+        job.lane === 'followup',
+      ),
+    }),
+    sha256HexOfText(JSON.stringify([version.sourceSlug, version.url])),
+  ])
+  return (
+    evidenceHash === intent.evidenceDigest &&
+    !!reading?.sealedAt &&
+    (!sharing ||
+      (reading.complete && !reading.issues.length && !item.issues.length)) &&
+    reading.generation === job.generation &&
+    reading.versionId === job.versionId &&
+    reading.readerVersion === intent.readerVersion &&
+    bindHash === intent.bindingDigest &&
+    packetHash === intent.packetKey
   )
+}
+
+// Only the live publisher and its independent listing monitor can share a
+// request. They still read their own originals and run all validation locally.
+// The switch, both approvals and both jobs are rechecked inside recordReuse.
+export async function peerAttempt(
+  ctx: QueryCtx,
+  intent: ModelIntent,
+  now: number,
+): Promise<Doc<'pipelineModelAttempts'> | null> {
+  if (env.PIPELINE_SHADOW_ENABLED !== 'true') return null
+  const [permit, updates] = await Promise.all([
+    activePermit(ctx),
+    activeUpdates(ctx, now),
+  ])
+  if (!permit || !updates || permit.generation !== updates.row.generation)
+    return null
+  const { publisher } = updates.grant
+  const peer =
+    intent.generation === publisher
+      ? permit.shadow
+      : intent.generation === permit.shadow
+        ? publisher
+        : null
+  if (!peer || peer === intent.generation) return null
+  const [row, source, active] = await Promise.all([
+    lastAttempt(ctx, peer, intent.callKey),
+    getGeneration(ctx, peer),
+    owns(ctx, intent, 'model', now),
+  ])
+  if (
+    !row ||
+    row.state === 'retry' ||
+    row.state === 'released' ||
+    !active ||
+    active.run.generation !== intent.generation ||
+    active.run.mode !== 'shadow' ||
+    source?.mode !== 'shadow' ||
+    source.state !== 'running'
+  )
+    return null
+  const stop = {
+    ...row,
+    state: 'blocked' as const,
+    detail: 'Check the paired monitor request and its charge.',
+    responseJson: undefined,
+    responseDigest: undefined,
+  }
+  if (
+    row.sourceSlug !== intent.sourceSlug ||
+    active.job.sourceSlug !== row.sourceSlug ||
+    !active.run.sourceSlugs.includes(row.sourceSlug) ||
+    !source.sourceSlugs.includes(row.sourceSlug) ||
+    row.jurisdictionSlug !== intent.jurisdictionSlug ||
+    row.versionKey !== intent.versionKey ||
+    row.stage !== intent.stage ||
+    row.wireModel !== intent.wireModel ||
+    row.readerVersion !== intent.readerVersion ||
+    row.packetKey !== intent.packetKey ||
+    row.evidenceDigest !== intent.evidenceDigest ||
+    row.bindingDigest !== intent.bindingDigest ||
+    row.promptDigest !== intent.promptDigest ||
+    row.fingerprint !== intent.fingerprint ||
+    !(await matchesJob(ctx, active.job, intent, 'recipient'))
+  )
+    return stop
+  if (row.state === 'in_flight' && row.expiresAt > now)
+    return {
+      ...stop,
+      state: 'in_flight',
+      detail: 'Waiting for the paired monitor request.',
+    }
+  if (
+    row.state !== 'cached' ||
+    !row.responseJson ||
+    !row.settledAt ||
+    row.settledAt > now
+  )
+    return stop
+  const [job, usage, responseDigest] = await Promise.all([
+    ctx.db.get('pipelineJobs', row.jobId),
+    ctx.db.get('aiUsageLogs', row.logId),
+    sha256HexOfText(row.responseJson),
+  ])
+  if (
+    !job ||
+    job.generation !== peer ||
+    job.sourceSlug !== row.sourceSlug ||
+    job.stage !== 'model' ||
+    !(await matchesJob(ctx, job, row, 'source')) ||
+    usage?.scope !== 'sources' ||
+    usage.outcome !== 'success' ||
+    usage.settledAt !== row.settledAt ||
+    usage.chargedMicros !== row.chargedMicros ||
+    usage.route !== row.route ||
+    usage.role !== row.role ||
+    usage.requestedModel !== row.requestedModel ||
+    usage.servedModel !== row.servedModel ||
+    responseDigest !== row.responseDigest
+  )
+    return stop
+  return row
 }
 
 function reject(reason: string): never {
@@ -190,13 +306,19 @@ export async function changeModelSpend(
     ['parish', jurisdictionSlug, budget.parishMicros],
     ['stage', stage, budget.totalMicros],
   ] as const
-  for (const [kind, key, limit] of buckets) {
-    const row = await ctx.db
-      .query('pipelineModelSpend')
-      .withIndex('by_generation_and_kind_and_key', (q) =>
-        q.eq('generation', generation).eq('kind', kind).eq('key', key),
-      )
-      .unique()
+  const rows = await Promise.all(
+    buckets.map(([kind, key]) =>
+      ctx.db
+        .query('pipelineModelSpend')
+        .withIndex('by_generation_and_kind_and_key', (q) =>
+          q.eq('generation', generation).eq('kind', kind).eq('key', key),
+        )
+        .unique(),
+    ),
+  )
+  for (let i = 0; i < buckets.length; i++) {
+    const [kind, key, limit] = buckets[i]
+    const row = rows[i]
     const chargedMicros = (row?.chargedMicros ?? 0) + delta
     if (reserving && chargedMicros > limit) {
       reject(
@@ -252,20 +374,38 @@ export async function recordModelIntent(
     !(await liveClaim(ctx, intent, now))
   )
     reject('Paid processing is off or the worker lost its claim.')
-  const prior = await lastAttempt(ctx, intent.generation, intent.callKey)
-  if (prior && prior.state !== 'retry' && prior.state !== 'released') {
-    reject('This call already has a result, hold or reservation.')
-  }
-  // Starting another generation must not bypass a pending or uncertain bill.
-  for (const state of ['in_flight', 'uncertain'] as const) {
-    const unresolved = await ctx.db
+  const [prior, inFlight, uncertain, reuse] = await Promise.all([
+    lastAttempt(ctx, intent.generation, intent.callKey),
+    ctx.db
       .query('pipelineModelAttempts')
       .withIndex('by_callKey_and_state', (q) =>
-        q.eq('callKey', intent.callKey).eq('state', state),
+        q.eq('callKey', intent.callKey).eq('state', 'in_flight'),
       )
-      .first()
-    if (unresolved) reject('An earlier charge still needs reconciliation.')
-  }
+      .first(),
+    ctx.db
+      .query('pipelineModelAttempts')
+      .withIndex('by_callKey_and_state', (q) =>
+        q.eq('callKey', intent.callKey).eq('state', 'uncertain'),
+      )
+      .first(),
+    ctx.db
+      .query('pipelineModelUses')
+      .withIndex('by_jobId_and_callKey', (q) =>
+        q.eq('jobId', intent.jobId).eq('callKey', intent.callKey),
+      )
+      .unique(),
+  ])
+  if (reuse && !prior)
+    reject('Recheck the approval for the previously reused request.')
+  if (prior && prior.state !== 'retry' && prior.state !== 'released')
+    reject('This call already has a result, hold or reservation.')
+  // Starting another generation must not bypass a pending or uncertain bill.
+  if (inFlight || uncertain)
+    reject('An earlier charge still needs reconciliation.')
+  // The other worker may have settled after our last query. Reading its
+  // journal inside the reservation keeps concurrent commits serializable.
+  if (await peerAttempt(ctx, intent, now))
+    reject('A paired monitor already recorded this request.')
   await changeModelSpend(ctx, intent, micros, now, charge.remaining)
   await ctx.db.insert('pipelineModelAttempts', {
     ...intent,

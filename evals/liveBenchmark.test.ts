@@ -157,6 +157,7 @@ describe.skipIf(!RUN_LIVE)('live Pareto benchmark', () => {
         match: scored.exactMatch,
         pImpact: result.hasConsequentialImpact,
         pRoutine: result.isRoutineOnly,
+        impactScore: result.residentImpactScore,
         ms: result.latencyMs,
         usdPer1k: Number((result.costUsd * 1000).toFixed(4)),
       })

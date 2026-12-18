@@ -1,20 +1,21 @@
 // @vitest-environment node
 // Fictional cases, only in convex-test. Exercise the normal sealed worker
 // input, synthetic result callback, current draft and authenticated review.
-import { createHash } from 'node:crypto'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { api, internal } from '../_generated/api'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx } from '../_generated/server'
-import { enforceHeatBand } from '../receipts/heat'
-import { reviewedFields } from '../receipts/pipeline'
-import { cleanDraft } from '../receipts/testDocument.fixture'
 import { modules } from '../test.setup'
 import schema from '../schema'
 import { localEffect } from './historyLocal'
 import type { Selection } from './historyLocalParish'
 import { checkedRecord } from './historyLocalRecords'
+import {
+  seedTestUser,
+  storeTextRaw,
+  verifiedReceipt,
+} from './testHelpers.fixture'
 
 const generation = 'local-proof-test'
 const now = Date.parse('2026-12-17T18:00:00Z')
@@ -49,21 +50,16 @@ afterEach(() => {
 
 async function setup() {
   const t = convexTest(schema, modules)
-  const signIn = async (email: string) => {
-    const subject = await t.run((ctx) =>
-      ctx.db.insert('users', {
-        email,
-        googleAccountId: email,
-        emailVerified: true,
-        createdAt: now,
-        updatedAt: now,
-        lastSignedInAt: now,
-      }),
-    )
-    return { subject, session: t.withIdentity({ subject }) }
-  }
-  const { session: owner, subject } = await signIn('owner@example.invalid')
-  const { session: reader } = await signIn('reader@example.invalid')
+  const { session: owner, subject } = await seedTestUser(
+    t,
+    'owner@example.invalid',
+    now,
+  )
+  const { session: reader } = await seedTestUser(
+    t,
+    'reader@example.invalid',
+    now,
+  )
   await t.mutation(queue.start, {
     generation,
     mode: 'replay',
@@ -77,8 +73,8 @@ async function setup() {
     quotes: string[],
     url = 'https://www.treasury.la.gov/fictional/' + recordKind + '.txt',
   ) => {
-    const storageId = await t.run((ctx) => ctx.storage.store(new Blob([text])))
-    const digest = createHash('sha256').update(text).digest('hex')
+    const raw = await storeTextRaw(t, text, url)
+    const { storageId, digest } = raw
     const document = {
       url,
       title: 'Fictional meeting ' + recordKind,
@@ -89,13 +85,7 @@ async function setup() {
       generation,
       listingKey: sourceSlug + ':0',
       document,
-      raw: {
-        storageId,
-        digest,
-        bytes: Buffer.byteLength(text),
-        contentType: 'text/plain',
-        finalUrl: url,
-      },
+      raw,
     })
     expect(await t.action(worker.step, { generation })).toBe(true)
     let ready
@@ -119,14 +109,10 @@ async function setup() {
             : 'The department listed a bid'
       const receipt =
         selected &&
-        reviewedFields(
+        verifiedReceipt(
+          { ...document, sourceName: 'Fictional board' },
+          item.evidence,
           {
-            ...document,
-            sourceName: 'Fictional board',
-            jurisdictionSlug: 'louisiana',
-            text: item.evidence,
-          },
-          cleanDraft({
             headline,
             plainEnglishSummary: headline + '.',
             tldrBullets: [headline],
@@ -144,16 +130,8 @@ async function setup() {
             nextDeadline: { date: null, action: null },
             citations: quotes.map((quote) => ({ quote })),
             videoBrief: { hook: '', beats: [], angle: null },
-          }),
-          'gemini-4-neon',
-          {
-            reviewModel: 'meta/muse-ember-1.1',
-            decision: {
-              reviewState: 'verified',
-              reviewNotes: 'Synthetic test.',
-              heat: enforceHeatBand(30, []),
-            },
           },
+          { heatScore: 30, heatSignals: [], reviewNotes: 'Synthetic test.' },
         )
       expect(
         await t.mutation(results.accept, {
@@ -430,71 +408,40 @@ test('never promotes a confirmed name, same year, similar case or unrelated item
 })
 
 type Staged = Awaited<ReturnType<Awaited<ReturnType<typeof setup>>['stage']>>
-type Damage = (ctx: MutationCtx, row: Staged) => Promise<unknown>
-const damage: Array<[string, Damage]> = [
-  ['missing original', (ctx, r) => ctx.storage.delete(r.storageId)],
-  [
-    'changed file SHA',
-    (ctx, r) =>
-      ctx.db.patch('pipelineVersions', r.version._id, {
-        digest: '0'.repeat(64),
-      }),
-  ],
-  [
-    'changed version key',
-    (ctx, r) =>
-      ctx.db.patch('pipelineVersions', r.version._id, {
-        versionKey: 'different',
-      }),
-  ],
-  [
-    'foreign redirect',
-    (ctx, r) =>
-      ctx.db.patch('pipelineVersions', r.version._id, {
-        finalUrl: 'https://example.invalid/draft',
-      }),
-  ],
-  [
-    'replaced version',
-    (ctx, r) =>
-      ctx.db.patch('pipelineTargets', r.version.targetId, {
-        currentVersionId: undefined,
-      }),
-  ],
-  [
-    'replaced reading',
-    (ctx, r) =>
-      ctx.db.patch('pipelineTargets', r.version.targetId, {
-        currentReadingId: undefined,
-      }),
-  ],
-  [
-    'wrong authority',
-    (ctx, r) =>
-      ctx.db.patch('pipelineTargets', r.version.targetId, { bodyKey: 'lpsc' }),
-  ],
-  [
-    'incomplete scan',
-    (ctx, r) =>
-      ctx.db.patch('pipelineScans', r.scanId, { problem: 'partial_listing' }),
-  ],
-  [
-    'unsealed reading',
-    (ctx, r) =>
-      ctx.db.patch('pipelineReadings', r.item.readingId, {
-        sealedAt: undefined,
-      }),
-  ],
-  [
-    'incomplete reading',
-    (ctx, r) =>
-      ctx.db.patch('pipelineReadings', r.item.readingId, { complete: false }),
-  ],
-  [
-    'missing pages',
-    (ctx, r) =>
-      ctx.db.patch('pipelineReadings', r.item.readingId, { pages: 0 }),
-  ],
+type ReversibleDamage = (
+  ctx: MutationCtx,
+  row: Staged,
+) => Promise<() => Promise<unknown>>
+
+const patch =
+  <TTable extends 'pipelineVersions' | 'pipelineTargets' | 'pipelineScans' | 'pipelineReadings' | 'pipelineItems' | 'pipelineJobs' | 'pipelineDrafts' | 'historyEvidence'>(
+    table: TTable,
+    idOf: (r: Staged) => Id<TTable>,
+    changes: (r: Staged) => Partial<Doc<TTable>>,
+  ): ReversibleDamage =>
+  async (ctx, r) => {
+    const id = idOf(r)
+    const before = (await ctx.db.get(table, id))!
+    const delta = changes(r)
+    await ctx.db.patch(table, id, delta)
+    return () => {
+      const restore: Record<string, unknown> = {}
+      for (const k of Object.keys(delta)) restore[k] = (before as Record<string, unknown>)[k]
+      return ctx.db.patch(table, id, restore as Partial<Doc<TTable>>)
+    }
+  }
+
+const reversibleDamage: Array<[string, ReversibleDamage]> = [
+  ['changed file SHA', patch('pipelineVersions', (r) => r.version._id, () => ({ digest: '0'.repeat(64) }))],
+  ['changed version key', patch('pipelineVersions', (r) => r.version._id, () => ({ versionKey: 'different' }))],
+  ['foreign redirect', patch('pipelineVersions', (r) => r.version._id, () => ({ finalUrl: 'https://example.invalid/draft' }))],
+  ['replaced version', patch('pipelineTargets', (r) => r.version.targetId, () => ({ currentVersionId: undefined }))],
+  ['replaced reading', patch('pipelineTargets', (r) => r.version.targetId, () => ({ currentReadingId: undefined }))],
+  ['wrong authority', patch('pipelineTargets', (r) => r.version.targetId, () => ({ bodyKey: 'lpsc' }))],
+  ['incomplete scan', patch('pipelineScans', (r) => r.scanId, () => ({ problem: 'partial_listing' }))],
+  ['unsealed reading', patch('pipelineReadings', (r) => r.item.readingId, () => ({ sealedAt: undefined }))],
+  ['incomplete reading', patch('pipelineReadings', (r) => r.item.readingId, () => ({ complete: false }))],
+  ['missing pages', patch('pipelineReadings', (r) => r.item.readingId, () => ({ pages: 0 }))],
   [
     'edited page',
     async (ctx, r) => {
@@ -504,148 +451,96 @@ const damage: Array<[string, Damage]> = [
           q.eq('readingId', r.item.readingId).eq('number', 1),
         )
         .unique())!
-      await ctx.db.patch('pipelinePages', page._id, {
-        text: page.text + ' A change.',
-      })
+      await ctx.db.patch('pipelinePages', page._id, { text: page.text + ' A change.' })
+      return () => ctx.db.patch('pipelinePages', page._id, { text: page.text })
     },
   ],
-  [
-    'context only',
-    (ctx, r) =>
-      ctx.db.patch('pipelineItems', r.item._id, {
-        spans: r.item.spans.map((s) => ({ ...s, role: 'context' })),
-      }),
-  ],
-  [
-    'held item',
-    (ctx, r) =>
-      ctx.db.patch('pipelineItems', r.item._id, { disposition: 'held' }),
-  ],
-  [
-    'blocked job',
-    (ctx, r) => ctx.db.patch('pipelineJobs', r.job._id, { state: 'held' }),
-  ],
-  [
-    'flagged draft',
-    (ctx, r) =>
-      ctx.db.patch('pipelineDrafts', r.draft._id, { status: 'flagged' }),
-  ],
-  [
-    'display hold',
-    (ctx, r) =>
-      ctx.db.patch('pipelineDrafts', r.draft._id, {
-        displayHold: 'incomplete',
-      }),
-  ],
-  [
-    'same provider',
-    (ctx, r) =>
-      ctx.db.patch('pipelineDrafts', r.draft._id, {
-        receipt: {
-          ...r.draft.receipt,
-          reviewModel: r.draft.receipt.extractionModel,
-        },
-      }),
-  ],
-  [
-    'edited citation',
-    (ctx, r) =>
-      ctx.db.patch('historyEvidence', r.evidence._id, {
-        citations: [{ ...r.evidence.citations[0], pageOrSection: 'Section 2' }],
-      }),
-  ],
-  [
-    'changed meeting',
-    (ctx, r) =>
-      ctx.db.patch('historyEvidence', r.evidence._id, {
-        meetingDate: '2026-11-06',
-      }),
-  ],
+  ['context only', patch('pipelineItems', (r) => r.item._id, (r) => ({ spans: r.item.spans.map((s) => ({ ...s, role: 'context' as const })) }))],
+  ['held item', patch('pipelineItems', (r) => r.item._id, () => ({ disposition: 'held' as const }))],
+  ['blocked job', patch('pipelineJobs', (r) => r.job._id, () => ({ state: 'held' as const }))],
+  ['flagged draft', patch('pipelineDrafts', (r) => r.draft._id, () => ({ status: 'flagged' as const }))],
+  ['display hold', patch('pipelineDrafts', (r) => r.draft._id, () => ({ displayHold: 'incomplete' }))],
+  ['same provider', patch('pipelineDrafts', (r) => r.draft._id, (r) => ({ receipt: { ...r.draft.receipt, reviewModel: r.draft.receipt.extractionModel } }))],
+  ['edited citation', patch('historyEvidence', (r) => r.evidence._id, (r) => ({ citations: [{ ...r.evidence.citations[0], pageOrSection: 'Section 2' }] }))],
+  ['changed meeting', patch('historyEvidence', (r) => r.evidence._id, () => ({ meetingDate: '2026-11-06' }))],
   [
     'held event',
     async (ctx, r) => {
-      const event = (await ctx.db
-        .query('historyEvents')
-        .withIndex('by_generation_and_eventKey', (q) =>
-          q.eq('generation', generation).eq('eventKey', r.evidence.eventKey),
-        )
-        .unique())!
+      const event = (await ctx.db.query('historyEvents').withIndex('by_generation_and_eventKey', (q) => q.eq('generation', generation).eq('eventKey', r.evidence.eventKey)).unique())!
       await ctx.db.patch('historyEvents', event._id, { hold: 'owner_hold' })
+      return () => ctx.db.patch('historyEvents', event._id, { hold: event.hold })
     },
   ],
   [
     'superseded event',
     async (ctx, r) => {
-      const event = (await ctx.db
-        .query('historyEvents')
-        .withIndex('by_generation_and_eventKey', (q) =>
-          q.eq('generation', generation).eq('eventKey', r.evidence.eventKey),
-        )
-        .unique())!
+      const event = (await ctx.db.query('historyEvents').withIndex('by_generation_and_eventKey', (q) => q.eq('generation', generation).eq('eventKey', r.evidence.eventKey)).unique())!
       await ctx.db.patch('historyEvents', event._id, { supersededBy: 'newer' })
+      return () => ctx.db.patch('historyEvents', event._id, { supersededBy: event.supersededBy })
     },
   ],
   [
     'disputed matter',
     async (ctx, r) => {
-      const matter = (await ctx.db
-        .query('historyMatters')
-        .withIndex('by_generation_and_matterKey', (q) =>
-          q.eq('generation', generation).eq('matterKey', r.draft.matterKey!),
-        )
-        .unique())!
-      await ctx.db.patch('historyMatters', matter._id, {
-        hold: 'conflicting_records',
-      })
+      const matter = (await ctx.db.query('historyMatters').withIndex('by_generation_and_matterKey', (q) => q.eq('generation', generation).eq('matterKey', r.draft.matterKey!)).unique())!
+      await ctx.db.patch('historyMatters', matter._id, { hold: 'conflicting_records' })
+      return () => ctx.db.patch('historyMatters', matter._id, { hold: matter.hold })
     },
   ],
   [
     'multiple proofs',
     async (ctx, r) => {
-      const { _id: _, _creationTime: _creation, ...fields } = r.evidence
-      await ctx.db.insert('historyEvidence', {
-        ...fields,
-        evidenceKey: 'second-proof',
-      })
+      const { _id: _, _creationTime: _c, ...fields } = r.evidence
+      const id = await ctx.db.insert('historyEvidence', { ...fields, evidenceKey: 'second-proof' })
+      return () => ctx.db.delete('historyEvidence', id)
     },
   ],
   [
     'ambiguous draft',
     async (ctx, r) => {
-      const { _id: _, _creationTime: _creation, ...fields } = r.draft
-      await ctx.db.insert('pipelineDrafts', fields)
+      const { _id: _, _creationTime: _c, ...fields } = r.draft
+      const id = await ctx.db.insert('pipelineDrafts', fields)
+      return () => ctx.db.delete('pipelineDrafts', id)
     },
   ],
   [
     'overlapping event',
     async (ctx, r) => {
-      const { _id: _, _creationTime: _creation, ...fields } = r.evidence
-      await ctx.db.insert('historyEvidence', {
-        ...fields,
-        evidenceKey: 'other',
-        eventKey: 'another-vote',
-      })
+      const { _id: _, _creationTime: _c, ...fields } = r.evidence
+      const id = await ctx.db.insert('historyEvidence', { ...fields, evidenceKey: 'other', eventKey: 'another-vote' })
+      return () => ctx.db.delete('historyEvidence', id)
     },
   ],
 ]
-for (const side of ['state', 'local'] as const) {
-  test.each(damage)(
-    side + ' record fails closed on %s',
-    async (_name, change) => {
-      const { t, owner, project, read, check } = await setup()
-      const entry = await project()
-      const linkId = await owner.mutation(review.confirmLocal, entry.confirm)
-      const link = await read(linkId)
-      await t.run((ctx) => change(ctx, entry[side]))
-      expect(await check(link)).toBeNull()
-      expect(await owner.query(review.inspectLocal, entry.selection)).toBeNull()
-      await expect(
-        owner.mutation(review.confirmLocal, entry.confirm),
-      ).rejects.toThrow()
-      await owner.mutation(review.withdrawLocal, { generation, linkId, reason })
-    },
-  )
-}
+
+test.each(['state', 'local'] as const)(
+  '%s record fails closed on all 26 evidence/integrity violations',
+  async (side) => {
+    const { t, owner, project, read, check } = await setup()
+    const entry = await project()
+    const linkId = await owner.mutation(review.confirmLocal, entry.confirm)
+    const link = await read(linkId)
+    for (const [name, change] of reversibleDamage) {
+      let undo!: () => Promise<unknown>
+      await t.run(async (ctx) => {
+        undo = await change(ctx, entry[side])
+      })
+      expect(await check(link), name).toBeNull()
+      expect(await owner.query(review.inspectLocal, entry.selection), name).toBeNull()
+      await expect(owner.mutation(review.confirmLocal, entry.confirm), name).rejects.toThrow()
+      await t.run(async () => {
+        await undo()
+      })
+      expect(await check(link), name + ' restored').not.toBeNull()
+    }
+    // Missing original storage (irreversible) tested last, followed by withdrawal.
+    await t.run((ctx) => ctx.storage.delete(entry[side].storageId))
+    expect(await check(link), 'missing original').toBeNull()
+    expect(await owner.query(review.inspectLocal, entry.selection), 'missing original').toBeNull()
+    await expect(owner.mutation(review.confirmLocal, entry.confirm)).rejects.toThrow()
+    await owner.mutation(review.withdrawLocal, { generation, linkId, reason })
+  },
+)
 
 test('the digest binds the inspected context and the review reason, even when a quote survives', async () => {
   const { t, owner, project, read, check } = await setup()

@@ -13,9 +13,10 @@ import {
   createRepair,
   loadOcrRepair,
   repairCandidate,
-} from './v2-ocr-repair-lib'
-import { rotateGrayClockwise, wordsFromTsv } from './v2-ocr-repair-scan'
-import type { Capture } from './v2-ocr-repair-scan'
+  rotateGrayClockwise,
+  wordsFromTsv,
+} from './v2-ocr-repair'
+import type { Capture } from './v2-ocr-repair'
 
 const bytes = Buffer.from('%PDF immutable copy')
 const corrupt = 'v ? # w ; \\ '.repeat(100)

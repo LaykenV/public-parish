@@ -3,28 +3,33 @@ import { boundary } from './segmentsReports'
 
 const stamp = /\bAgenda[ \t]+Item[ \t]*-?[ \t]*#[ \t]*([1-9]\d{0,2})\b/gi
 const adjourn = /^(\d{1,3})\. +Adjourn(?:ment)?\.?[ \t]*$/im
+const BEFORE_REF_RE =
+  /(?:see|refer to|next|previous|discussed|moved to|under)\s*$/i
+const AFTER_HEADING_RE = /^[ \t]+(?:\([A-Z]\d\d-\d+|i[ \t]*$)/
+const BOND_AGENDA_RE = /^(?:1\n)?FINAL AGENDA\nSTATE BOND COMMISSION\b/i
+const ITEM_NUM_RE = /^\d{1,3}$/
 
 // The commission puts a number in the upper right of each supplement.
 // Native extraction often emits that separate text box last. OCR sometimes
 // emits it after a title in the first few lines. Do not reorder either text.
 function pageNumber(p: PacketPage) {
-  const hits = [...p.text.matchAll(stamp)]
-  if (!hits.length) return null
-  if (hits.length !== 1) return false
-  const hit = hits[0]
+  stamp.lastIndex = 0
+  const hit = stamp.exec(p.text)
+  if (!hit) return null
+  if (stamp.exec(p.text)) return false
   const before = p.text.slice(0, hit.index)
   const after = p.text.slice(hit.index + hit[0].length)
-  const isolated =
-    !(before.split('\n').pop() ?? '').trim() && !after.split('\n')[0].trim()
-  if (isolated && (!before.trim() || !after.trim())) return Number(hit[1])
+  const nlBefore = before.lastIndexOf('\n')
+  const nlAfter = after.indexOf('\n')
+  const beforeLine = nlBefore < 0 ? before : before.slice(nlBefore + 1)
+  const afterLine = nlAfter < 0 ? after : after.slice(0, nlAfter)
+  if (!beforeLine.trim() && !afterLine.trim() && (!before.trim() || !after.trim()))
+    return Number(hit[1])
   const heading =
     (p.method === 'ocr' || p.method === 'blocked') &&
     hit.index < 165 &&
-    !/(?:see|refer to|next|previous|discussed|moved to|under)\s*$/i.test(
-      before,
-    ) &&
-    (!after.split('\n')[0].trim() ||
-      /^[ \t]+(?:\([A-Z]\d\d-\d+|i[ \t]*$)/.test(after.split('\n')[0]))
+    !BEFORE_REF_RE.test(before) &&
+    (!afterLine.trim() || AFTER_HEADING_RE.test(afterLine))
   return heading ? Number(hit[1]) : false
 }
 
@@ -35,7 +40,7 @@ export function bondAttachments(
 ): Boundary[] | null {
   if (
     source !== 'state-bond-commission' ||
-    !/^(?:1\n)?FINAL AGENDA\nSTATE BOND COMMISSION\b/i.test(pages[0].text)
+    !BOND_AGENDA_RE.test(pages[0].text)
   )
     return null
   const end = pages.findIndex((p) => adjourn.test(p.text))
@@ -48,19 +53,22 @@ export function bondAttachments(
   }
   if (end === pages.length - 1) return null
   const supplements = pages.slice(end + 1)
-  if (!supplements.some((p) => pageNumber(p) !== null)) return null
+  const suppNumbers = supplements.map(pageNumber)
+  if (!suppNumbers.some((n) => n !== null)) return null
   const agenda = outline(pages.slice(0, end + 1), source)
   const rows = new Map<number, PacketSpan>()
   const last = adjourn.exec(pages[end].text)!
   for (const cut of agenda) {
-    if (cut.kind !== 'item' || !/^\d{1,3}$/.test(cut.label)) continue
+    if (cut.kind !== 'item' || !ITEM_NUM_RE.test(cut.label)) continue
     const row = pages[cut.page - 1]
-    const line = row.text.slice(cut.start).split('\n')[0]
-    if (Number(cut.label) !== rows.size + 1 || line.length > 500) break
-    rows.set(Number(cut.label), {
+    const nl = row.text.indexOf('\n', cut.start)
+    const lineLen = (nl < 0 ? row.text.length : nl) - cut.start
+    const num = Number(cut.label)
+    if (num !== rows.size + 1 || lineLen > 500) break
+    rows.set(num, {
       page: cut.page,
       start: cut.start,
-      end: cut.start + line.length,
+      end: cut.start + lineLen,
       role: 'context',
     })
   }
@@ -77,8 +85,9 @@ export function bondAttachments(
   }
   let prior: number | undefined
   let greatest = 0
-  for (const page of supplements) {
-    const id = pageNumber(page)
+  for (let i = 0; i < supplements.length; i++) {
+    const page = supplements[i]
+    const id = suppNumbers[i]
     if (!trusted || !id || !rows.has(id) || id < greatest) {
       const loose = boundary(
         page.number,

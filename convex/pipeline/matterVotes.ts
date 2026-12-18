@@ -72,22 +72,68 @@ const layouts = new Map<string, Layout>([
   ],
 ])
 
+type ParsedSegment = ReturnType<typeof parseRecord>['segments'][number]
+
+const MEMBER_COUNT_RE = / - (\d{1,2})$/
+const MEMBER_NAME_RE = /^\p{Lu}[\p{L}.'-]*(?: [\p{Lu}][\p{L}.'-]*){0,5}$/u
+const SPLIT_NAMES_RE = /, (?:and )?| and /
+const HONORIFIC_RE = /^(?:Mr|Mrs|Ms|Dr)\. /
+const SUBJECT_HEADING_RE =
+  /^(?:\d{1,3}[.)]\s+[\p{Lu}]|(?:ORDINANCE|RESOLUTION|MOTION|R E S O L U T I O N) (?:- )?NO\. )/gmu
+const PAGE_LOCATOR_RE = /^Page [1-9]\d*$/
+const AMBIGUOUS_PATTERNS = [
+  /\b(?:YEAS|AYES):/gi,
+  /\bNAYS:/gi,
+  /\bABSENT:/gi,
+  /\bACTION:/gi,
+  /\bAND THE MOTION (?:PASSED|FAILED)\b/gi,
+]
+const ANCHOR_CUE_RE =
+  /(?:\b(?:AYES|YEAS):\s+\S|\bACTION: ADOPTED\b|\b(?:foregoing )?Ordinance was adopted\b|\bwas adopted on a motion by\b)/i
+const NAMED_SPLIT_RE = /,\s*(?:and\s+)?|\s+and\s+/i
+const NAMED_NONE_RE = /^(none|0)$/i
+const NAMED_PERSON_RE = /^(?:Mr|Mrs|Ms|Dr)\.\s+[\p{L} '.-]+$/u
+const TALLY_VERB_RE =
+  /\b(?:motion (?:passed|failed)|voted|vote of|approved|rejected|denied|adopted)\s+(?:by\s+)?(\d{1,2})\s*(?:[:–-]|\bto\b)\s*(\d{1,2})\b(?![:/-]\d)/gi
+const SPLIT_RATIO_RE =
+  /^\s+(?:split of|division of|allocation|ratio|distribution)\b/i
+const YEAS_NAYS_BLOCK_RE =
+  /\b(?:YEAS|AYES):\s*([^:]{1,300}?)\s+NAYS:\s*(.{1,300}?)(?=\s+(?:ABSENT|ABSTAIN|RECUSED):|$)/gi
+const DIGITS_1_2_RE = /^\d{1,2}$/
+const DASH_COUNT_RE = / - \d+$/
+const STATED_YEAS_NAYS_RE =
+  /\b(\d{1,2}) (?:yeas?|ayes?|yes(?: votes?)?),? (?:and )?(\d{1,2}) (?:nays?|no(?: votes?)?)\b/gi
+const STATED_RATIO_RE = /(?<![\w$./:-])(\d{1,2})\s*(?:[:-]|\bto\b)\s*(\d{1,2})(?![\d%/:-])/gi
+const RATIO_BEFORE_RE =
+  /\b(?:votes?|voted|tally|approved|passed|adopted|rejected|denied|failed|defeated|carried|roll call|margin)\b[^.;!?]{0,36}$/i
+const RATIO_AFTER_RE =
+  /^\s+(?:vote|margin|tally|roll call|decision|split|approval|rejection|in favor|against)\b/i
+const TIME_UNIT_RE =
+  /^\s*(?:am|pm|a\.m\.|p\.m\.|hours?|minutes?|days?|years?|months?)\b/i
+const PLAIN_TITLE_RE =
+  /^(?:(?:Mr|Mrs|Ms|Dr)\.|Commissioner|Councilmembers?|Council Members?) /i
+const ABSENT_WORD_RE = /\babsent\b/gi
+const ABSENT_VERB_RE = / (?:was|were|being|is|are)$/i
+const ABSENT_COUNT_RE =
+  /\b(\d+|no|one|two|three|four|five|six|seven|eight|nine|ten) (?:council ?members?|members?|commissioners?)$/i
+const ABSENT_NONE_RE = /\bABSENT: (?:None|0)\b/i
+const ABSENT_PEOPLE_RE = /((?:\p{Lu}[\p{L}.'-]*(?:,? (?:and )?|$)){1,12})$/u
+const NUMBER_WORDS = new Map(
+  'no one two three four five six seven eight nine ten'
+    .split(' ')
+    .map((w, i) => [w, i]),
+)
+
 function listedMembers(row: string, numbered: boolean) {
   if (row === (numbered ? '0' : 'None')) return []
-  const count = / - (\d{1,2})$/.exec(row)
+  const count = MEMBER_COUNT_RE.exec(row)
   if (numbered !== Boolean(count)) return null
   const names = row
     .replace(/ - \d+$/, '')
     .replace(/^Council Members? /, '')
-    .split(/, (?:and )?| and /)
+    .split(SPLIT_NAMES_RE)
   if (count && Number(count[1]) !== names.length) return null
-  if (
-    !names.every((n) =>
-      /^\p{Lu}[\p{L}.'-]*(?: [\p{Lu}][\p{L}.'-]*){0,5}$/u.test(n),
-    )
-  )
-    return null
-  return names
+  return names.every((n) => MEMBER_NAME_RE.test(n)) ? names : null
 }
 
 function roster(layout: Layout, quote: string): Roster | null {
@@ -98,15 +144,30 @@ function roster(layout: Layout, quote: string): Roster | null {
   const nays = listedMembers(parsed[2], layout.numbered)
   const absent = listedMembers(parsed[3], layout.numbered)
   if (!yeas || !nays || !absent || yeas.length <= nays.length) return null
-  const all = [...yeas, ...nays, ...absent].map((name) =>
-    name.replace(/^(?:Mr|Mrs|Ms|Dr)\. /, '').toLowerCase(),
-  )
-  if (new Set(all).size !== all.length) return null
+  const seen = new Set<string>()
+  for (const group of [yeas, nays, absent]) {
+    for (const name of group) {
+      const key = name.replace(HONORIFIC_RE, '').toLowerCase()
+      if (seen.has(key)) return null
+      seen.add(key)
+    }
+  }
   return { yeas, nays, absent }
 }
 
-function printedBallot(layout: Layout, itemText: string) {
-  const primary = parseRecord(itemText).segments.filter((s) => s.folded)
+function hasMoreThanOne(text: string, re: RegExp) {
+  re.lastIndex = 0
+  return re.exec(text) !== null && re.exec(text) !== null
+}
+
+function printedBallot(
+  layout: Layout,
+  itemText: string,
+  itemSegments?: ParsedSegment[],
+) {
+  const primary = (itemSegments ?? parseRecord(itemText).segments).filter(
+    (s) => s.folded,
+  )
   const first = primary.at(0)
   const headers = [...itemText.matchAll(layout.item)]
   if (
@@ -118,16 +179,9 @@ function printedBallot(layout: Layout, itemText: string) {
   if (ambiguousBallot(itemText)) return null
   // A second subject heading can appear without a second result. The
   // one complete result could then belong only to the second subject.
-  if (
-    [
-      ...itemText.matchAll(
-        /^(?:\d{1,3}[.)]\s+[\p{Lu}]|(?:ORDINANCE|RESOLUTION|MOTION|R E S O L U T I O N) (?:- )?NO\. )/gmu,
-      ),
-    ].length !== 1
-  )
-    return null
+  if ([...itemText.matchAll(SUBJECT_HEADING_RE)].length !== 1) return null
   const pages = primary.filter((s) => s.text.includes(layout.start))
-  if (pages.length !== 1 || !/^Page [1-9]\d*$/.test(pages[0].locator))
+  if (pages.length !== 1 || !PAGE_LOCATOR_RE.test(pages[0].locator))
     return null
   const { text, locator } = pages[0]
   const start = text.indexOf(layout.start)
@@ -145,22 +199,14 @@ function printedBallot(layout: Layout, itemText: string) {
 }
 
 function ambiguousBallot(text: string) {
-  return [
-    /\b(?:YEAS|AYES):/gi,
-    /\bNAYS:/gi,
-    /\bABSENT:/gi,
-    /\bACTION:/gi,
-    /\bAND THE MOTION (?:PASSED|FAILED)\b/gi,
-  ].some((re) => [...text.matchAll(re)].length > 1)
+  return AMBIGUOUS_PATTERNS.some((re) => hasMoreThanOne(text, re))
 }
 
 function anchors(c: Citation, ballot: Citation) {
   return (
     c.pageOrSection === ballot.pageOrSection &&
     c.url === ballot.url &&
-    /(?:\b(?:AYES|YEAS):\s+\S|\bACTION: ADOPTED\b|\b(?:foregoing )?Ordinance was adopted\b|\bwas adopted on a motion by\b)/i.test(
-      c.quote,
-    ) &&
+    ANCHOR_CUE_RE.test(c.quote) &&
     appearsVerbatim(c.quote, ballot.quote)
   )
 }
@@ -169,6 +215,8 @@ export function supplementalBallot(
   input: VerifiedHistoryInput,
   reviewed: CitedSpan[],
   citationIndex: number,
+  evidenceSegments?: ParsedSegment[],
+  itemSegments?: ParsedSegment[],
 ) {
   const layout = layouts.get(input.sourceSlug)
   if (
@@ -179,7 +227,7 @@ export function supplementalBallot(
     input.bodyKey === 'bossier-administrative'
   )
     return undefined
-  const ballot = printedBallot(layout, input.itemText)
+  const ballot = printedBallot(layout, input.itemText, itemSegments)
   if (!ballot) return undefined
   const citation = { ...ballot, url: input.url }
   const anchorIndex = reviewed.findIndex(
@@ -190,14 +238,22 @@ export function supplementalBallot(
   if (!parsed) return undefined
   // The primary segment and the stored reading must contain the same
   // passage once. Context from the packet may repeat a vote on this page.
-  const matches = parseRecord(input.evidenceText).segments.flatMap((s) =>
-    s.locator === citation.pageOrSection
-      ? boundaryMatches(s.folded, foldForMatch(citation.quote))
-      : [],
-  )
-  if (matches.length !== 1) return undefined
+  const foldedQuote = foldForMatch(citation.quote)
+  let matchCount = 0
+  for (const s of evidenceSegments ?? parseRecord(input.evidenceText).segments) {
+    if (s.locator !== citation.pageOrSection) continue
+    matchCount += boundaryMatches(s.folded, foldedQuote).length
+    if (matchCount > 1) return undefined
+  }
+  if (matchCount !== 1) return undefined
   const rollCall = { ...parsed, anchorIndex, citationIndex }
-  const span: CitedSpan = { citation, inItem: true, prefix: '', suffix: '' }
+  const span: CitedSpan = {
+    citation,
+    inItem: true,
+    prefix: '',
+    suffix: '',
+    folded: foldedQuote,
+  }
   return { rollCall, span }
 }
 
@@ -221,7 +277,7 @@ export function matchesBallot(proof: Proof, count: number, itemText?: string) {
     !layout ||
     !citation ||
     citation.url !== proof.url ||
-    !/^Page [1-9]\d*$/.test(citation.pageOrSection) ||
+    !PAGE_LOCATOR_RE.test(citation.pageOrSection) ||
     proof.citations.slice(0, count).findIndex((c) => anchors(c, citation)) !==
       call.anchorIndex
   )
@@ -247,39 +303,25 @@ export function matchesBallot(proof: Proof, count: number, itemText?: string) {
 }
 
 function namedVotes(text: string): number | null {
-  const parts = text
-    .trim()
-    .replace(/[.;]$/, '')
-    .split(/,\s*(?:and\s+)?|\s+and\s+/i)
-  if (parts.length === 1 && /^(none|0)$/i.test(parts[0])) return 0
-  if (parts.every((name) => /^(?:Mr|Mrs|Ms|Dr)\.\s+[\p{L} '.-]+$/u.test(name)))
-    return parts.length
-  return null
+  const parts = text.trim().replace(/[.;]$/, '').split(NAMED_SPLIT_RE)
+  if (parts.length === 1 && NAMED_NONE_RE.test(parts[0])) return 0
+  return parts.every((name) => NAMED_PERSON_RE.test(name)) ? parts.length : null
 }
 
 // Avoid mistaking a docket suffix, exhibit number or prior vote for a
 // tally. If the record has several tallies, require a narrower item.
 function tallyOf(text: string): string[] {
   const tallies = new Set<string>()
-  for (const match of text.matchAll(
-    /\b(?:motion (?:passed|failed)|voted|vote of|approved|rejected|denied|adopted)\s+(?:by\s+)?(\d{1,2})\s*(?:[:–-]|\bto\b)\s*(\d{1,2})\b(?![:/-]\d)/gi,
-  )) {
-    if (
-      /^\s+(?:split of|division of|allocation|ratio|distribution)\b/i.test(
-        text.slice(match.index + match[0].length),
-      )
-    )
-      continue
+  for (const match of text.matchAll(TALLY_VERB_RE)) {
+    if (SPLIT_RATIO_RE.test(text.slice(match.index + match[0].length))) continue
     tallies.add(Number(match[1]) + '-' + Number(match[2]))
   }
-  for (const match of text.matchAll(
-    /\b(?:YEAS|AYES):\s*([^:]{1,300}?)\s+NAYS:\s*(.{1,300}?)(?=\s+(?:ABSENT|ABSTAIN|RECUSED):|$)/gi,
-  )) {
-    const count = (s: string) => {
-      if (/^\d{1,2}$/.test(s.trim())) return Number(s.trim())
-      if (/ - \d+$/.test(s.trim()))
-        return listedMembers(s.trim(), true)?.length ?? null
-      return namedVotes(s)
+  for (const match of text.matchAll(YEAS_NAYS_BLOCK_RE)) {
+    const count = (raw: string) => {
+      const s = raw.trim()
+      if (DIGITS_1_2_RE.test(s)) return Number(s)
+      if (DASH_COUNT_RE.test(s)) return listedMembers(s, true)?.length ?? null
+      return namedVotes(raw)
     }
     const yes = count(match[1])
     const no = count(match[2])
@@ -309,36 +351,16 @@ function voteStatements(receipt: Claims) {
 
 function statedTallies(text: string) {
   const counts = new Set<string>()
-  for (const m of text.matchAll(
-    /\b(\d{1,2}) (?:yeas?|ayes?|yes(?: votes?)?),? (?:and )?(\d{1,2}) (?:nays?|no(?: votes?)?)\b/gi,
-  )) {
+  for (const m of text.matchAll(STATED_YEAS_NAYS_RE))
     counts.add(Number(m[1]) + '-' + Number(m[2]))
-  }
-  for (const match of text.matchAll(
-    /(?<![\w$./:-])(\d{1,2})\s*(?:[:-]|\bto\b)\s*(\d{1,2})(?![\d%/:-])/gi,
-  )) {
+  for (const match of text.matchAll(STATED_RATIO_RE)) {
     const before = text.slice(Math.max(0, match.index - 60), match.index)
     const after = text.slice(match.index + match[0].length)
     // The same tax ordinance can have a 70-30 allocation and a 7-0 vote.
     if (
-      /^\s+(?:split of|division of|allocation|ratio|distribution)\b/i.test(
-        after,
-      )
-    )
-      continue
-    if (
-      !/\b(?:votes?|voted|tally|approved|passed|adopted|rejected|denied|failed|defeated|carried|roll call|margin)\b[^.;!?]{0,36}$/i.test(
-        before,
-      ) &&
-      !/^\s+(?:vote|margin|tally|roll call|decision|split|approval|rejection|in favor|against)\b/i.test(
-        after,
-      )
-    )
-      continue
-    if (
-      /^\s*(?:am|pm|a\.m\.|p\.m\.|hours?|minutes?|days?|years?|months?)\b/i.test(
-        after,
-      )
+      SPLIT_RATIO_RE.test(after) ||
+      (!RATIO_BEFORE_RE.test(before) && !RATIO_AFTER_RE.test(after)) ||
+      TIME_UNIT_RE.test(after)
     )
       continue
     counts.add(Number(match[1]) + '-' + Number(match[2]))
@@ -347,66 +369,42 @@ function statedTallies(text: string) {
 }
 
 function plainName(name: string) {
-  return name
-    .replace(
-      /^(?:(?:Mr|Mrs|Ms|Dr)\.|Commissioner|Councilmembers?|Council Members?) /i,
-      '',
-    )
-    .toLowerCase()
+  return name.replace(PLAIN_TITLE_RE, '').toLowerCase()
 }
 
 function absentClaimSupported(
   statement: string,
-  absent: string[],
-  cited: string[],
+  absentNames: Set<string>,
+  absentCount: number,
+  citedLower: string[],
+  hasAbsentNone: boolean,
 ) {
-  for (const match of statement.matchAll(/\babsent\b/gi)) {
+  for (const match of statement.matchAll(ABSENT_WORD_RE)) {
     const left = statement
       .slice(0, match.index)
       .trim()
-      .replace(/ (?:was|were|being|is|are)$/i, '')
-    const count =
-      /\b(\d+|no|one|two|three|four|five|six|seven|eight|nine|ten) (?:council ?members?|members?|commissioners?)$/i.exec(
-        left,
-      )
+      .replace(ABSENT_VERB_RE, '')
+    const count = ABSENT_COUNT_RE.exec(left)
     if (count) {
-      const index = [
-        'no',
-        'one',
-        'two',
-        'three',
-        'four',
-        'five',
-        'six',
-        'seven',
-        'eight',
-        'nine',
-        'ten',
-      ].indexOf(count[1].toLowerCase())
+      const mapped = NUMBER_WORDS.get(count[1].toLowerCase())
       if (
-        (!absent.length &&
-          !cited.some((c) => /\bABSENT: (?:None|0)\b/i.test(c))) ||
-        (index < 0 ? Number(count[1]) : index) !== absent.length
+        (!absentCount && !hasAbsentNone) ||
+        (mapped ?? Number(count[1])) !== absentCount
       )
         return false
       continue
     }
-    const people = /((?:\p{Lu}[\p{L}.'-]*(?:,? (?:and )?|$)){1,12})$/u.exec(
-      left,
-    )
+    const people = ABSENT_PEOPLE_RE.exec(left)
     if (!people) continue
-    const names = people[1].split(/, (?:and )?| and /)
-    for (const raw of names) {
+    for (const raw of people[1].split(SPLIT_NAMES_RE)) {
       const name = plainName(raw)
+      if (absentNames.has(name)) continue
       const surname = name.split(' ').at(-1)
-      if (absent.some((member) => plainName(member) === name)) continue
       // The PSC often prints a role and surname where the summary
       // supplies a first name as well. Keep the exact printed passage.
       if (
         !surname ||
-        !cited.some((c) =>
-          c.toLowerCase().includes('commissioner ' + surname + ' absent'),
-        )
+        !citedLower.some((c) => c.includes('commissioner ' + surname + ' absent'))
       )
         return false
     }
@@ -419,8 +417,10 @@ export function checkedVotes(
   citations: Citation[],
   call?: Roster,
   itemText?: string,
+  itemSegments?: ParsedSegment[],
 ) {
-  const source = itemText ? parseRecord(itemText).segments : undefined
+  const source =
+    itemSegments ?? (itemText ? parseRecord(itemText).segments : undefined)
   const cited = citations
     .filter(
       (c) =>
@@ -449,8 +449,21 @@ export function checkedVotes(
     return { hold: 'multiple_tallies' }
   if ([...claims].some((c) => c !== tally))
     return { hold: 'tally_needs_evidence' }
+  const absent = call?.absent ?? []
+  const absentNames = new Set(absent.map(plainName))
+  const citedLower = cited.map((c) => c.toLowerCase())
+  const hasAbsentNone = cited.some((c) => ABSENT_NONE_RE.test(c))
   if (
-    statements.some((s) => !absentClaimSupported(s, call?.absent ?? [], cited))
+    statements.some(
+      (s) =>
+        !absentClaimSupported(
+          s,
+          absentNames,
+          absent.length,
+          citedLower,
+          hasAbsentNone,
+        ),
+    )
   )
     return { hold: 'absence_needs_evidence' }
   return { tally }

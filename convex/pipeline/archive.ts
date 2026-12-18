@@ -8,7 +8,9 @@ import { hostAllowed, MAX_PDF_BYTES } from '../sources/http'
 import { configuration } from './catalog'
 import { chicagoDay } from './followups'
 import {
+  ARCHIVE_ONLY_SKIP_REASONS,
   authority,
+  isPaidExtractionSelection,
   officialKey,
   selectForBackfill,
   sameListingContext,
@@ -19,34 +21,27 @@ import { READER_VERSION } from './segments'
 import { claim, discovered } from './tables'
 import {
   bump,
+  EMPTY_SCAN_COUNTS,
+  findUnfinishedItemDisposition,
   getGeneration,
   getListing,
   insertJob,
+  matchesStorageSha256,
   owns,
   settle,
 } from './work'
 import type { Generation, Job, Scan } from './work'
 
 export function metadata(row: Discovery): Discovery {
-  const {
-    url,
-    title,
-    publishedDate,
-    meetingDay,
-    postedDay,
-    revisedDay,
-    officialId,
-    recordKind,
-  } = row
   return {
-    url,
-    title,
-    publishedDate,
-    meetingDay,
-    postedDay,
-    revisedDay,
-    officialId,
-    recordKind,
+    url: row.url,
+    title: row.title,
+    publishedDate: row.publishedDate,
+    meetingDay: row.meetingDay,
+    postedDay: row.postedDay,
+    revisedDay: row.revisedDay,
+    officialId: row.officialId,
+    recordKind: row.recordKind,
   }
 }
 
@@ -72,43 +67,43 @@ export async function observe(
   doc: Discovery,
   now: number,
   carry: boolean,
+  options?: { inferDates?: boolean; allowOutside?: boolean },
 ) {
   const { sourceSlug, generation, listingKey } = scan
   const source = configuration(sourceSlug)
-  const clean = toDiscovery(source, doc)
+  const clean = toDiscovery(source, doc, {
+    inferDates: options?.inferDates ?? false,
+  })
   if (!clean) throw new Error('Invalid listing record.')
   const bodyKey = authority(sourceSlug, listingKey, clean)
+  const lookupTarget = (key: string) =>
+    ctx.db
+      .query('pipelineTargets')
+      .withIndex('by_generation_and_sourceSlug_and_recordKey', (q) =>
+        q
+          .eq('generation', generation)
+          .eq('sourceSlug', sourceSlug)
+          .eq('recordKey', key),
+      )
+      .unique()
+  const lookupSeen = (id: Id<'pipelineTargets'>) =>
+    ctx.db
+      .query('pipelineObservations')
+      .withIndex('by_scanId_and_targetId', (q) =>
+        q.eq('scanId', scan._id).eq('targetId', id),
+      )
+      .unique()
   let recordKey = await sha256HexOfText(officialKey(clean, bodyKey))
-  let existing = await ctx.db
-    .query('pipelineTargets')
-    .withIndex('by_generation_and_sourceSlug_and_recordKey', (q) =>
-      q
-        .eq('generation', generation)
-        .eq('sourceSlug', sourceSlug)
-        .eq('recordKey', recordKey),
-    )
-    .unique()
+  let existing = await lookupTarget(recordKey)
   // Some listings reuse a meeting ID for multiple attachments. Treat a
   // second URL in the same check as another origin, never as a lost update.
   if (existing) {
-    const seen = await ctx.db
-      .query('pipelineObservations')
-      .withIndex('by_scanId_and_targetId', (q) =>
-        q.eq('scanId', scan._id).eq('targetId', existing!._id),
-      )
-      .unique()
+    const seen = await lookupSeen(existing._id)
     if (seen?.url === clean.url) return null
     if (seen) {
       recordKey = await sha256HexOfText(JSON.stringify([recordKey, clean.url]))
-      existing = await ctx.db
-        .query('pipelineTargets')
-        .withIndex('by_generation_and_sourceSlug_and_recordKey', (q) =>
-          q
-            .eq('generation', generation)
-            .eq('sourceSlug', sourceSlug)
-            .eq('recordKey', recordKey),
-        )
-        .unique()
+      existing = await lookupTarget(recordKey)
+      if (existing && (await lookupSeen(existing._id))) return null
     }
   }
   const targetId = existing
@@ -124,24 +119,19 @@ export async function observe(
         ...(carry && { unresolved: true }),
       })
   if (existing) {
-    const seen = await ctx.db
-      .query('pipelineObservations')
-      .withIndex('by_scanId_and_targetId', (q) =>
-        q.eq('scanId', scan._id).eq('targetId', targetId),
-      )
-      .unique()
-    if (seen) return null
     await ctx.db.patch('pipelineTargets', targetId, {
       lastSeenAt: now,
       ...(carry && { unresolved: true }),
     })
   }
   const asOf = run.mode === 'shadow' ? chicagoDay(now) : run.asOfDay
-  const selection = selectForBackfill(
+  let selection = selectForBackfill(
     clean,
     asOf,
     carry || existing?.unresolved,
+    { windowDays: run.backfillWindowDays },
   )
+  if (selection === 'outside' && options?.allowOutside) selection = 'context'
   const observationId = await ctx.db.insert('pipelineObservations', {
     ...clean,
     generation,
@@ -234,17 +224,120 @@ const rawFile = v.object({
   finalUrl: v.string(),
 })
 type FileInput = Infer<typeof rawFile>
+// Promote an archive-only version and reopen any items that were skipped
+// solely due to undated/context selection once a target becomes unresolved.
+export async function promoteUnresolvedTarget(
+  ctx: MutationCtx,
+  run: Generation,
+  target: Doc<'pipelineTargets'>,
+  scanId: Id<'pipelineScans'>,
+  now: number,
+): Promise<number> {
+  if (!target.currentVersionId) return 0
+  const version = await ctx.db.get('pipelineVersions', target.currentVersionId)
+  if (
+    version &&
+    !isPaidExtractionSelection(version.selection, {
+      includeUndated: run.includeUndatedPaid,
+      includeContext: run.includeContextPaid,
+    })
+  ) {
+    await ctx.db.patch('pipelineVersions', version._id, {
+      selection: 'unresolved',
+    })
+  }
+  if (!target.currentReadingId) return 0
+  const reading = await ctx.db.get('pipelineReadings', target.currentReadingId)
+  if (!reading?.sealedAt || reading.versionId !== target.currentVersionId)
+    return 0
+  const items = await ctx.db
+    .query('pipelineItems')
+    .withIndex('by_readingId_and_ordinal', (q) => q.eq('readingId', reading._id))
+    .collect()
+  const toReopen = items.filter(
+    (item) =>
+      item.status === 'ready' &&
+      item.disposition === 'archived' &&
+      item.reason !== undefined &&
+      ARCHIVE_ONLY_SKIP_REASONS.has(item.reason),
+  )
+  if (!toReopen.length) return 0
+  const existing = await Promise.all(
+    toReopen.map((item) =>
+      ctx.db
+        .query('pipelineJobs')
+        .withIndex('by_itemId', (q) => q.eq('itemId', item._id))
+        .first(),
+    ),
+  )
+  let reopened = 0
+  for (let i = 0; i < toReopen.length; i++) {
+    const item = toReopen[i]
+    if (existing[i]) continue
+    await ctx.db.patch('pipelineItems', item._id, {
+      disposition: 'pending',
+      reason: undefined,
+    })
+    await insertJob(
+      ctx,
+      {
+        generation: run.generation,
+        sourceSlug: target.sourceSlug,
+        stage: 'model',
+        lane: 'followup',
+        scanId,
+        targetId: target._id,
+        versionId: target.currentVersionId,
+        itemId: item._id,
+      },
+      now,
+    )
+    reopened++
+  }
+  if (reopened) {
+    const doneJobs = await ctx.db
+      .query('pipelineJobs')
+      .withIndex('by_targetId_and_state', (q) =>
+        q.eq('targetId', target._id).eq('state', 'done'),
+      )
+      .collect()
+    const readJob = doneJobs
+      .filter(
+        (j) =>
+          j.stage === 'read' &&
+          j.versionId === target.currentVersionId &&
+          j.ocrStorageId === reading.ocrStorageId,
+      )
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .at(0)
+    const accountingScanId = readJob?.scanId ?? scanId
+    const accountingScan = await ctx.db.get('pipelineScans', accountingScanId)
+    const dec = accountingScan ? Math.min(reopened, accountingScan.archived) : 0
+    if (accountingScanId === scanId) {
+      await bump(ctx, scanId, { pending: reopened, archived: -dec }, now)
+    } else {
+      await bump(ctx, scanId, { pending: reopened }, now)
+      if (dec > 0) await bump(ctx, accountingScanId, { archived: -dec }, now)
+    }
+  }
+  return reopened
+}
+
 // A successful conditional download says nothing about the previous
 // review. Keep the latest source check open to the same blocker until
 // that reading and every item have an outcome.
 async function unchanged(
   ctx: MutationCtx,
+  run: Generation,
   target: Doc<'pipelineTargets'>,
   observation: Doc<'pipelineObservations'>,
   versionId: Id<'pipelineVersions'>,
   priority: Job['lane'],
   now: number,
 ) {
+  if (target.unresolved) {
+    await promoteUnresolvedTarget(ctx, run, target, observation.scanId, now)
+  }
   const reading = target.currentReadingId
     ? await ctx.db.get('pipelineReadings', target.currentReadingId)
     : null
@@ -277,18 +370,8 @@ async function unchanged(
   ) {
     problem = 'previous_read_incomplete'
   } else {
-    for (const disposition of ['held', 'blocked', 'pending'] as const) {
-      const item = await ctx.db
-        .query('pipelineItems')
-        .withIndex('by_readingId_and_disposition', (q) =>
-          q.eq('readingId', reading._id).eq('disposition', disposition),
-        )
-        .first()
-      if (item) {
-        problem = 'previous_review_' + disposition
-        break
-      }
-    }
+    const unfinished = await findUnfinishedItemDisposition(ctx, reading._id)
+    if (unfinished) problem = 'previous_review_' + unfinished
   }
   return { stored: false, delta: { unchanged: 1 }, problem }
 }
@@ -303,23 +386,16 @@ async function createVersion(
   ocrStorageId?: Id<'_storage'>,
 ) {
   const { generation, sourceSlug, targetId, scanId } = observation
-  const target = await ctx.db.get('pipelineTargets', targetId)
-  const file = await ctx.db.system.get('_storage', raw.storageId)
+  const [target, file] = await Promise.all([
+    ctx.db.get('pipelineTargets', targetId),
+    ctx.db.system.get('_storage', raw.storageId),
+  ])
   if (
     !target ||
     run.generation !== generation ||
     target.generation !== generation ||
     !hostAllowed(raw.finalUrl, configuration(sourceSlug).allowedHosts) ||
-    !file ||
-    !/^[a-f0-9]{64}$/.test(raw.digest) ||
-    file.size !== raw.bytes ||
-    (file.sha256 !== raw.digest &&
-      file.sha256 !==
-        btoa(
-          raw.digest.replace(/../g, (pair) =>
-            String.fromCharCode(parseInt(pair, 16)),
-          ),
-        )) ||
+    !matchesStorageSha256(file, raw.digest, raw.bytes) ||
     raw.bytes < 1 ||
     raw.bytes > MAX_PDF_BYTES
   )
@@ -333,40 +409,28 @@ async function createVersion(
     previous.contentType === raw.contentType &&
     sameListingContext(previous, observation)
   ) {
-    await ctx.db.patch('pipelineObservations', observation._id, {
-      status: 'unchanged',
-      versionId: previous._id,
-    })
-    await ctx.db.patch('pipelineTargets', targetId, {
-      lastFetchAt: now,
-      lastFullAt: now,
-    })
-    return await unchanged(
-      ctx,
-      target,
-      observation,
-      previous._id,
-      priority,
-      now,
-    )
+    await Promise.all([
+      ctx.db.patch('pipelineObservations', observation._id, {
+        status: 'unchanged',
+        versionId: previous._id,
+      }),
+      ctx.db.patch('pipelineTargets', targetId, { lastFetchAt: now, lastFullAt: now }),
+    ])
+    return unchanged(ctx, run, target, observation, previous._id, priority, now)
   }
   // Keep every transition, even a reversion back to a previously seen file.
   // Identical bytes on a mirror share storage while retaining both origins.
-  const mirror = await ctx.db
-    .query('pipelineVersions')
-    .withIndex('by_generation_and_digest', (q) =>
-      q.eq('generation', generation).eq('digest', raw.digest),
-    )
-    .first()
-  const versionKey = await sha256HexOfText(
-    JSON.stringify([
-      sourceSlug,
-      target.recordKey,
-      observation.url,
-      raw.digest,
-      previous?.versionKey,
-    ]),
-  )
+  const [mirror, versionKey] = await Promise.all([
+    ctx.db
+      .query('pipelineVersions')
+      .withIndex('by_generation_and_digest', (q) =>
+        q.eq('generation', generation).eq('digest', raw.digest),
+      )
+      .first(),
+    sha256HexOfText(
+      JSON.stringify([sourceSlug, target.recordKey, observation.url, raw.digest, previous?.versionKey]),
+    ),
+  ])
   const versionId = await ctx.db.insert('pipelineVersions', {
     ...metadata(observation),
     ...raw,
@@ -379,31 +443,21 @@ async function createVersion(
     fetchedAt: now,
     selection: observation.selection,
   })
-  await ctx.db.patch('pipelineTargets', targetId, {
-    url: observation.url,
-    currentVersionId: versionId,
-    currentReadingId: undefined,
-    lastFetchAt: now,
-    lastFullAt: now,
-  })
-  await ctx.db.patch('pipelineObservations', observation._id, {
-    status: 'fetched',
-    versionId,
-  })
-  await insertJob(
-    ctx,
-    {
-      generation,
-      sourceSlug,
-      scanId,
-      lane: priority,
-      ocrStorageId,
-      stage: 'read',
-      targetId,
-      versionId,
-    },
-    now,
-  )
+  await Promise.all([
+    ctx.db.patch('pipelineTargets', targetId, {
+      url: observation.url,
+      currentVersionId: versionId,
+      currentReadingId: undefined,
+      lastFetchAt: now,
+      lastFullAt: now,
+    }),
+    ctx.db.patch('pipelineObservations', observation._id, { status: 'fetched', versionId }),
+    insertJob(
+      ctx,
+      { generation, sourceSlug, scanId, lane: priority, ocrStorageId, stage: 'read', targetId, versionId },
+      now,
+    ),
+  ])
   return { stored: !mirror, delta: { versions: 1, pending: 1 } }
 }
 
@@ -421,13 +475,11 @@ export const acceptFetch = internalMutation({
     const active = await owns(ctx, args, 'fetch', now)
     if (!active) return { accepted: false, stored: false }
     const { job, run } = active
-    if (!job.observationId || !job.targetId)
-      throw new Error('Missing fetch record.')
-    const observation = await ctx.db.get(
-      'pipelineObservations',
-      job.observationId,
-    )
-    const target = await ctx.db.get('pipelineTargets', job.targetId)
+    if (!job.observationId || !job.targetId) throw new Error('Missing fetch record.')
+    const [observation, target] = await Promise.all([
+      ctx.db.get('pipelineObservations', job.observationId),
+      ctx.db.get('pipelineTargets', job.targetId),
+    ])
     if (!observation || !target || observation.targetId !== target._id)
       throw new Error('Missing target.')
     if (
@@ -437,6 +489,7 @@ export const acceptFetch = internalMutation({
       await settle(ctx, job, 'retry', now, 'version_changed_during_fetch')
       return { accepted: false, stored: false }
     }
+    let result: { stored: boolean; delta: Parameters<typeof settle>[5]; problem?: string }
     if (!args.raw) {
       const current = target.currentVersionId
         ? await ctx.db.get('pipelineVersions', target.currentVersionId)
@@ -449,50 +502,30 @@ export const acceptFetch = internalMutation({
         (!target.etag && !target.lastModified)
       )
         throw new Error('Unsolicited conditional response.')
-      await ctx.db.patch('pipelineTargets', target._id, { lastFetchAt: now })
-      await ctx.db.patch('pipelineObservations', observation._id, {
-        status: 'unchanged',
-        versionId: target.currentVersionId,
-      })
-      const check = await unchanged(
+      await Promise.all([
+        ctx.db.patch('pipelineTargets', target._id, { lastFetchAt: now }),
+        ctx.db.patch('pipelineObservations', observation._id, {
+          status: 'unchanged',
+          versionId: target.currentVersionId,
+        }),
+      ])
+      result = await unchanged(
         ctx,
+        run,
         target,
         observation,
         target.currentVersionId,
         job.lane,
         now,
       )
-      await settle(
-        ctx,
-        job,
-        check.problem ? 'held' : 'done',
-        now,
-        check.problem,
-        check.delta,
-      )
-      return { accepted: true, stored: false }
+    } else {
+      result = await createVersion(ctx, run, observation, args.raw, now, job.lane)
+      await ctx.db.patch('pipelineTargets', target._id, {
+        etag: args.etag?.slice(0, 500),
+        lastModified: args.lastModified?.slice(0, 100),
+      })
     }
-    const result = await createVersion(
-      ctx,
-      run,
-      observation,
-      args.raw,
-      now,
-      job.lane,
-    )
-    await ctx.db.patch('pipelineTargets', target._id, {
-      etag: args.etag?.slice(0, 500),
-      lastModified: args.lastModified?.slice(0, 100),
-    })
-    const problem = 'problem' in result ? result.problem : undefined
-    await settle(
-      ctx,
-      job,
-      problem ? 'held' : 'done',
-      now,
-      problem,
-      result.delta,
-    )
+    await settle(ctx, job, result.problem ? 'held' : 'done', now, result.problem, result.delta)
     return { accepted: true, stored: result.stored }
   },
 })
@@ -523,17 +556,8 @@ export async function manualScan(
     sourceSlug: listing.sourceSlug,
     listingKey,
     startedAt: now,
+    ...EMPTY_SCAN_COUNTS,
     found: 1,
-    excluded: 0,
-    unchanged: 0,
-    versions: 0,
-    pages: 0,
-    items: 0,
-    verified: 0,
-    archived: 0,
-    pending: 0,
-    held: 0,
-    failed: 0,
   })
   const scan = await ctx.db.get('pipelineScans', id)
   if (!scan) throw new Error('Could not stage manual observation.')
@@ -573,7 +597,8 @@ export const stage = internalMutation({
       scan,
       args.document,
       now,
-      Boolean(args.unresolved || args.raw),
+      Boolean(args.unresolved),
+      { inferDates: true, allowOutside: Boolean(args.raw) },
     )
     if (!result) throw new Error('Missing manual observation.')
     if (result.selection === 'outside') {

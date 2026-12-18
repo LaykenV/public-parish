@@ -111,21 +111,46 @@ export function primaryEvidence(item: PacketItem) {
   return parts.join('\n\n')
 }
 
+const MEMBER_LINE =
+  /^\[\[Page (\d+)\]\]\n[ \t]*[•\uF0B7]\s+\d{1,3}[a-z]\d{0,3}\s*[,.)-]/i
+const WITHDRAWN_HEADER =
+  /(?:^|\n\n)(\[\[Page (\d+)\]\]\n[ \t]*The following items were (?:withdrawn|deferred):[ \t]*)\n\n$/i
+const PAGE_OF_LINE = /^Page \d+ of \d+\s*$/gim
+const LEADING_ITEM_NUM = /^\s*(?:\d{1,3}[.)]|Ex\.\s*\d+)\s+/i
+const MULTI_WS = /\s+/g
+const YEAS_CUE = /(?:YEAS?|AYES?)[ \t]*:/i
+const HORIZ_WS = /[ \t]+/g
+const VOTE_SPLIT =
+  /\n| (?=(?:YEAS?|AYES?|NAYS?|NOES?|ABSENT|NOT VOTING|ABSTAIN(?:ED)?) ?:)/i
+const BLANK_VOTE_FIELD =
+  /^(YEAS?|AYES?|NAYS?|NOES?|ABSENT|NOT VOTING|ABSTAIN(?:ED)?)[ \t]*:[ _-]*$/i
+const YES_LABEL = /^(?:YEA|AYE)/
+const NO_LABEL = /^(?:NAY|NOE)/
+const PLACEHOLDER_X = /\bX{3,}\b/i
+const VOTE_WORD = /(?:vote|adopted|seconded|moved)\b/i
+const BLANK_DAY_LINE =
+  /\b(?:APPROVED|ADOPTED|SIGNED) (?:AND (?:APPROVED|ADOPTED|SIGNED) )?(?:ON )?THIS[ \t]+_{2,}\s*DAY OF\b/i
+const BLANK_SIG =
+  /\bSIGNATURE(?:\s*:)?\s*_{4}|_{4}[ \t]*(?:\(\s*)?SIGNATURE\b/i
+const BLANK_DATE = /\bDATE(?:\s*:)?\s*_{4}|_{4}[ \t]*(?:\(\s*)?DATE\b/i
+const BUDGET_REVISION_AUTH = /AUTHORIZATION FOR BUDGETARY REVISIONS/i
+const MISSING_ATTACHMENT =
+  /\b(?:attachment|exhibit)\s+(?:missing|not (?:included|available|attached|provided))\b/i
+const FORM_MARKS =
+  /\b(?:yes\s*[({[☐☑☒][^\n]{0,15}\bno\s*[({[☐☑☒]|check (?:one|the appropriate box|all that apply)\b)|[☐☑☒]\s*(?:yes|no)\b/i
+const SEALED_ATTACHMENT = /FILED UNDER SEAL\s+INTENTIONALLY OMITTED/i
+const SCHEDULE_COLUMNS =
+  /(?:Account Description|Budget Detail|GL Code Description|PROJECTION OF (?:REVENUES|EXPENDITURES))[\s\S]{1,420}?(?:vs\nCurrent|New Budget|% Change|Amount\n%)/i
+
 // A Plaquemines clerk can state one disposition for a list of numbered
 // bullets. Only a dedicated, adjacent header may qualify the printed member.
 // Reviewers still need their own citation inside primaryEvidence for the
 // action. Never supply this helper as the text for amount or subject checks.
 export function statusEvidence(evidence: string, itemText: string): string {
-  const member =
-    /^\[\[Page (\d+)\]\]\n[ \t]*[•\uF0B7]\s+\d{1,3}[a-z]\d{0,3}\s*[,.)-]/i.exec(
-      itemText,
-    )
+  const member = MEMBER_LINE.exec(itemText)
   if (!member || !evidence.endsWith(itemText)) return itemText
   const context = evidence.slice(0, evidence.length - itemText.length)
-  const label =
-    /(?:^|\n\n)(\[\[Page (\d+)\]\]\n[ \t]*The following items were (?:withdrawn|deferred):[ \t]*)\n\n$/i.exec(
-      context,
-    )
+  const label = WITHDRAWN_HEADER.exec(context)
   if (
     !label ||
     Number(member[1]) < Number(label[2]) ||
@@ -240,9 +265,9 @@ function bodyFingerprint(pages: PacketPage[], spans: PacketSpan[]) {
   return spans
     .map((span) => extractSpan(pages[span.page - 1], span))
     .join('\n')
-    .replace(/^Page \d+ of \d+\s*$/gim, '')
-    .replace(/^\s*(?:\d{1,3}[.)]|Ex\.\s*\d+)\s+/i, '')
-    .replace(/\s+/g, ' ')
+    .replace(PAGE_OF_LINE, '')
+    .replace(LEADING_ITEM_NUM, '')
+    .replace(MULTI_WS, ' ')
     .trim()
 }
 
@@ -250,34 +275,132 @@ function bodyFingerprint(pages: PacketPage[], spans: PacketSpan[]) {
 // fields, not just a tally label. Some scanners emit the fields in column
 // order, or put all three on one line.
 function blankVote(text: string) {
-  if (!/(?:YEAS?|AYES?)[ \t]*:/i.test(text)) return false
+  if (!YEAS_CUE.test(text)) return false
   const empty = new Set<string>()
-  for (const part of text
-    .replace(/[ \t]+/g, ' ')
-    .split(
-      /\n| (?=(?:YEAS?|AYES?|NAYS?|NOES?|ABSENT|NOT VOTING|ABSTAIN(?:ED)?) ?:)/i,
-    )) {
+  for (const part of text.replace(HORIZ_WS, ' ').split(VOTE_SPLIT)) {
     const line = part.trim()
     if (!line) continue
-    const field =
-      /^(YEAS?|AYES?|NAYS?|NOES?|ABSENT|NOT VOTING|ABSTAIN(?:ED)?)[ \t]*:[ _-]*$/i.exec(
-        line,
-      )
+    const field = BLANK_VOTE_FIELD.exec(line)
     if (!field) {
       empty.clear()
       continue
     }
     const label = field[1].toUpperCase()
     empty.add(
-      /^(?:YEA|AYE)/.test(label)
-        ? 'yes'
-        : /^(?:NAY|NOE)/.test(label)
-          ? 'no'
-          : 'other',
+      YES_LABEL.test(label) ? 'yes' : NO_LABEL.test(label) ? 'no' : 'other',
     )
     if (empty.size === 3) return true
   }
   return false
+}
+
+// St. Bernard binds unsigned extracts into the agenda after the numbered
+// proposals. The preprinted "declared adopted" is never a reviewable outcome.
+// Keep the original spans, warning and held status, even after accounting for
+// the form as archived. A blank tally on its own is not enough.
+const EXTRACT_HEADING =
+  /^#(\d+)\s+EXTRACT OF THE OFFICIAL PROCEEDINGS OF THE COUNCIL OF THE PARISH OF ST\. BERNARD\b/i
+const EMPTY_MOVERS = /\bon (?:the )?motion of X{3,}, seconded by X{3,},/i
+const EMPTY_BALLOT =
+  /\bYEAS: NAYS: ABSENT: The Council Chair, [^,]{1,80}, cast (?:his|her) vote as X{3,}\./i
+const TALLY_FIELD =
+  /\b(?:YEAS?|AYES?|NAYS?|NOES?|ABSENT|NOT VOTING|ABSTAIN(?:ED)?)\s*:/gi
+
+export function isBlankExtract(item: PacketItem, pages: PacketPage[]) {
+  if (
+    item.status !== 'held' ||
+    item.kind !== 'item' ||
+    item.issues.length !== 1 ||
+    item.issues[0] !== 'unfilled_vote_template'
+  )
+    return false
+  const text: string[] = []
+  for (const span of item.spans) {
+    if (span.role !== 'item') continue
+    const page = pages.at(span.page - 1)
+    if (
+      !page ||
+      page.method !== 'native' ||
+      page.issues.length ||
+      span.start !== 0 ||
+      span.end !== page.text.length
+    )
+      return false
+    if (text.length) {
+      const continuation = /^Page -(\d+)-\s+Extract (#\d+),? continued\b/i.exec(
+        page.text,
+      )
+      if (continuation) {
+        if (
+          Number(continuation[1]) !== text.length + 1 ||
+          continuation[2] !== item.label
+        )
+          return false
+      } else {
+        // A draft exhibit or budget sheet can follow the signature block.
+        // It must carry the same summary number and a blank ordinance ID.
+        const draft = /(Summary No\. \d+)\s+Ordinance SBPC #XXXX-XX-XX\b/.exec(
+          page.text,
+        )
+        if (!draft || !text[0].includes(draft[1] + '\n')) return false
+      }
+    }
+    text.push(page.text)
+  }
+  const form = text.join(' ').replace(MULTI_WS, ' ').trim()
+  const heading = EXTRACT_HEADING.exec(form)
+  return (
+    !!heading &&
+    item.label === '#' + heading[1] &&
+    EMPTY_MOVERS.test(form) &&
+    EMPTY_BALLOT.test(form) &&
+    form.match(TALLY_FIELD)?.length === 3
+  )
+}
+
+// Apply the disposition policy after reading. Raw recordings and OCR remain
+// unchanged. Never let a template page into a neighboring item's context.
+export function completeForReview(
+  packet: PacketReading,
+  sourceSlug: string,
+  recordKind?: string,
+) {
+  if (packet.complete) return true
+  if (
+    sourceSlug !== 'st-bernard-parish' ||
+    recordKind !== 'agenda' ||
+    !packet.pages
+      .at(0)
+      ?.text.startsWith(
+        'PUBLIC NOTICE - ST. BERNARD PARISH COUNCIL MEETING - AGENDA',
+      ) ||
+    packet.issues.length !== 1 ||
+    packet.issues[0] !== 'held_items' ||
+    packet.pages.length !== packet.totalPages ||
+    packet.pages.some((p) => p.method === 'blocked' || p.issues.length)
+  )
+    return false
+  const agenda = new Set<string>()
+  const templates = new Set<number>()
+  for (const item of packet.items) {
+    if (item.status === 'ready') {
+      if (item.issues.length) return false
+      if (!templates.size && item.kind === 'item') agenda.add('#' + item.label)
+      continue
+    }
+    if (!agenda.delete(item.label) || !isBlankExtract(item, packet.pages))
+      return false
+    for (const span of item.spans)
+      if (span.role === 'item') templates.add(span.page)
+  }
+  return (
+    templates.size > 0 &&
+    !packet.items.some(
+      (item) =>
+        item.status === 'ready' &&
+        item.spans.some((s) => templates.has(s.page)),
+    )
+  )
 }
 
 function issuesFor(pages: PacketPage[], spans: PacketSpan[], evidence: string) {
@@ -287,39 +410,25 @@ function issuesFor(pages: PacketPage[], spans: PacketSpan[], evidence: string) {
       issues.push(`blocked_page:${page}`)
   }
   if (
-    (/\bX{3,}\b/i.test(evidence) &&
-      /(?:vote|adopted|seconded|moved)\b/i.test(evidence)) ||
+    (PLACEHOLDER_X.test(evidence) && VOTE_WORD.test(evidence)) ||
     blankVote(evidence)
   ) {
     issues.push('unfilled_vote_template')
   }
   if (
-    /\b(?:APPROVED|ADOPTED|SIGNED) (?:AND (?:APPROVED|ADOPTED|SIGNED) )?(?:ON )?THIS[ \t]+_{2,}\s*DAY OF\b/i.test(
-      evidence,
-    ) ||
-    (/\bSIGNATURE(?:\s*:)?\s*_{4}|_{4}[ \t]*(?:\(\s*)?SIGNATURE\b/i.test(
-      evidence,
-    ) &&
-      /\bDATE(?:\s*:)?\s*_{4}|_{4}[ \t]*(?:\(\s*)?DATE\b/i.test(evidence)) ||
-    /AUTHORIZATION FOR BUDGETARY REVISIONS/i.test(evidence)
+    BLANK_DAY_LINE.test(evidence) ||
+    (BLANK_SIG.test(evidence) && BLANK_DATE.test(evidence)) ||
+    BUDGET_REVISION_AUTH.test(evidence)
   ) {
     issues.push('signature_requires_review')
   }
-  if (
-    /\b(?:attachment|exhibit)\s+(?:missing|not (?:included|available|attached|provided))\b/i.test(
-      evidence,
-    )
-  ) {
+  if (MISSING_ATTACHMENT.test(evidence)) {
     issues.push('missing_attachment')
   }
-  if (
-    /\b(?:yes\s*[({[☐☑☒][^\n]{0,15}\bno\s*[({[☐☑☒]|check (?:one|the appropriate box|all that apply)\b)|[☐☑☒]\s*(?:yes|no)\b/i.test(
-      evidence,
-    )
-  ) {
+  if (FORM_MARKS.test(evidence)) {
     issues.push('form_marks_require_review')
   }
-  if (/FILED UNDER SEAL\s+INTENTIONALLY OMITTED/i.test(evidence)) {
+  if (SEALED_ATTACHMENT.test(evidence)) {
     issues.push('sealed_attachment')
   }
   return [...new Set(issues)]
@@ -348,26 +457,25 @@ export function inventoryItems(
     const form =
       groups.length > 1 &&
       core.some((span) => blankVote(extractSpan(pages[span.page - 1], span)))
+    let scheduleHeader: PacketSpan | undefined
+    if (groups.length > 1) {
+      const first = pages[boundary.page - 1]
+      const columns = SCHEDULE_COLUMNS.exec(first.text)
+      if (columns)
+        scheduleHeader = {
+          page: first.number,
+          start: columns.index,
+          end: columns.index + columns[0].length,
+          role: 'context',
+        }
+    }
     for (const [part, group] of groups.entries()) {
       if (items.length >= MAX_PACKET_ITEMS)
         return { items, issues: ['item_limit'] }
       const spans = [...boundary.context]
       // The first sheet of a financial schedule can be the only one with
       // its column years, units or estimate headings.
-      if (part > 0) {
-        const first = pages[boundary.page - 1]
-        const columns =
-          /(?:Account Description|Budget Detail|GL Code Description|PROJECTION OF (?:REVENUES|EXPENDITURES))[\s\S]{1,420}?(?:vs\nCurrent|New Budget|% Change|Amount\n%)/i.exec(
-            first.text,
-          )
-        if (columns)
-          spans.push({
-            page: first.number,
-            start: columns.index,
-            end: columns.index + columns[0].length,
-            role: 'context',
-          })
-      }
+      if (part > 0 && scheduleHeader) spans.push(scheduleHeader)
       const prior = part > 0 ? groups[part - 1] : undefined
       const previous = prior?.[prior.length - 1]
       const next = part + 1 < groups.length ? groups[part + 1][0] : undefined
@@ -391,7 +499,7 @@ export function inventoryItems(
       ]
       if (
         spans.some((span) => paymentPages.has(span.page)) ||
-        containsPaymentDetails(evidence)
+        (spans.length > 1 && containsPaymentDetails(evidence))
       )
         reasons.push('payment_details_review')
       if (forced || (groups.length > 1 && boundary.kind === 'item'))

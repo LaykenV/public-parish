@@ -11,10 +11,11 @@ import {
   listingInfo,
   MAX_LISTINGS,
 } from './catalog'
+import { KNOWN_GAP_SLUGS } from './launchScope'
 
 const generation = 'check-board'
 const now = Date.parse('2026-12-17T18:00:00Z')
-const { queue, archive, worker, backfill } = internal.pipeline
+const { queue, archive, worker } = internal.pipeline
 const { monitor, preview } = api.pipeline
 const args = { generation }
 const health = { ...args, now }
@@ -73,10 +74,11 @@ test('every configured source has its own stable listing in one of the launch ju
   }
 })
 
-test('the full private inventory fits one start, is off by default and exposes nothing to signed-out or non-owner readers', async () => {
+test('the active private inventory fits one start, is off by default and exposes nothing to signed-out or non-owner readers', async () => {
   const { t, signIn, owner } = setup()
   const mode = 'backfill'
-  const count = candidateSources.flatMap(listingInfo).length
+  const active = candidateSources.filter((s) => !KNOWN_GAP_SLUGS.has(s.slug))
+  const count = active.flatMap(listingInfo).length
   const blocked = {
     generation,
     mode,
@@ -88,7 +90,7 @@ test('the full private inventory fits one start, is off by default and exposes n
     t.mutation(queue.start, { ...blocked, automatic: false }),
   ).resolves.toEqual({
     generation,
-    sources: candidateSources.length,
+    sources: active.length,
     listings: count,
   })
   for (const session of [t, await signIn('reader@example.invalid')]) {
@@ -214,10 +216,13 @@ test('a replay shows its staged file without advancing the live check clock or u
   expect(fetch).not.toHaveBeenCalled()
 })
 
-test('a backfill cannot seal before a completed pass, even when all sources have checked in', async () => {
+test('a backfill cannot seal before any scan completes, and seals once active jobs drain', async () => {
   const { t } = setup()
   await t.mutation(queue.start, { ...start, mode: 'backfill' })
+  const seal = () => t.mutation(queue.setState, { generation, state: 'sealed' })
+  await expect(seal()).rejects.toThrow(/empty inventory/)
   await t.mutation(queue.planDue, args)
+  await expect(seal()).rejects.toThrow(/Resolve all work/)
   const ticket = await t.mutation(queue.claimNext, args)
   await t.mutation(archive.discoverBatch, {
     ...ticket!,
@@ -227,10 +232,5 @@ test('a backfill cannot seal before a completed pass, even when all sources have
       { title: 'Old minutes', url: sourceUrl, meetingDay: '2026-08-23' },
     ],
   })
-  const seal = () => t.mutation(queue.setState, { generation, state: 'sealed' })
-  await expect(seal()).rejects.toThrow(/archive inventory/)
-  const pass = await t.mutation(backfill.begin, args)
-  await expect(seal()).rejects.toThrow(/archive inventory/)
-  await t.mutation(backfill.advance, { generation, pass: pass.pass })
   await expect(seal()).resolves.toBeNull()
 })

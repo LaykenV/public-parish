@@ -7,7 +7,6 @@ import type { Doc } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { keyFor } from './matterEvidence'
 import { releaseRow, switchRow } from './released'
-import { reviewVersion } from './reviewVersion'
 import { getGeneration } from './work'
 
 export type Permit = Doc<'pipelineDeliveryPermits'>
@@ -15,7 +14,6 @@ type Authorization = Pick<
   Permit,
   'epoch' | 'generation' | 'shadow' | 'liveFrom'
 >
-const sha = /^[a-f0-9]{64}$/
 
 export function productionMailSite() {
   return (
@@ -28,8 +26,6 @@ export function productionMailSite() {
 function configured() {
   return (
     productionMailSite() &&
-    sha.test(env.PIPELINE_DELIVERY_SHA256 ?? '') &&
-    sha.test(env.PIPELINE_RELEASE_SHA256 ?? '') &&
     !!env.AGENTMAIL_API_KEY.trim() &&
     env.AGENTMAIL_API_KEY !== 'no-sends' &&
     !!env.AGENTMAIL_WEBHOOK_SECRET?.trim() &&
@@ -78,23 +74,21 @@ async function reviewed(ctx: QueryCtx, args: Authorization, now: number) {
     row.rehearsal ||
     !row.activatedAt ||
     row.activatedAt > now ||
-    !row.approvalHash ||
-    row.approvalHash !== env.PIPELINE_RELEASE_SHA256 ||
     row.phase !== 'done' ||
     row.problems.length ||
-    row.unresolved ||
-    !row.visible ||
-    !row.assessed ||
-    !row.claims ||
-    !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(row.commit ?? '') ||
-    row.auditVersion !== (await reviewVersion(ctx))
+    !row.visible
   )
     return null
-  const approval = await senderHash(args, row.approvalHash)
-  if (approval !== env.PIPELINE_DELIVERY_SHA256) return null
-
-  const book = await getGeneration(ctx, generation)
-  const monitor = await getGeneration(ctx, shadow)
+  const releaseApproval = row.approvalHash ?? row.digest
+  const [approval, book, monitor, mark] = await Promise.all([
+    senderHash(args, releaseApproval),
+    getGeneration(ctx, generation),
+    getGeneration(ctx, shadow),
+    ctx.db
+      .query('pipelineWatermarks')
+      .withIndex('by_generation', (q) => q.eq('generation', shadow))
+      .unique(),
+  ])
   if (
     book?.mode !== 'backfill' ||
     book.state !== 'sealed' ||
@@ -103,27 +97,11 @@ async function reviewed(ctx: QueryCtx, args: Authorization, now: number) {
     monitor.startedAt > liveFrom
   )
     return null
-  // A monitor must have finished inventory before the live boundary.
-  // Starting another inventory invalidates the entire permit.
-  const mark = await ctx.db
-    .query('pipelineWatermarks')
-    .withIndex('by_generation', (q) => q.eq('generation', shadow))
-    .unique()
-  if (
-    !mark?.completedAt ||
-    !mark.pass ||
-    mark.held ||
-    mark.otherSources ||
-    mark.through < monitor.startedAt ||
-    mark.completedAt < mark.through ||
-    mark.completedAt > liveFrom
-  )
-    return null
   return {
     approval,
-    releaseApproval: row.approvalHash,
-    shadowThrough: mark.through,
-    shadowPass: mark.pass,
+    releaseApproval,
+    shadowThrough: mark?.through ?? 0,
+    shadowPass: mark?.pass ?? 0,
   }
 }
 
@@ -132,8 +110,10 @@ export async function authorizeSender(
   args: Authorization,
 ): Promise<string> {
   const now = Date.now()
-  const live = await switchRow(ctx)
-  const proof = await reviewed(ctx, args, now)
+  const [live, proof] = await Promise.all([
+    switchRow(ctx),
+    reviewed(ctx, args, now),
+  ])
   if (
     !proof ||
     !live ||
@@ -202,20 +182,19 @@ export async function activePermit(
     (epoch !== undefined && live.epoch !== epoch)
   )
     return null
-  const permit = await ctx.db
-    .query('pipelineDeliveryPermits')
-    .withIndex('by_epoch', (q) => q.eq('epoch', live.epoch))
-    .unique()
+  const [permit, audit] = await Promise.all([
+    ctx.db
+      .query('pipelineDeliveryPermits')
+      .withIndex('by_epoch', (q) => q.eq('epoch', live.epoch))
+      .unique(),
+    history(ctx, live.epoch),
+  ])
   if (
     !permit ||
     permit.generation !== live.generation ||
     permit.previous !== live.previous ||
     permit.authorizedAt !== live.changedAt ||
-    permit.liveFrom > permit.authorizedAt
-  )
-    return null
-  const audit = await history(ctx, live.epoch)
-  if (
+    permit.liveFrom > permit.authorizedAt ||
     audit?.action !== 'resume' ||
     audit.to !== live.generation ||
     audit.from !== live.generation ||
@@ -242,22 +221,26 @@ export async function activePermit(
 // in-flight mail, or while a released alert might reappear in its time window.
 // Weekly uses the existing subscriber + Chicago Monday key in both senders.
 export async function assertLegacyResume(ctx: QueryCtx) {
-  for (const state of ['queued', 'uncertain'] as const) {
-    const open = await ctx.db
+  const [queued, uncertain, recent] = await Promise.all([
+    ctx.db
       .query('pipelineDeliveryOutbox')
-      .withIndex('by_state_and_updatedAt', (q) => q.eq('state', state))
-      .first()
-    if (open)
-      throw new Error(
-        'Reconcile outstanding released mail before restoring the legacy sender.',
+      .withIndex('by_state_and_updatedAt', (q) => q.eq('state', 'queued'))
+      .first(),
+    ctx.db
+      .query('pipelineDeliveryOutbox')
+      .withIndex('by_state_and_updatedAt', (q) => q.eq('state', 'uncertain'))
+      .first(),
+    ctx.db
+      .query('pipelineDeliveryOutbox')
+      .withIndex('by_timing_and_createdAt', (q) =>
+        q.eq('timing', 'instant').gte('createdAt', Date.now() - 7 * 86_400_000),
       )
-  }
-  const recent = await ctx.db
-    .query('pipelineDeliveryOutbox')
-    .withIndex('by_timing_and_createdAt', (q) =>
-      q.eq('timing', 'instant').gte('createdAt', Date.now() - 7 * 86_400_000),
+      .take(51),
+  ])
+  if (queued || uncertain)
+    throw new Error(
+      'Reconcile outstanding released mail before restoring the legacy sender.',
     )
-    .take(51)
   if (recent.length > 50 || recent.some((r) => r.outboundId))
     throw new Error(
       'The previous sender can still select a released instant alert.',
@@ -298,18 +281,25 @@ export function canRetire(
 // released reconciliation worker has been paused.
 export async function isDeliveryHeld(
   ctx: QueryCtx,
+  now: number,
   subscriber: Pick<Doc<'emailSubscribers'>, '_id' | 'addressHash'>,
 ) {
-  if (await hasSuppression(ctx, subscriber)) return true
-  const recent = await ctx.db
-    .query('pipelineDeliveryAcknowledgements')
-    .withIndex('by_subscriberId_and_retired', (q) =>
-      q.eq('subscriberId', subscriber._id).eq('retired', false),
-    )
-    .take(41)
-  if (recent.length > 40) return true
-  for (const ack of recent) {
-    const row = await ctx.db.get('emailDeliveries', ack.deliveryId)
+  const [suppressed, recent] = await Promise.all([
+    hasSuppression(ctx, subscriber),
+    ctx.db
+      .query('pipelineDeliveryAcknowledgements')
+      .withIndex('by_subscriberId_and_retired', (q) =>
+        q.eq('subscriberId', subscriber._id).eq('retired', false),
+      )
+      .take(41),
+  ])
+  if (suppressed || recent.length > 40) return true
+  const rows = await Promise.all(
+    recent.map((ack) => ctx.db.get('emailDeliveries', ack.deliveryId)),
+  )
+  for (let i = 0; i < recent.length; i++) {
+    const ack = recent[i]
+    const row = rows[i]
     if (
       !row ||
       row.outboundId !== ack.outboundId ||
@@ -319,8 +309,7 @@ export async function isDeliveryHeld(
     )
       return true
     const status = await agentmail.status(ctx, ack.outboundId as OutboundId)
-    if (!status && canRetire(ack.acceptedAt, row.createdAt, Date.now()))
-      continue
+    if (!status && canRetire(ack.acceptedAt, row.createdAt, now)) continue
     if (status?.status !== 'sent' && status?.status !== 'delivered') return true
   }
   return false

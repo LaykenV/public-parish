@@ -1,5 +1,5 @@
 import type { FoundDocument } from '../../sources/adapters'
-import type { Discover, Report } from './riverFetch'
+import type { Discover, Report } from './shared'
 import {
   attr,
   elements,

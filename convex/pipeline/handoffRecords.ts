@@ -2,12 +2,9 @@
 // an account ID, address, delivery history, evidence or clock.
 import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
-import { weekKeyFor } from '../email/alertRuns'
-import { MAX_FOLLOWS_PER_SUBSCRIBER } from '../email/subscriptions'
 import { mapReceiptDeliveries } from './delivery'
 import type {
   DeliveryEvent,
-  DeliveryFollow,
   DeliveryRecord,
   ReceiptMapping,
   SyntheticReader,
@@ -15,6 +12,9 @@ import type {
 import {
   deliveryEventForDraft,
   deliveryReceiptMapping,
+  legacyDeliveryRecord,
+  loadVerifiedFollows,
+  validTimestamp,
 } from './deliveryHistory'
 
 export type Control = Doc<'pipelineHandoffControls'>
@@ -36,15 +36,6 @@ export function suppression(ctx: QueryCtx, slot: number) {
     .unique()
 }
 
-function timestamp(value: number | undefined, now: number): value is number {
-  return (
-    value !== undefined &&
-    Number.isSafeInteger(value) &&
-    value > 0 &&
-    value <= now
-  )
-}
-
 export async function fixtureAccount(ctx: QueryCtx, slot: number) {
   const accounts = await ctx.db
     .query('emailSubscribers')
@@ -63,7 +54,7 @@ export async function consent(ctx: QueryCtx, slot: number, now: number) {
   const { subscriberId, state, verifiedAt, unsubscribedAt } = account
   if (
     state !== 'verified' ||
-    !timestamp(verifiedAt, now) ||
+    !validTimestamp(verifiedAt, now) ||
     unsubscribedAt !== undefined
   )
     return null
@@ -71,52 +62,18 @@ export async function consent(ctx: QueryCtx, slot: number, now: number) {
   if (
     check?.status !== 'clear' ||
     check.subscriberId !== subscriberId ||
-    !timestamp(check.checkedAt, now)
+    !validTimestamp(check.checkedAt, now)
   )
     return null
-  const choices = await ctx.db
-    .query('follows')
-    .withIndex('by_subscriberId_and_targetType_and_targetKey', (q) =>
-      q.eq('subscriberId', subscriberId),
-    )
-    .take(MAX_FOLLOWS_PER_SUBSCRIBER + 1)
-  if (!choices.length || choices.length > MAX_FOLLOWS_PER_SUBSCRIBER)
-    return null
-  const seen = new Set<string>()
-  const follows: DeliveryFollow[] = []
-  for (const row of choices) {
-    const { targetType, targetKey, cadence, updatedAt, createdAt } = row
-    const key = JSON.stringify([targetType, targetKey])
-    if (
-      !targetKey.trim() ||
-      seen.has(key) ||
-      !timestamp(createdAt, now) ||
-      !timestamp(updatedAt, now) ||
-      updatedAt < createdAt ||
-      createdAt < verifiedAt
-    )
-      return null
-    seen.add(key)
-    // An edit is new consent. Clearing a suppression cannot replay old mail.
-    const since = Math.max(updatedAt, check.checkedAt)
-    if (row.targetType === 'matter') {
-      if (
-        !row.changes.length ||
-        new Set(row.changes).size !== row.changes.length ||
-        !row.question.trim()
-      )
-        return null
-      follows.push({
-        targetType: 'matter',
-        targetKey,
-        cadence,
-        since,
-        changes: row.changes,
-      })
-    } else
-      follows.push({ targetType: row.targetType, targetKey, cadence, since })
-  }
-  return { subscriberId, follows }
+  // An edit is new consent. Clearing a suppression cannot replay old mail.
+  const loaded = await loadVerifiedFollows(
+    ctx,
+    subscriberId,
+    verifiedAt,
+    check.checkedAt,
+    now,
+  )
+  return loaded ? { subscriberId, follows: loaded.follows } : null
 }
 
 // Keep transactions bounded. Exceeding the rehearsal bounds blocks the
@@ -125,33 +82,6 @@ const MAX_HISTORY = 100
 const MAX_RECEIPTS = 20
 type Mapping = Doc<'pipelineHandoffMappings'>
 type Mapped = Omit<Mapping, '_id' | '_creationTime' | 'checkedAt'>
-
-function edition(row: Doc<'emailDeliveries'>): DeliveryRecord | null {
-  const { subscriberId, receiptIds, idempotencyKey } = row
-  if (row.kind === 'instant_alert') {
-    if (
-      receiptIds.length !== 1 ||
-      idempotencyKey !== 'instant:' + subscriberId + ':' + receiptIds[0]
-    )
-      return null
-    return { timing: 'instant', receiptIds }
-  }
-  const prefix = 'weekly:' + subscriberId + ':'
-  if (
-    row.kind !== 'weekly_roundup' ||
-    !idempotencyKey.startsWith(prefix) ||
-    idempotencyKey.slice(prefix.length) > weekKeyFor(row.createdAt) ||
-    !receiptIds.length ||
-    receiptIds.length > 10 ||
-    new Set(receiptIds).size !== receiptIds.length
-  )
-    return null
-  return {
-    timing: 'weekly',
-    weekKey: idempotencyKey.slice(prefix.length),
-    receiptIds,
-  }
-}
 
 function sameMapping(prior: Mapping, record: Mapped) {
   return (
@@ -178,31 +108,37 @@ export async function withLegacyHistory(
   now: number,
 ): Promise<SyntheticReader | null> {
   const { subscriberId, follows } = account
-  const rows = await ctx.db
-    .query('emailDeliveries')
-    .withIndex('by_subscriberId_and_createdAt', (q) =>
-      q.eq('subscriberId', subscriberId),
-    )
-    .take(MAX_HISTORY + 1)
-  if (rows.length > MAX_HISTORY) return null
-  const prior = await ctx.db
-    .query('pipelineHandoffMappings')
-    .withIndex('by_slot', (q) => q.eq('slot', slot))
-    .take(MAX_HISTORY + 1)
+  const [rows, prior] = await Promise.all([
+    ctx.db
+      .query('emailDeliveries')
+      .withIndex('by_subscriberId_and_createdAt', (q) =>
+        q.eq('subscriberId', subscriberId),
+      )
+      .take(MAX_HISTORY + 1),
+    ctx.db
+      .query('pipelineHandoffMappings')
+      .withIndex('by_slot', (q) => q.eq('slot', slot))
+      .take(MAX_HISTORY + 1),
+  ])
   const saved = new Map(prior.map((m) => [m.deliveryId, m]))
-  if (prior.length > MAX_HISTORY || saved.size !== prior.length) return null
+  if (
+    rows.length > MAX_HISTORY ||
+    prior.length > MAX_HISTORY ||
+    saved.size !== prior.length
+  )
+    return null
   const pending: Mapped[] = []
   const checked = new Map<Id<'receipts'>, ReceiptMapping>()
   const keys = new Set<string>()
   const delivered: DeliveryRecord[] = []
   for (const row of rows) {
     if (row.kind !== 'instant_alert' && row.kind !== 'weekly_roundup') continue
-    if (!timestamp(row.createdAt, now) || keys.has(row.idempotencyKey))
+    if (!validTimestamp(row.createdAt, now) || keys.has(row.idempotencyKey))
       return null
     keys.add(row.idempotencyKey)
     // Include queued and failed attempts. A transport error is not proof
     // that the recipient did not receive the alert.
-    const old = edition(row)
+    const old = legacyDeliveryRecord(row)
     if (!old) return null
     for (const id of row.receiptIds) {
       if (checked.has(id)) continue
@@ -246,11 +182,11 @@ export async function withLegacyHistory(
   }
   // A vanished or reclassified legacy intent also needs investigation.
   if (saved.size) return null
-  for (const record of pending)
-    await ctx.db.insert('pipelineHandoffMappings', {
-      ...record,
-      checkedAt: now,
-    })
+  await Promise.all(
+    pending.map((record) =>
+      ctx.db.insert('pipelineHandoffMappings', { ...record, checkedAt: now }),
+    ),
+  )
   return { slot, state: 'verified', follows, delivered }
 }
 
@@ -285,8 +221,11 @@ export async function candidates(
       .take(5)
     if (!matches.length || matches.length > 4) return 'conflict'
     let peerId: Id<'pipelineDrafts'> | undefined
-    for (const row of matches) {
-      const other = await deliveryEventForDraft(ctx, row._id, now)
+    const others = await Promise.all(
+      matches.map((row) => deliveryEventForDraft(ctx, row._id, now)),
+    )
+    for (let i = 0; i < matches.length; i++) {
+      const other = others[i]
       if (!other || other.mode !== 'shadow') return 'stale_evidence'
       if (
         other.eventKey !== source.eventKey ||
@@ -296,7 +235,7 @@ export async function candidates(
         other.materialDigest !== source.materialDigest
       )
         return 'conflict'
-      peerId ??= row._id
+      peerId ??= matches[i]._id
       events.push(other)
     }
     if (!peerId) return 'conflict'

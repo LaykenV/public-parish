@@ -26,6 +26,10 @@ import {
 } from './historyLegacyProof'
 import type { Archive, Inspected, Target } from './historyLegacyProof'
 import { legacyDisposition, legacyPassage } from './historySchema'
+import { sameCitation } from './work'
+
+const AMOUNT_TEXT_RE = /^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/
+const UNRESOLVED_STATES = new Set(['changed', 'revoked', 'unreviewed'])
 
 type Row = Doc<'receipts'>
 type Head = Doc<'historyLegacyDecisions'>
@@ -110,9 +114,7 @@ function sameTarget(a: Target, b: Target) {
     a.claimKey === b.claimKey &&
     a.text === b.text &&
     a.citationIndex === b.citationIndex &&
-    a.citation.url === b.citation.url &&
-    a.citation.pageOrSection === b.citation.pageOrSection &&
-    a.citation.quote === b.citation.quote
+    sameCitation(a.citation, b.citation)
   )
 }
 
@@ -127,7 +129,7 @@ function archiveCorrection(
   if (text === previous || !text.trim()) return false
   if (key === 'amount')
     return (
-      /^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(text) &&
+      AMOUNT_TEXT_RE.test(text) &&
       Number(text) !== Number(previous) &&
       supportsClaim(key, text, quote)
     )
@@ -150,14 +152,20 @@ async function project(
   const follow = archive && targetReader(ctx, row, archive, true)
   const kept: Head[] = []
   const values = new Set(definition.map((c) => c.key))
+  const byClaim = new Map<string, Head[]>()
+  for (const r of reviews) {
+    const list = byClaim.get(r.claimKey)
+    if (list) list.push(r)
+    else byClaim.set(r.claimKey, [r])
+  }
   // Removal of a previously reviewed field is itself a change. Never
   // report success because the affected field disappeared from the page.
   const removed = reviews
     .filter((r) => !values.has(r.claimKey) && r.kind !== 'revoked')
     .map((r) => r.claimKey)
   for (const field of definition) {
-    const decisions = reviews.filter((d) => d.claimKey === field.key)
-    const d = decisions.at(0)
+    const decisions = byClaim.get(field.key)
+    const d = decisions?.at(0)
     if (!d) {
       fields.push({ ...field, state: 'unreviewed' })
       continue
@@ -170,7 +178,7 @@ async function project(
       d.documentId === row.documentId &&
       d.contentHash === archive.document.contentHash &&
       d.previous === field.text &&
-      decisions.length === 1 &&
+      decisions!.length === 1 &&
       exactPassage(archive, d.source)
     if (valid && d.kind !== 'revoked') {
       if (d.target) {
@@ -253,10 +261,11 @@ export async function legacyNotice(
   row: Row,
 ): Promise<LegacyNotice | null> {
   if (!visible(row)) return null
-  const reviews = await heads(ctx, row._id)
-  if (!reviews.length) return null
-  const current = await ctx.db.get('receipts', row._id)
-  if (!visible(current)) return null
+  const [reviews, current] = await Promise.all([
+    heads(ctx, row._id),
+    ctx.db.get('receipts', row._id),
+  ])
+  if (!reviews.length || !visible(current)) return null
   return (
     await project(ctx, current, reviews, await inspectedArchive(ctx, current))
   ).notice
@@ -296,8 +305,11 @@ export const inspect = internalQuery({
   handler: async (ctx, args) => {
     const row = await ctx.db.get('receipts', args.receiptId)
     if (!visible(row)) return null
-    const archive = await inspectedArchive(ctx, row)
-    const result = await project(ctx, row, await heads(ctx, row._id), archive)
+    const [archive, reviews] = await Promise.all([
+      inspectedArchive(ctx, row),
+      heads(ctx, row._id),
+    ])
+    const result = await project(ctx, row, reviews, archive)
     return {
       receiptId: row._id,
       receiptSlug: row.slug,
@@ -436,13 +448,16 @@ export const decide = internalMutation({
     reviewer(args)
     const row = await ctx.db.get('receipts', args.receiptId)
     if (!visible(row)) throw new Error('Inspect the published receipt first.')
-    const archive = await inspectedArchive(ctx, row)
+    const [archive, previous] = await Promise.all([
+      inspectedArchive(ctx, row),
+      heads(ctx, row._id),
+    ])
     if (!archive || archive.digest !== args.expectedDigest)
       throw new Error(
         'The source or published receipt changed. Inspect it again.',
       )
-    const previous = await heads(ctx, row._id)
-    const fields = claims(row)
+    const fields = new Map(claims(row).map((c) => [c.key, c]))
+    const priorByKey = new Map(previous.map((p) => [p.claimKey, p]))
     const resolve = targetReader(ctx, row, archive)
     if (
       !args.decisions.length ||
@@ -454,8 +469,10 @@ export const decide = internalMutation({
       throw new Error('Select each published claim once, up to 32 at a time.')
     const ids: Id<'historyLegacyDecisions'>[] = []
     const reviewedAt = Date.now()
+    const trimmedReviewer = args.reviewer.trim()
+    const trimmedReason = args.reason.trim()
     for (const d of args.decisions) {
-      const field = fields.find((c) => c.key === d.claimKey)
+      const field = fields.get(d.claimKey)
       if (
         !field ||
         field.text !== d.previous ||
@@ -464,7 +481,7 @@ export const decide = internalMutation({
         throw new Error(
           'Inspect the exact claim, archived reading, page and unique quotation.',
         )
-      const prior = previous.find((p) => p.claimKey === d.claimKey)
+      const prior = priorByKey.get(d.claimKey)
       let target: Target | undefined
       if (d.target) {
         const candidate = await resolve(d.target)
@@ -510,8 +527,8 @@ export const decide = internalMutation({
           prior.previous === d.previous &&
           prior.priorId === d.priorId &&
           prior.correctedText === d.correctedText &&
-          prior.reviewer === args.reviewer.trim() &&
-          prior.reason === args.reason.trim() &&
+          prior.reviewer === trimmedReviewer &&
+          prior.reason === trimmedReason &&
           prior.source.reading === d.source.reading &&
           prior.source.citation.quote === d.source.citation.quote &&
           prior.source.citation.pageOrSection ===
@@ -550,8 +567,8 @@ export const decide = internalMutation({
           correctedText: d.correctedText,
           target,
           reviewedAt,
-          reviewer: args.reviewer.trim(),
-          reason: args.reason.trim(),
+          reviewer: trimmedReviewer,
+          reason: trimmedReason,
         }),
       )
     }
@@ -629,25 +646,28 @@ async function unresolvedLinks(
   reviews: Head[],
   fields: ClaimStatus[],
 ) {
-  const valid = reviews.filter((d) =>
-    fields.some((f) => f.decisionId === d._id && f.state === d.kind),
-  )
+  const fieldStateById = new Map(fields.map((f) => [f.decisionId, f.state]))
+  const valid = reviews.filter((d) => fieldStateById.get(d._id) === d.kind)
   const blocked = new Set<string>()
-  for (const id of [
-    ...mapped.matches.map((m) => m.linkId),
-    ...mapped.conflicts,
-  ]) {
-    const link = await ctx.db.get('historyLegacy', id)
+  const linkIds = [...mapped.matches.map((m) => m.linkId), ...mapped.conflicts]
+  const conflictSet = new Set(mapped.conflicts)
+  const fetchedLinks = await Promise.all(linkIds.map((id) => ctx.db.get('historyLegacy', id)))
+  for (let i = 0; i < linkIds.length; i++) {
+    const id = linkIds[i]
+    const link = fetchedLinks[i]
     if (!link) continue
     const event = await getEvent(ctx, generation, link.eventKey)
-    const latest =
-      event?.supersededBy &&
-      (await getEvent(ctx, generation, event.supersededBy))
-    if (!latest && !mapped.conflicts.includes(id)) continue
-    const matter = event && (await getMatter(ctx, generation, event.matterKey))
-    const change =
-      latest && latest.change === 'correction' ? 'correction' : 'superseded'
+    const [latest, matter] = event
+      ? await Promise.all([
+          event.supersededBy ? getEvent(ctx, generation, event.supersededBy) : Promise.resolve(null),
+          getMatter(ctx, generation, event.matterKey),
+        ])
+      : [null, null]
+    if (!latest && !conflictSet.has(id)) continue
+    const change = latest && latest.change === 'correction' ? 'correction' : 'superseded'
+    const linkClaims = new Set(link.claimKeys)
     const reviewed =
+      event &&
       latest &&
       !latest.hold &&
       !event.hold &&
@@ -659,7 +679,7 @@ async function unresolvedLinks(
           d.kind === change &&
           d.target?.originalEventKey === event.eventKey &&
           d.target.eventKey === latest.eventKey &&
-          link.claimKeys.includes(d.claimKey),
+          linkClaims.has(d.claimKey),
       )
     if (!reviewed || !reviewed.target) {
       for (const key of link.claimKeys) blocked.add(key)
@@ -668,10 +688,10 @@ async function unresolvedLinks(
     // The replacement may repeat some claims verbatim. Retained history
     // is acceptable there. A changed value needs its own explicit notice.
     const draft = await ctx.db.get('pipelineDrafts', reviewed.target.draftId)
-    const compared = draft ? claims(draft.receipt) : []
+    const compared = new Map((draft ? claims(draft.receipt) : []).map((c) => [c.key, c]))
     for (const d of valid) {
-      if (!link.claimKeys.includes(d.claimKey)) continue
-      const proposed = compared.find((c) => c.key === d.claimKey)
+      if (!linkClaims.has(d.claimKey)) continue
+      const proposed = compared.get(d.claimKey)
       if (
         proposed &&
         proposed.text !== d.previous &&
@@ -742,14 +762,16 @@ export const audit = internalQuery({
     }
     for (const row of cursor.page) {
       if (!visible(row)) continue
-      const reviews = await heads(ctx, row._id)
+      const [reviews, mapped] = await Promise.all([
+        heads(ctx, row._id),
+        assessLegacy(ctx, generation, row),
+      ])
       const status = await project(
         ctx,
         row,
         reviews,
         reviews.length ? await inspectedArchive(ctx, row) : null,
       )
-      const mapped = await assessLegacy(ctx, generation, row)
       const blocked = await unresolvedLinks(
         ctx,
         generation,
@@ -765,9 +787,7 @@ export const audit = internalQuery({
           ? { ...field, state: 'changed' as const }
           : field,
       )
-      const reviewed = considered.filter(
-        (field) => !['changed', 'revoked', 'unreviewed'].includes(field.state),
-      ).length
+      const reviewed = considered.filter((field) => !UNRESOLVED_STATES.has(field.state)).length
       page.push({
         receiptId: row._id,
         receiptSlug: row.slug,

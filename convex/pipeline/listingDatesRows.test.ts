@@ -1,19 +1,116 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import { listDocuments } from '../sources/adapters'
-import { sources as west } from './coverage/west'
-import { sources as river } from './coverage/river'
+import {
+  documentLinks,
+  extractPublishedDate,
+  listDocuments,
+} from '../sources/adapters'
+import { SOURCES } from '../sources/registry'
 import { sources as capital } from './coverage/capital'
 import { sources as north } from './coverage/north'
-import { SOURCES } from '../sources/registry'
+import { sources as river } from './coverage/river'
+import { cityArchive } from './coverage/riverMeetings'
 import type { ExtraSource } from './coverage/types'
+import { sources as west } from './coverage/west'
 import { discoverListing } from './discovery'
 import { selectForBackfill, toDiscovery } from './policy'
 
+function htmlSource(
+  slug: string,
+  rootUrl: string,
+  listings: [string, RegExp][],
+  otherHosts: string[] = [],
+): ExtraSource {
+  return {
+    slug,
+    name: slug,
+    jurisdictionSlug: 'louisiana',
+    category: 'parish',
+    rootUrl,
+    allowedHosts: [new URL(rootUrl).hostname, ...otherHosts],
+    cadenceHours: 24,
+    maxDocsPerRun: 8,
+    firecrawl: 'never',
+    listings: listings.map(([label, match]) => ({
+      kind: 'html',
+      label,
+      url: rootUrl,
+      match,
+      linkLimit: 20,
+    })),
+  }
+}
+
+const HTML_FALLBACKS: Array<[string, string, [string, RegExp][], string[]?]> = [
+  ['orleans-yacht-harbor', 'https://www.myhmc.com/board-meetings/', [['Agendas', /\/wp-content\/uploads\/(?![^ ]*Jefferson-Parish)[^ ]*Agenda[^ ]*\.pdf /i]]],
+  ['orleans-downtown', 'https://downtownnola.com/meetings/', [['Agendas', /\/wp-content\/uploads\/[^ ]*Agenda[^ ]*\.pdf /i]]],
+  ['lafayette-carencro', 'https://carencro.org/council-meetings/', [['Agendas', /\/wp-content\/uploads\/\S+\.pdf .*Agenda/i]]],
+  ['orleans-french-market', 'https://www.frenchmarket.org/public-notices/', [['Meetings', /\/wp-content\/uploads\/[^ ]*(?:BOD|Board)-(?:Agenda|Minutes)[^ ]*\.pdf /i]]],
+  ['orleans-quarter-management', 'https://www.fqmd.org/meetings/', [['Agendas', /\/wp-content\/uploads\/[^ ]*Board[^ ]*Agenda[^ ]*\.pdf /i], ['Minutes', /\/wp-content\/uploads\/[^ ]*Board[^ ]*Minutes[^ ]*\.pdf /i]]],
+  ['orleans-algiers', 'https://algiersdevelopment.com/public-notices/', [['Notices', /\/wp-content\/uploads\/[^ ]+\.pdf .*(?:Agenda|Minutes|Notice)/i]]],
+  ['ebr-downtown', 'https://downtownbatonrouge.org/meetings', [['Meetings', /\/production\/userphotos\/\S+\.pdf (?:Minutes|Agenda) /i]], ['br-ddd.files.svdcdn.com']],
+  ['tangipahoa-sewer-1', 'https://www.tpsd1.com/meetings', [['Agendas', /\/62c8815c52f7f3e486feb744\/\S+\.pdf Download Meeting Agenda/i], ['Minutes', /\/62c8815c52f7f3e486feb744\/\S+\.pdf Download Meeting Minutes/i]], ['cdn.prod.website-files.com']],
+  ['capital-region-tpc', 'https://crpcla.org/meetings', [['Meetings', /\/s\/(?=\S*TPC)(?=\S*(?:agenda|minutes))\S+\.pdf /i]]],
+  ['ouachita-workforce', 'https://www.oppj.org/workforce/', [['Minutes', /\/(?:FB|LWDB81%20Full%20Board)%20Meeting%20Minutes[^ ]+\.pdf[^ ]* Minutes/i]]],
+]
+
+// Inline fallbacks for portal formats pruned from coverage/ so row-date
+// safeguards stay exercised against discovery.ts and listingDatesRows.ts.
+const FALLBACK_SOURCES: ExtraSource[] = [
+  ...HTML_FALLBACKS.map(([s, u, l, h]) => htmlSource(s, u, l, h)),
+  {
+    ...htmlSource('orleans-planning-advisory', 'https://nola.gov/next/city-planning/meetings/', []),
+    discover: cityArchive(/\/City-Planning\/Meetings\/[^ ]+\/Planning-Advisory-Committee\/[^ ]+\.pdf\/?/i),
+  },
+  {
+    ...htmlSource('orleans-design-advisory', 'https://nola.gov/next/city-planning/meetings/', []),
+    discover: cityArchive(/\/City-Planning\/Meetings\/[^ ]+\/Design-Advisory-Committee\/[^ ]+\.pdf\/?/i),
+  },
+  {
+    ...htmlSource('vermilion-erath', 'https://townoferath.com/home/government/agendas-custom/', []),
+    discover: async (source) => {
+      const docs = []
+      for (const kind of ['agenda', 'minutes'] as const) {
+        const url =
+          kind === 'agenda'
+            ? source.rootUrl
+            : new URL('../meeting-minutes-custom/', source.rootUrl).href
+        const html = await (await fetch(url)).text()
+        for (const card of html.split(/<div\b[^>]*class="list-box"[^>]*>/i).slice(1)) {
+          const title = (/<h3\b[^>]*>([\s\S]*?)<\/h3>/i.exec(card)?.[1] ?? '')
+            .replace(/&#8211;/g, '-')
+            .trim()
+          const file = documentLinks(card, url, /\/wp-content\/uploads\/\d{4}\/\d{2}\/\S+\.pdf Download/i, source.allowedHosts).at(0)
+          if (file) {
+            const publishedDate = extractPublishedDate('', title)
+            docs.push({ ...file, title, recordKind: kind, publishedDate, ...(publishedDate ? {} : { dateConflict: true as const }) })
+          }
+        }
+      }
+      return docs
+    },
+  },
+  {
+    ...htmlSource('calcasieu-tourism', 'https://www.visitlakecharles.org/about-us/board-of-directors/', [], ['assets.simpleviewinc.com']),
+    discover: async (source) =>
+      documentLinks(
+        await (await fetch(source.rootUrl)).text(),
+        source.rootUrl,
+        /\/clients\/lakecharles\/\S*(?:Agenda|Minutes)\S*\.pdf /i,
+        source.allowedHosts,
+      ),
+  },
+]
+
 function configuration(slug: string) {
-  const source = [...capital, ...west, ...river, ...north, ...SOURCES].find(
-    (s) => s.slug === slug,
-  )
+  const source = [
+    ...capital,
+    ...west,
+    ...river,
+    ...north,
+    ...SOURCES,
+    ...FALLBACK_SOURCES,
+  ].find((s) => s.slug === slug)
   if (!source) throw new Error('Missing fixture source ' + slug)
   return source
 }
@@ -90,49 +187,89 @@ describe('meeting evidence on the same portal row', () => {
     expect(selectForBackfill(documents[1], asOf)).toBe('undated')
   })
 
-  test('two different meeting labels for one Baker download cannot establish a day', async () => {
-    expect(
-      await days(
-        'baker-school-board',
-        '<a href="/uploads/application/files/scan1515.pdf">Download File</a>' +
-          '<a href="/uploads/application/files/scan1515.pdf">Board Agenda - 01DEC2026</a>' +
-          '<a href="/uploads/application/files/scan1515.pdf">Board Agenda - 03DEC2026</a>',
-      ),
-    ).toEqual([undefined])
-  })
+  const yachtRow = (m: string, f: string) => `<tr><td>${m}</td><td><a href="/wp-content/uploads/${f}.pdf">Agenda</a></td></tr>`
+  const brSec = (y: string, l: string) => `<div class="rptr_item-accordion"><h2>${y}</h2><a href="https://br-ddd.files.svdcdn.com/production/userphotos/${l}.pdf">Minutes October 13</a></div>`
+  const sewerCard = (h: string, t: string, f: string) => `<div class="blog-card-large"><h5 class="blog-heading">Board Meeting-${h}</h5><div class="heading-extra-small">${t} 5:00 PM</div><a href="https://cdn.prod.website-files.com/62c8815c52f7f3e486feb744/${f}.pdf">Download Meeting Minutes</a></div>`
 
-  test('preserves the yacht harbor filter and never invents a day for a monthly row', async () => {
-    const card = (month: string, filename: string) =>
-      '<tr><td>' +
-      month +
-      '</td><td><a href="/wp-content/uploads/' +
-      filename +
-      '.pdf">Agenda</a></td></tr>'
-    expect(
-      await days(
-        'orleans-yacht-harbor',
-        '<div class="panel-default"><span class="fusion-toggle-heading">2024</span><table>' +
-          card('May', 'May-14th-QOL-Agenda') +
-          card('May', 'May-2024-Agenda') +
-          card('May', 'Jefferson-Parish-Agenda-May-14-2024') +
-          card(
-            'December',
-            'MYHMC-Regular-Board-Meeting-Agenda-November-12th-2024-1',
-          ) +
-          '</table></div><table>' +
-          card('May', 'May-15th-QOL-Agenda') +
-          '</table>',
-      ),
-    ).toEqual(['2024-05-14', undefined, undefined, undefined])
+  test.each<[string, string, string, (string | undefined)[], number?]>([
+    [
+      'two different meeting labels for one Baker download cannot establish a day',
+      'baker-school-board',
+      '<a href="/uploads/application/files/scan1515.pdf">Download File</a><a href="/uploads/application/files/scan1515.pdf">Board Agenda - 01DEC2026</a><a href="/uploads/application/files/scan1515.pdf">Board Agenda - 03DEC2026</a>',
+      [undefined],
+    ],
+    [
+      'preserves the yacht harbor filter and never invents a day for a monthly row',
+      'orleans-yacht-harbor',
+      '<div class="panel-default"><span class="fusion-toggle-heading">2024</span><table>' +
+        yachtRow('May', 'May-14th-QOL-Agenda') +
+        yachtRow('May', 'May-2024-Agenda') +
+        yachtRow('May', 'Jefferson-Parish-Agenda-May-14-2024') +
+        yachtRow('December', 'MYHMC-Regular-Board-Meeting-Agenda-November-12th-2024-1') +
+        '</table></div><table>' +
+        yachtRow('May', 'May-15th-QOL-Agenda') +
+        '</table>',
+      ['2024-05-14', undefined, undefined, undefined],
+    ],
+    [
+      'uses only the line and year containing a Carencro link',
+      'lafayette-carencro',
+      '<ul><li><span class="accordion-title-wrap">2026 Meetings</span><p>December 16 – <a href="/wp-content/uploads/2026/12/SKM_C360i26121410500.pdf">Agenda</a><br><a href="/wp-content/uploads/2026/12/scan2.pdf">Agenda</a><br>October 9 – <a href="/wp-content/uploads/2026/10/October-12-2026-Council-Briefing.pdf">Agenda</a></p></li></ul>',
+      ['2026-12-16', undefined, undefined],
+    ],
+    [
+      'French Market reads a nested list heading and ignores the month of upload',
+      'orleans-french-market',
+      '<ul><li><strong>Tuesday, October 13, 2026</strong><ul><li><a href="/wp-content/uploads/2026/10/Board-Agenda-October-2026-2.pdf">Agenda</a></li><li><a href="/wp-content/uploads/2026/12/D1-Board-Minutes-October-2026.pdf">Minutes</a></li></ul></li><li><a href="/wp-content/uploads/2026/10/Board-Agenda.pdf">Agenda</a></li></ul>',
+      ['2026-10-13', '2026-10-13', undefined],
+    ],
+    [
+      'French Quarter reads past an agenda on the same line but stops at line and block boundaries',
+      'orleans-quarter-management',
+      '<p>September 28, 2026: <a href="/wp-content/uploads/2026/09/Board-Agenda.pdf">Agenda</a> | <a href="/wp-content/uploads/2026/09/2026.9_Board-Minutes.pdf">Minutes</a><br><a href="/wp-content/uploads/2026/09/Board-Minutes-B.pdf">Minutes</a></p><div><p>October 5, 2026</p><a href="/wp-content/uploads/2026/10/Board-Minutes-C.pdf">Minutes</a></div>',
+      ['2026-09-28', undefined, undefined],
+      1,
+    ],
+    [
+      'Algiers checks the year printed above the links, even when a minute filename has a year',
+      'orleans-algiers',
+      '<div class="x-col"><span class="x-text-content-text-primary">March 2025</span><a href="/wp-content/uploads/2025/03/Announcement.pdf">March 21st Notice</a><a href="/wp-content/uploads/2026/03/MAR_21_2026_ADD_-Board_Minutes.pdf">March 21st Minutes</a></div>',
+      ['2025-03-21', undefined],
+    ],
+    [
+      'reads the year within the correct Baton Rouge accordion section',
+      'ebr-downtown',
+      brSec('2026', 'Minutes-October-13') + brSec('2025', 'Minutes-Oct13'),
+      ['2026-10-13', '2025-10-13'],
+    ],
+    [
+      'the sewer district title and meeting time must agree',
+      'tangipahoa-sewer-1',
+      sewerCard('Tuesday December 15, 2026', 'December 15, 2026', 'December 2026 Minutes') +
+        sewerCard('Monday August 17, 2026', 'August 5, 2026', 'August 2026 Minutes') +
+        sewerCard('January 20, 2026', 'January 20, 2026', 'December 2025 Minutes'),
+      ['2026-12-15', undefined, undefined],
+      1,
+    ],
+    [
+      'applies the Capital Region event date only to its agenda',
+      'capital-region-tpc',
+      '<article class="eventlist-event"><h1 class="eventlist-title">TPC Meeting</h1><time class="event-date">Monday, November 16, 2026</time><a href="/s/1Agenda_TPC_Nov2026.pdf">Agenda</a><a href="/s/Minutes_TPC_08-20-2026.pdf">Minutes</a><a href="/s/3-Minutes_TPC-082026.pdf">Minutes</a><a href="/s/Minutes_TPC-092926.pdf">Minutes</a><a href="/s/TPC_Minutes.pdf">Minutes</a><a href="/s/TAC_Agenda.pdf">Agenda</a></article><article class="eventlist-event"><h1 class="eventlist-title">TPC Meeting</h1><time class="event-date" datetime="2026-08-20">Thursday, August 20, 2026</time></article><article class="eventlist-event"><h1 class="eventlist-title">TAC Meeting</h1><time class="event-date" datetime="2026-09-29">Tuesday, September 29, 2026</time></article>',
+      ['2026-11-16', '2026-08-20', '2026-08-20', undefined, undefined],
+    ],
+    [
+      'the workforce date comes from its own meeting row and ignores the query stamp',
+      'ouachita-workforce',
+      '<base href="https://www.oppj.org/"><table><tr><td><span class="agenda-date">06/29/2026</span></td><td><a href="FB Meeting Minutes 062926 (draft).pdf?t=202608261808060">Minutes</a></td></tr><tr><td><span class="agenda-date">02/10/2026</span></td><td><a href="FB Meeting Minutes 021226.pdf">Minutes</a></td></tr></table>',
+      ['2026-06-29', undefined],
+    ],
+  ])('%s', async (_name, slug, html, expected, index = 0) => {
+    expect(await days(slug, html, index)).toEqual(expected)
   })
 
   test('requires the official rescheduling heading and keeps other Downtown disagreements open', async () => {
     const article = (heading: string, filename: string) =>
-      '<article><h3>' +
-      heading +
-      '</h3><a href="/wp-content/uploads/2026/12/' +
-      filename +
-      '.pdf">Agenda</a></article>'
+      `<article><h3>${heading}</h3><a href="/wp-content/uploads/2026/12/${filename}.pdf">Agenda</a></article>`
     const moved = '1.DDD-Board-Agenda-December-1-2026'
     expect(
       await days(
@@ -143,137 +280,7 @@ describe('meeting evidence on the same portal row', () => {
           '<article><a href="/wp-content/uploads/2026/12/Agenda.pdf">Agenda</a></article>',
       ),
     ).toEqual(['2026-12-09', undefined, '2026-12-10', undefined])
-    expect(
-      await days('orleans-downtown', article('December 11, 2026', moved)),
-    ).toEqual([undefined])
-  })
-
-  test('uses only the line and year containing a Carencro link', async () => {
-    expect(
-      await days(
-        'lafayette-carencro',
-        '<ul><li><span class="accordion-title-wrap">2026 Meetings</span><p>' +
-          'December 16 – <a href="/wp-content/uploads/2026/12/SKM_C360i26121410500.pdf">Agenda</a><br>' +
-          '<a href="/wp-content/uploads/2026/12/scan2.pdf">Agenda</a><br>' +
-          'October 9 – <a href="/wp-content/uploads/2026/10/October-12-2026-Council-Briefing.pdf">Agenda</a></p>' +
-          '</li></ul>',
-      ),
-    ).toEqual(['2026-12-16', undefined, undefined])
-  })
-
-  test('French Market reads a nested list heading and ignores the month of upload', async () => {
-    expect(
-      await days(
-        'orleans-french-market',
-        '<ul><li><strong>Tuesday, October 13, 2026</strong><ul>' +
-          '<li><a href="/wp-content/uploads/2026/10/Board-Agenda-October-2026-2.pdf">Agenda</a></li>' +
-          '<li><a href="/wp-content/uploads/2026/12/D1-Board-Minutes-October-2026.pdf">Minutes</a></li>' +
-          '</ul></li><li><a href="/wp-content/uploads/2026/10/Board-Agenda.pdf">Agenda</a></li></ul>',
-      ),
-    ).toEqual(['2026-10-13', '2026-10-13', undefined])
-  })
-
-  test('French Quarter reads past an agenda on the same line but stops at line and block boundaries', async () => {
-    expect(
-      await days(
-        'orleans-quarter-management',
-        '<p>September 28, 2026: <a href="/wp-content/uploads/2026/09/Board-Agenda.pdf">Agenda</a> | ' +
-          '<a href="/wp-content/uploads/2026/09/2026.9_Board-Minutes.pdf">Minutes</a><br>' +
-          '<a href="/wp-content/uploads/2026/09/Board-Minutes-B.pdf">Minutes</a></p>' +
-          '<div><p>October 5, 2026</p><a href="/wp-content/uploads/2026/10/Board-Minutes-C.pdf">Minutes</a></div>',
-        1,
-      ),
-    ).toEqual(['2026-09-28', undefined, undefined])
-  })
-
-  test('Algiers checks the year printed above the links, even when a minute filename has a year', async () => {
-    expect(
-      await days(
-        'orleans-algiers',
-        '<div class="x-col"><span class="x-text-content-text-primary">March 2025</span>' +
-          '<a href="/wp-content/uploads/2025/03/Announcement.pdf">March 21st Notice</a>' +
-          '<a href="/wp-content/uploads/2026/03/MAR_21_2026_ADD_-Board_Minutes.pdf">March 21st Minutes</a></div>',
-      ),
-    ).toEqual(['2025-03-21', undefined])
-  })
-
-  test('reads the year within the correct Baton Rouge accordion section', async () => {
-    const section = (year: string, link: string) =>
-      '<div class="rptr_item-accordion"><h2>' +
-      year +
-      '</h2><a href="https://br-ddd.files.svdcdn.com/production/userphotos/' +
-      link +
-      '.pdf">Minutes October 13</a></div>'
-    expect(
-      await days(
-        'ebr-downtown',
-        section('2026', 'Minutes-October-13') +
-          section('2025', 'Minutes-Oct13'),
-      ),
-    ).toEqual(['2026-10-13', '2025-10-13'])
-  })
-
-  test('the sewer district title and meeting time must agree', async () => {
-    const card = (heading: string, time: string, filename: string) =>
-      '<div class="blog-card-large"><h5 class="blog-heading">Board Meeting-' +
-      heading +
-      '</h5>' +
-      '<div class="heading-extra-small">' +
-      time +
-      ' 5:00 PM</div>' +
-      '<a href="https://cdn.prod.website-files.com/62c8815c52f7f3e486feb744/' +
-      filename +
-      '.pdf">Download Meeting Minutes</a></div>'
-    expect(
-      await days(
-        'tangipahoa-sewer-1',
-        card(
-          'Tuesday December 15, 2026',
-          'December 15, 2026',
-          'December 2026 Minutes',
-        ) +
-          card(
-            'Monday August 17, 2026',
-            'August 5, 2026',
-            'August 2026 Minutes',
-          ) +
-          card('January 20, 2026', 'January 20, 2026', 'December 2025 Minutes'),
-        1,
-      ),
-    ).toEqual(['2026-12-15', undefined, undefined])
-  })
-
-  test('applies the Capital Region event date only to its agenda', async () => {
-    expect(
-      await days(
-        'capital-region-tpc',
-        '<article class="eventlist-event"><h1 class="eventlist-title">TPC Meeting</h1>' +
-          '<time class="event-date">Monday, November 16, 2026</time>' +
-          '<a href="/s/1Agenda_TPC_Nov2026.pdf">Agenda</a>' +
-          '<a href="/s/Minutes_TPC_08-20-2026.pdf">Minutes</a>' +
-          '<a href="/s/3-Minutes_TPC-082026.pdf">Minutes</a>' +
-          '<a href="/s/Minutes_TPC-092926.pdf">Minutes</a>' +
-          '<a href="/s/TPC_Minutes.pdf">Minutes</a>' +
-          '<a href="/s/TAC_Agenda.pdf">Agenda</a></article>' +
-          '<article class="eventlist-event"><h1 class="eventlist-title">TPC Meeting</h1>' +
-          '<time class="event-date" datetime="2026-08-20">Thursday, August 20, 2026</time></article>' +
-          '<article class="eventlist-event"><h1 class="eventlist-title">TAC Meeting</h1>' +
-          '<time class="event-date" datetime="2026-09-29">Tuesday, September 29, 2026</time></article>',
-      ),
-    ).toEqual(['2026-11-16', '2026-08-20', '2026-08-20', undefined, undefined])
-  })
-
-  test('the workforce date comes from its own meeting row and ignores the query stamp', async () => {
-    expect(
-      await days(
-        'ouachita-workforce',
-        '<base href="https://www.oppj.org/"><table>' +
-          '<tr><td><span class="agenda-date">06/29/2026</span></td>' +
-          '<td><a href="FB Meeting Minutes 062926 (draft).pdf?t=202608261808060">Minutes</a></td></tr>' +
-          '<tr><td><span class="agenda-date">02/10/2026</span></td>' +
-          '<td><a href="FB Meeting Minutes 021226.pdf">Minutes</a></td></tr></table>',
-      ),
-    ).toEqual(['2026-06-29', undefined])
+    expect(await days('orleans-downtown', article('December 11, 2026', moved))).toEqual([undefined])
   })
 })
 

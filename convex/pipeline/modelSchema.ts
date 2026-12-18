@@ -121,7 +121,7 @@ export const modelAttemptState = literals(
 export const modelTables = {
   pipelineModelBudgets: defineTable({
     generation: v.string(),
-    mode: literals('pilot', 'backfill'),
+    mode: literals('pilot', 'backfill', 'monitor'),
     enabled: v.boolean(),
     expiresAt: v.number(),
     totalMicros: v.number(),

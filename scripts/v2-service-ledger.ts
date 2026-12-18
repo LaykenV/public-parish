@@ -2,10 +2,11 @@
 // artifact and the comparison verdict separate. Nothing here runs a monitor.
 import sample from '../evals/parish-sample.json'
 import { chicagoDay, isCalendarDay } from '../src/lib/chicago-day'
+import { isHexSha256, sampleDigest } from './v2-evidence'
 
-export const sampleDigest =
-  'e88f30fda0bbf7d46e2774a9103efaf6510867bcf79312a3336be338fdf6a73d'
+export { sampleDigest }
 export const parishes = [...new Set(sample.map((t) => t.parish))]
+export const parishSet = new Set(parishes)
 export const topics = ['school', 'landUse', 'money', 'stateEffect'] as const
 export type Topic = (typeof topics)[number]
 export type Proof = {
@@ -30,7 +31,6 @@ export type Target = {
   stateEffect?: { parish: string; locator: string; quote: string }
   corrects?: string // original target ID
 }
-
 export type Citation = Pick<
   Target,
   'parish' | 'matter' | 'stage' | 'sha256' | 'locator'
@@ -244,14 +244,14 @@ const money = new Set([
   'vermilion-kaplan-center',
   'vermilion-meaux-bids',
 ])
-const noticeStages = [
+const noticeStages = new Set([
   'agenda',
   'hearing',
   'notice',
   'deadline',
   'relisted',
   'addendum',
-]
+])
 export const frozenTargets: Target[] = sample.map((row) => {
   const matter = row.id.slice(0, -row.stage.length - 1)
   const subjects: Topic[] = []
@@ -259,15 +259,16 @@ export const frozenTargets: Target[] = sample.map((row) => {
   if (land.has(matter)) subjects.push('landUse')
   if (money.has(matter)) subjects.push('money')
   const notice =
-    noticeStages.includes(row.stage) ||
-    ['vermilion-stillwater', 'calcasieu-nelson-road'].includes(matter)
+    noticeStages.has(row.stage) ||
+    matter === 'vermilion-stillwater' ||
+    matter === 'calcasieu-nelson-road'
   return {
     ...row,
     matter,
     topics: subjects,
     kind: notice
       ? 'notice'
-      : ['recommended', 'announced'].includes(row.stage)
+      : row.stage === 'recommended' || row.stage === 'announced'
         ? 'other'
         : 'result',
   }
@@ -277,8 +278,7 @@ export const hour = 3_600_000
 export const day = 24 * hour
 export const text = (s: unknown): s is string =>
   typeof s === 'string' && !!s.trim()
-export const digest = (s: unknown): s is string =>
-  text(s) && /^[a-f0-9]{64}$/.test(s)
+export const digest = isHexSha256
 export const amount = (n: number) => Number.isSafeInteger(n) && n >= 0
 export const proved = (proof?: Proof, live = false) =>
   !!proof &&
@@ -290,15 +290,23 @@ const local = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/Chicago',
   timeZoneName: 'longOffset',
 })
+const ISO_RE =
+  /^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/
+const validDayCache = new Set<string>()
+function checkCalendarDay(d: string) {
+  if (validDayCache.has(d)) return true
+  if (!isCalendarDay(d)) return false
+  if (validDayCache.size < 2048) validDayCache.add(d)
+  return true
+}
+
 // Require a real instant. Agency wall clocks must agree with the Chicago
 // offset in force (including the repeated autumn hour). Z denotes explicit UTC.
 export function instant(s?: string, agency = false): number {
   if (
-    !text(s) ||
-    !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/.test(
-      s,
-    ) ||
-    !isCalendarDay(s.slice(0, 10)) ||
+    typeof s !== 'string' ||
+    !ISO_RE.test(s) ||
+    !checkCalendarDay(s.slice(0, 10)) ||
     s.endsWith('-00:00') ||
     (/[+-]14:/.test(s) && !s.endsWith(':00'))
   )
@@ -312,14 +320,50 @@ export function instant(s?: string, agency = false): number {
   }
   return ms
 }
+
+const monthStartCache = new Map<string, number>()
 export function monthStart(month: string) {
-  if (!isCalendarDay(month + '-01')) throw new Error('Invalid Chicago month.')
+  const cached = monthStartCache.get(month)
+  if (cached !== undefined) return cached
+  if (!checkCalendarDay(month + '-01'))
+    throw new Error('Invalid Chicago month.')
   const early = Date.parse(month + '-01T00:00:00-05:00')
-  return chicagoDay(early) === month + '-01' ? early : early + hour
+  const start = chicagoDay(early) === month + '-01' ? early : early + hour
+  monthStartCache.set(month, start)
+  return start
 }
-export function monthOf(ms: number) {
-  return chicagoDay(ms).slice(0, 7)
-}
+
 export function nextMonth(month: string) {
-  return monthOf(monthStart(month) + 32 * day)
+  monthStart(month)
+  let y = Number(month.slice(0, 4))
+  let m = Number(month.slice(5, 7)) + 1
+  if (m === 13) {
+    y++
+    m = 1
+  }
+  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}`
+}
+
+type MonthRange = { start: number; end: number; month: string }
+const monthRanges: MonthRange[] = []
+let lastRange: MonthRange | undefined
+
+export function monthOf(ms: number) {
+  if (lastRange && ms >= lastRange.start && ms < lastRange.end)
+    return lastRange.month
+  for (const r of monthRanges) {
+    if (ms >= r.start && ms < r.end) {
+      lastRange = r
+      return r.month
+    }
+  }
+  const month = chicagoDay(ms).slice(0, 7)
+  const range: MonthRange = {
+    start: monthStart(month),
+    end: monthStart(nextMonth(month)),
+    month,
+  }
+  if (monthRanges.length < 128) monthRanges.push(range)
+  lastRange = range
+  return month
 }

@@ -22,10 +22,12 @@ export const accept = internalMutation({
     const { job, run } = active
     if (!job.itemId || !job.versionId || !job.targetId)
       throw new Error('Missing model input.')
-    const item = await ctx.db.get('pipelineItems', job.itemId)
-    const version = await ctx.db.get('pipelineVersions', job.versionId)
-    const target = await ctx.db.get('pipelineTargets', job.targetId)
-    const scan = await ctx.db.get('pipelineScans', job.scanId)
+    const [item, version, target, scan] = await Promise.all([
+      ctx.db.get('pipelineItems', job.itemId),
+      ctx.db.get('pipelineVersions', job.versionId),
+      ctx.db.get('pipelineTargets', job.targetId),
+      ctx.db.get('pipelineScans', job.scanId),
+    ])
     if (
       !item ||
       !version ||
@@ -124,6 +126,7 @@ export const accept = internalMutation({
       await ctx.db.insert('pipelineDrafts', {
         generation: run.generation,
         mode: run.mode,
+        updateDueAt: run.mode === 'shadow' && event ? now : undefined,
         itemId: item._id,
         versionId: version._id,
         matterKey: event?.matterKey,

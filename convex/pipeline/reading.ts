@@ -44,12 +44,56 @@ const MAX_PACKET_TEXT_BYTES = 12 * 1024 * 1024
 const MAX_HTML_BYTES = 4 * 1024 * 1024
 const MAX_OCR_MS = 45_000
 const MIN_OCR_CHARACTERS = 8
+const LINE_BREAK_RE = /\r\n?|[\v\f\u0085\u2028\u2029]/g
+const NON_ALNUM_RE = /[^a-z0-9]/gi
+const ANNOTATION_SUBTYPE_RE =
+  /^(?:Widget|Ink|FreeText|Stamp|FileAttachment|Redact|Text|StrikeOut)$/
+const LAFAYETTE_AMENDMENTS_RE = /General Amendments and Separate Amendments/i
+const BOND_STAMP_RE = /\bAgenda Item # \d{1,3}\b/
+const BOND_STAMP_EXACT_RE = /^Agenda Item # \d{1,3}$/
+const BOND_STAMP_NUM_RE = /\bAgenda Item # (\d+)\b/g
+const BOND_STAMP_ALT_RE = /\bAgenda[ \t]+Item[ \t]*-?[ \t]*#[ \t]*(\d+)\b/gi
+const CHARSET_RE = /charset\s*=\s*["']?([\w-]+)/i
+const HTML_START_RE = /^\s*<(?:!doctype html|html)\b/i
+
+let cachedLayoutOps: { showText: number; layout: Set<number> } | undefined
+
+async function getLayoutOps() {
+  if (!cachedLayoutOps) {
+    const { OPS } = await getResolvedPDFJS()
+    cachedLayoutOps = {
+      showText: OPS.showText,
+      layout: new Set([
+        OPS.beginMarkedContentProps,
+        OPS.beginMarkedContent,
+        OPS.endMarkedContent,
+        OPS.beginText,
+        OPS.endText,
+        OPS.dependency,
+        OPS.setFont,
+        OPS.setTextMatrix,
+        OPS.setFillRGBColor,
+        OPS.setCharSpacing,
+        OPS.setWordSpacing,
+        OPS.save,
+        OPS.restore,
+      ]),
+    }
+  }
+  return cachedLayoutOps
+}
+
+function hasControlChars(text: string) {
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (c < 32 && c !== 9 && c !== 10 && c !== 12 && c !== 13) return true
+  }
+  return false
+}
 
 function garbled(text: string) {
   return (
-    hasGarbledEncoding(text) ||
-    text.includes('\uFFFD') ||
-    Array.from(text).some((c) => c.charCodeAt(0) < 32 && !/[\t\n\r\f]/.test(c))
+    hasGarbledEncoding(text) || text.includes('\uFFFD') || hasControlChars(text)
   )
 }
 
@@ -60,9 +104,7 @@ function pageEntry(
   method: PacketPage['method'],
   problem?: string,
 ): PacketPage {
-  const safe = neutralizeMarkers(
-    text.replace(/\r\n?|[\v\f\u0085\u2028\u2029]/g, '\n'),
-  )
+  const safe = neutralizeMarkers(text.replace(LINE_BREAK_RE, '\n'))
   const issue = !fitsPage(safe) ? 'page_size_limit' : problem
   const stored = issue === 'page_size_limit' ? '' : safe
   return {
@@ -142,7 +184,7 @@ async function ocrPage(
       garbled(text) ||
       noisyScan(text) ||
       BLOCKED_PAGE.test(text) ||
-      text.replace(/[^a-z0-9]/gi, '').length < MIN_OCR_CHARACTERS
+      text.replace(NON_ALNUM_RE, '').length < MIN_OCR_CHARACTERS
     ) {
       return pageEntry(page, 'Page', original, 'blocked', 'ocr_unreadable')
     }
@@ -190,18 +232,12 @@ async function nativePage(
     const { items } = await page.getTextContent()
     let text = renderPageItems(items)
     const annotations = await page.getAnnotations()
-    if (
-      annotations.some((a) =>
-        /^(?:Widget|Ink|FreeText|Stamp|FileAttachment|Redact|Text|StrikeOut)$/.test(
-          a.subtype,
-        ),
-      )
-    ) {
+    if (annotations.some((a) => ANNOTATION_SUBTYPE_RE.test(a.subtype))) {
       return pageEntry(number, 'Page', text, 'blocked', 'annotation_review')
     }
     if (
       source === 'lafayette-parish' &&
-      /General Amendments and Separate Amendments/i.test(text)
+      LAFAYETTE_AMENDMENTS_RE.test(text)
     ) {
       const rows = renderAmendments(
         items.filter((i) => 'str' in i),
@@ -220,7 +256,7 @@ async function nativePage(
     const {
       pages: [metrics],
     } = await inspectPages(pdf, { pages: [number] })
-    const sparse = text.replace(/[^a-z0-9]/gi, '').length < 60
+    const sparse = text.replace(NON_ALNUM_RE, '').length < 60
     if (
       metrics.imageCoverage >= 0.25 ||
       (sparse && metrics.imageCount > 0) ||
@@ -237,25 +273,10 @@ async function nativePage(
     if (!text.trim()) {
       // A blank interleaf can contain a single space in an artifact tag.
       // Unrecognized paint operations (including outlined text) need OCR.
-      const { OPS } = await getResolvedPDFJS()
-      const layout = new Set([
-        OPS.beginMarkedContentProps,
-        OPS.beginMarkedContent,
-        OPS.endMarkedContent,
-        OPS.beginText,
-        OPS.endText,
-        OPS.dependency,
-        OPS.setFont,
-        OPS.setTextMatrix,
-        OPS.setFillRGBColor,
-        OPS.setCharSpacing,
-        OPS.setWordSpacing,
-        OPS.save,
-        OPS.restore,
-      ])
+      const { layout, showText } = await getLayoutOps()
       const blank = operators.fnArray.every((op, i) => {
         if (layout.has(op)) return true
-        if (op !== OPS.showText) return false
+        if (op !== showText) return false
         const glyphs = operators.argsArray[i]?.[0]
         return (
           Array.isArray(glyphs) &&
@@ -279,15 +300,13 @@ async function nativePage(
 // the image. Preserve a missed native stamp on its own line. A different
 // OCR number stays in the evidence and the outline holds a double match.
 async function preserveBondStamp(pdf: PDF, page: PacketPage, native: string) {
-  if (page.method !== 'ocr' || !/\bAgenda Item # \d{1,3}\b/.test(native))
-    return page
+  if (page.method !== 'ocr' || !BOND_STAMP_RE.test(native)) return page
   const sheet = await pdf.getPage(page.number)
   try {
     const viewport = sheet.getViewport({ scale: 1 })
     const { items } = await sheet.getTextContent()
     const stamps = items.flatMap((item) => {
-      if (!('str' in item) || !/^Agenda Item # \d{1,3}$/.test(item.str))
-        return []
+      if (!('str' in item) || !BOND_STAMP_EXACT_RE.test(item.str)) return []
       const [x, y] = viewport.convertToViewportPoint(
         item.transform[4],
         item.transform[5],
@@ -301,15 +320,11 @@ async function preserveBondStamp(pdf: PDF, page: PacketPage, native: string) {
     })
     if (stamps.length !== 1) return page
     const number = stamps[0].split('#')[1].trim()
-    const printed = [...native.matchAll(/\bAgenda Item # (\d+)\b/g)]
+    const printed = [...native.matchAll(BOND_STAMP_NUM_RE)]
     if (
       printed.length !== 1 ||
       printed[0][1] !== number ||
-      [
-        ...page.text.matchAll(
-          /\bAgenda[ \t]+Item[ \t]*-?[ \t]*#[ \t]*(\d+)\b/gi,
-        ),
-      ].some((m) => m[1] === number)
+      [...page.text.matchAll(BOND_STAMP_ALT_RE)].some((m) => m[1] === number)
     )
       return page
     const {
@@ -466,8 +481,7 @@ function textInventory(bytes: Uint8Array, options: ReadOptions): Inventory {
     return reject('unsupported_type')
   if (bytes.byteLength > (isHtml ? MAX_HTML_BYTES : MAX_PACKET_TEXT_BYTES))
     return reject('packet_text_limit')
-  const charset =
-    /charset\s*=\s*["']?([\w-]+)/i.exec(options.contentType)?.[1] ?? 'utf-8'
+  const charset = CHARSET_RE.exec(options.contentType)?.[1] ?? 'utf-8'
   let decoded: string
   try {
     decoded = new TextDecoder(charset, { fatal: true }).decode(bytes)
@@ -475,11 +489,7 @@ function textInventory(bytes: Uint8Array, options: ReadOptions): Inventory {
     return reject('invalid_encoding')
   }
   if (decoded.includes('\u0000')) return reject('unsupported_type')
-  if (
-    !isHtml &&
-    (BLOCKED_PAGE.test(decoded) ||
-      /^\s*<(?:!doctype html|html)\b/i.test(decoded))
-  ) {
+  if (!isHtml && (BLOCKED_PAGE.test(decoded) || HTML_START_RE.test(decoded))) {
     return reject('blocked_response')
   }
   const { sections, issues } = isHtml

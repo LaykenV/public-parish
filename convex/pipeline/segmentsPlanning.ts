@@ -4,6 +4,17 @@ import { boundary } from './segmentsReports'
 type Row = { label: string; text: string; at: PacketSpan }
 type Hearing = Row & { children: Row[]; consentVote?: Row }
 
+const PLANNING_TITLE_RE =
+  /^PLANNING COMMISSION(?: MEETING)?\n[A-Z][a-z]+ \d{1,2}, \d{4}[^\n]{0,60}$/m
+const TOP_SECTION_RE = /^(?:\((\d{1,2})\)|([IVXL]{1,6})\.) +(.+)$/
+const ADJOURN_RE = /^Adjourn(?:ment)?\b/i
+const CHILD_ITEM_RE = /^([A-Z])\. +(.+)$/
+const CONSENT_AGENDA_RE = /^Consent Agenda\b/i
+const COMMISSION_ACTION_RE = /^Commission Action:/i
+const CALL_TO_ORDER_RE = /^Call(?:ed)? to Order/i
+const PUBLIC_HEARING_RE =
+  /^Public Hearing to Approve or Deny the Following (?:Preliminary Plats?|Family Partitions?):$/i
+
 // Ascension numbers its planning agenda (12), then prints XII in the
 // minutes. Staff conditions use 1., 2., etc. inside a single plat. A new
 // condition does not end the hearing or detach its roll call.
@@ -13,10 +24,7 @@ export function planningCommission(
 ): Boundary[] | null {
   if (source !== 'ascension-parish' && source !== 'ascension-planning')
     return null
-  const title =
-    /^PLANNING COMMISSION(?: MEETING)?\n[A-Z][a-z]+ \d{1,2}, \d{4}[^\n]{0,60}$/m.exec(
-      pages[0].text,
-    )
+  const title = PLANNING_TITLE_RE.exec(pages[0].text)
   if (!title) return null
   const context: PacketSpan = {
     page: 1,
@@ -38,7 +46,7 @@ export function planningCommission(
         end: start + line.length,
         role: 'context',
       }
-      const top = /^(?:\((\d{1,2})\)|([IVXL]{1,6})\.) +(.+)$/.exec(line)
+      const top = TOP_SECTION_RE.exec(line)
       if (top) {
         sections.push({
           label: top[1] || top[2],
@@ -46,7 +54,7 @@ export function planningCommission(
           at,
           children: [],
         })
-        if (/^Adjourn(?:ment)?\b/i.test(top[3])) {
+        if (ADJOURN_RE.test(top[3])) {
           adjourn = p.number
           break
         }
@@ -54,17 +62,14 @@ export function planningCommission(
       }
       const group = sections.at(-1)
       if (!group) continue
-      const child = /^([A-Z])\. +(.+)$/.exec(line)
+      const child = CHILD_ITEM_RE.exec(line)
       if (child && child[1] === String.fromCharCode(65 + group.children.length))
         group.children.push({
           label: group.label + '.' + child[1],
           text: child[2],
           at,
         })
-      if (
-        /^Consent Agenda\b/i.test(group.text) &&
-        /^Commission Action:/i.test(line)
-      )
+      if (CONSENT_AGENDA_RE.test(group.text) && COMMISSION_ACTION_RE.test(line))
         group.consentVote = {
           label: group.label + ' Consent vote',
           text: line,
@@ -73,11 +78,7 @@ export function planningCommission(
     }
     if (adjourn) break
   }
-  if (
-    !adjourn ||
-    !sections.length ||
-    !/^Call(?:ed)? to Order/i.test(sections[0].text)
-  )
+  if (!adjourn || !sections.length || !CALL_TO_ORDER_RE.test(sections[0].text))
     return null
   const opening = boundary(1, 'Record heading')
   opening.kind = 'context'
@@ -98,9 +99,7 @@ export function planningCommission(
     // A multi-member hearing must keep the heading as context only.
     if (
       group.children.length === 1 &&
-      /^Public Hearing to Approve or Deny the Following (?:Preliminary Plats?|Family Partitions?):$/i.test(
-        group.text,
-      ) &&
+      PUBLIC_HEARING_RE.test(group.text) &&
       group.at.page === first.at.page &&
       first.at.start === group.at.end + 1
     ) {

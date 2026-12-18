@@ -22,11 +22,23 @@ import {
   reviewItem,
   triageItem,
 } from './modelCalls'
-import { hasPaymentDetails, PAYMENT_HOLD } from './modelPrivacy'
+import { hasPaymentDetails, PAYMENT_HOLD } from './segmentsSensitive'
 import { modelInput, modelResult } from './modelSchema'
 import type { ModelInput, ModelReceipt, ModelResult } from './modelSchema'
-import { classifyDocument, forceReview } from './policy'
+import {
+  classifyDocument,
+  forceReview,
+  isProceduralBoilerplate,
+} from './policy'
 import { MAX_EVIDENCE_CHARS, statusEvidence } from './segments'
+import { HTTP_URL } from './work'
+
+type ParsedSegments = ReturnType<typeof parseRecord>['segments']
+
+function appearsInSegments(quote: string, segments: ParsedSegments) {
+  const needle = foldForMatch(quote)
+  return !!needle && segments.some((s) => boundaryMatches(s.folded, needle).length > 0)
+}
 
 function checkEvidence(input: ModelInput) {
   if (hasPaymentDetails(input)) throw new ModelStop('held', PAYMENT_HOLD)
@@ -37,7 +49,7 @@ function checkEvidence(input: ModelInput) {
     !input.sourceName.trim() ||
     input.sourceName.length > 512 ||
     input.url.length > 4096 ||
-    !/^https?:\/\//i.test(input.url) ||
+    !HTTP_URL.test(input.url) ||
     !input.readerVersion.trim() ||
     input.text.length > MAX_EVIDENCE_CHARS ||
     primary.length > MAX_EVIDENCE_CHARS
@@ -46,45 +58,48 @@ function checkEvidence(input: ModelInput) {
       'held',
       'Incomplete or oversized item metadata or evidence.',
     )
-  const all = parseRecord(input.text).segments.filter((part) => part.folded)
-  const item = parseRecord(primary).segments.filter((part) => part.folded)
+  const allSegments = parseRecord(input.text).segments
+  const itemSegments =
+    primary === input.text ? allSegments : parseRecord(primary).segments
+  const all = allSegments.filter((part) => part.folded)
+  const item = itemSegments.filter((part) => part.folded)
+  const allSet = new Set(all.map((a) => a.locator + '\0' + a.text.trimEnd()))
   if (
     !item.length ||
     all.some((s) => s.locator === NOT_STATED) ||
-    item.some(
-      (s) =>
-        !all.some(
-          (a) =>
-            a.locator === s.locator && a.text.trimEnd() === s.text.trimEnd(),
-        ),
-    )
+    item.some((s) => !allSet.has(s.locator + '\0' + s.text.trimEnd()))
   ) {
     throw new ModelStop(
       'held',
       'The item needs complete evidence with original locators.',
     )
   }
+  return { allSegments, itemSegments }
 }
 
 // A heading or neighboring excerpt can explain a date or a column, but
 // cannot be the sole evidence for this action or supply its dollar figure.
-function evidenceProblems(input: ModelInput, draft: ReceiptDraft) {
+function evidenceProblems(
+  input: ModelInput,
+  draft: ReceiptDraft,
+  segments: ParsedSegments,
+  itemSegments: ParsedSegments,
+) {
   const primary = input.itemText ?? input.text
   const problems: string[] = []
-  const { segments } = parseRecord(input.text)
   const citations = draft.citations
-  if (!citations.some(({ quote }) => appearsInRecord(quote, primary))) {
+  if (!citations.some(({ quote }) => appearsInSegments(quote, itemSegments))) {
     problems.push('No citation in the primary item.')
   }
   if (
     citations.some(({ quote }) => {
       const needle = foldForMatch(quote)
-      return (
-        segments.reduce(
-          (count, s) => count + boundaryMatches(s.folded, needle).length,
-          0,
-        ) !== 1
-      )
+      let count = 0
+      for (const s of segments) {
+        count += boundaryMatches(s.folded, needle).length
+        if (count > 1) return true
+      }
+      return count !== 1
     })
   )
     problems.push('A quote has no unique source passage.')
@@ -92,7 +107,7 @@ function evidenceProblems(input: ModelInput, draft: ReceiptDraft) {
   if (
     items.some(({ citationIndex }) => {
       const quote = citations[citationIndex]?.quote
-      return !quote || !appearsInRecord(quote, primary)
+      return !quote || !appearsInSegments(quote, itemSegments)
     })
   ) {
     problems.push('A spending line cites evidence outside the primary item.')
@@ -176,17 +191,25 @@ export async function runItemModels(
 ): Promise<ModelResult> {
   let fingerprint = ''
   try {
-    checkEvidence(input)
+    const { allSegments, itemSegments } = checkEvidence(input)
     const identity = await modelIdentity(input)
     fingerprint = identity.fingerprint
+    const primary = input.itemText ?? input.text
+    if (!input.forceExtract && isProceduralBoilerplate(primary)) {
+      return {
+        fingerprint,
+        disposition: 'archived',
+        reason: 'Procedural boilerplate archived before triage.',
+        verified: [],
+        flagged: [],
+      }
+    }
     const session = { ctx, input, identity }
     const gate = await triageItem(session)
     const forced =
       input.forceExtract ||
-      forceReview(statusEvidence(input.text, input.itemText ?? input.text))
-    // Reproducibly inspect about one in fifty archive decisions for misses.
-    const sample = parseInt(fingerprint.slice(0, 8), 16) % 50 === 0
-    if (gate.lane === 'archive_only' && !forced && !sample) {
+      forceReview(statusEvidence(input.text, primary))
+    if (gate.lane === 'archive_only' && !forced) {
       return {
         fingerprint,
         disposition: 'archived',
@@ -200,15 +223,6 @@ export async function runItemModels(
     const extraction = await extractItem(session, role)
     const { receipts, emptyReason } = extraction.result
     if (!receipts.length) {
-      if (gate.lane === 'archive_only' && !forced && emptyReason?.trim()) {
-        return {
-          fingerprint,
-          disposition: 'archived',
-          reason: 'Archive sample returned no receipt.',
-          verified: [],
-          flagged: [],
-        }
-      }
       throw new ModelStop(
         'held',
         'No draft matched the item. Check the extraction and boundaries.',
@@ -221,10 +235,13 @@ export async function runItemModels(
       )
     }
     const drafts = receipts.map(normalizeDraft)
-    const failed = drafts.flatMap((draft, index) => {
-      const problems = checkDraft(draft, input.text)
-      return problems.length ? [{ index, draft, problems }] : []
-    })
+    const initialProblems = drafts.map((draft) => checkDraft(draft, input.text))
+    const failed = drafts.flatMap((draft, index) =>
+      initialProblems[index].length
+        ? [{ index, draft, problems: initialProblems[index] }]
+        : [],
+    )
+    const repaired = new Set<number>()
     if (failed.length) {
       const repair = await extractItem(
         session,
@@ -237,6 +254,7 @@ export async function runItemModels(
       ) {
         failed.forEach(({ index }, at) => {
           drafts[index] = normalizeDraft(repair.result.receipts[at])
+          repaired.add(index)
         })
       }
     }
@@ -244,11 +262,16 @@ export async function runItemModels(
     const verified: ModelReceipt[] = []
     const flagged: ModelReceipt[] = []
     const seen = new Set<string>()
-    for (const draft of drafts) {
+    for (let index = 0; index < drafts.length; index++) {
+      const draft = drafts[index]
       const statements = draftStatements(draft)
-      const draftProblems = checkDraft(draft, input.text)
+      const draftProblems = repaired.has(index)
+        ? checkDraft(draft, input.text)
+        : [...initialProblems[index]]
       if (!draftProblems.length)
-        draftProblems.push(...evidenceProblems(input, draft))
+        draftProblems.push(
+          ...evidenceProblems(input, draft, allSegments, itemSegments),
+        )
       const key = JSON.stringify([
         draft.status,
         draft.headline,

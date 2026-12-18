@@ -2,13 +2,13 @@
 // storage and transaction limits) on an empty, local-only test instance.
 import { strict as assert } from 'node:assert'
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs, parseEnv } from 'node:util'
 
 import { candidateSources, listingInfo } from '../convex/pipeline/catalog'
 import { readPacket, ocrFromArchive } from '../convex/pipeline/reading'
+import { hash as digest } from './v2-evidence'
 import { fixtures, docketFixtures } from './v2-read-fixtures'
 import { checkLocalRelease } from './v2-release-fixture'
 import type { Fixture } from './v2-read-fixtures'
@@ -45,8 +45,6 @@ const selected = Object.entries(
   values.dockets ? { ...fixtures, ...docketFixtures } : fixtures,
 ).filter(([name]) => !values.only || values.only.split(',').includes(name))
 assert(selected.length > 0)
-const digest = (data: Uint8Array) =>
-  createHash('sha256').update(data).digest('hex')
 function run(command: string, args: unknown): unknown {
   try {
     const raw = execFileSync(
@@ -106,6 +104,7 @@ type Inspection = {
   items: number
   ocr: number
   held: number
+  archivedTemplates: number
   digest: string
   state: string
   complete: boolean
@@ -176,7 +175,8 @@ async function check(name: string, fixture: Fixture) {
     return {state:reading.sealedAt?'inventoried':'unsealed',pages:pages.length,items:items.length,held,
       digest:version.digest,complete:reading.complete,
       ocr:pages.filter(p=>p.method==='ocr').length,
-      accounted:row.pending+held,
+      archivedTemplates:items.filter(i=>i.status==='held' && i.disposition==='archived' && i.reason==='unfilled_vote_template').length,
+      accounted:row.pending+row.archived+items.filter(i=>i.disposition==='held').length,
       pageHashes:pages.map(p=>[p.number,p.digest,p.method]),
       itemHashes:items.map(i=>[i.ordinal,i.digest,i.fingerprint,i.status]),
       ocrDigest:reading.ocrDigest,
@@ -188,6 +188,7 @@ async function check(name: string, fixture: Fixture) {
   assert.equal(state.digest, fixture.digest)
   assert.equal(state.ocr, fixture.scans ?? 0)
   assert.equal(state.complete, !fixture.held)
+  assert.equal(state.archivedTemplates, fixture.archivedTemplates ?? 0)
   const archive = fixture.scans ? readFileSync(file + '.ocr.json') : null
   const expected = await readPacket(Uint8Array.from(bytes), {
     sourceSlug,
@@ -238,6 +239,7 @@ async function check(name: string, fixture: Fixture) {
       items: state.items,
       ocr: state.ocr,
       held: state.held,
+      archivedTemplates: state.archivedTemplates,
     }),
   )
 }

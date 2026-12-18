@@ -3,13 +3,21 @@
 import type { Doc, Id } from '../_generated/dataModel'
 import type { QueryCtx } from '../_generated/server'
 import { hasIndependentReview } from '../ai/models'
-import type { DeliveryEvent, DeliveryUnit, ReceiptMapping } from './delivery'
+import { weekKeyFor } from '../email/alertRuns'
+import { MAX_FOLLOWS_PER_SUBSCRIBER } from '../email/subscriptions'
+import type {
+  DeliveryEvent,
+  DeliveryFollow,
+  DeliveryRecord,
+  DeliveryUnit,
+  ReceiptMapping,
+} from './delivery'
 import { getEvent, getMatter, matchesReceiptEvidence } from './history'
 import { present } from './presentation'
 import { assessLegacy } from './historyLegacy'
 import { projectsForEvent } from './historyViews'
 import { keyFor } from './matterEvidence'
-import { getGeneration } from './work'
+import { getGeneration, sameCitation } from './work'
 
 type Event = Doc<'historyEvents'>
 type Version = Doc<'pipelineVersions'>
@@ -19,25 +27,27 @@ type Version = Doc<'pipelineVersions'>
 // event, even when a later copy has different bytes at the same address.
 async function fromInventory(ctx: QueryCtx, version: Version) {
   const { generation, sourceSlug, url } = version
-  const mark = await ctx.db
-    .query('pipelineWatermarks')
-    .withIndex('by_generation', (q) => q.eq('generation', generation))
-    .unique()
-  if (!mark) return false
-  const source = await ctx.db
-    .query('sources')
-    .withIndex('by_slug', (q) => q.eq('slug', sourceSlug))
-    .unique()
-  if (!source) return false
+  const [mark, source] = await Promise.all([
+    ctx.db
+      .query('pipelineWatermarks')
+      .withIndex('by_generation', (q) => q.eq('generation', generation))
+      .unique(),
+    ctx.db
+      .query('sources')
+      .withIndex('by_slug', (q) => q.eq('slug', sourceSlug))
+      .unique(),
+  ])
+  if (!mark || !source) return false
   const documents = await ctx.db
     .query('sourceDocuments')
     .withIndex('by_sourceId_and_url', (q) =>
       q.eq('sourceId', source._id).eq('url', url),
     )
     .take(2)
-  if (documents.length > 1) return true
-  const doc = documents.at(0)
-  if (!doc || doc._creationTime > mark.through) return false
+  const imported = documents.filter((d) => d._creationTime <= mark.through)
+  if (imported.length > 1) return true
+  const doc = imported.at(0)
+  if (!doc) return false
   const entry = await ctx.db
     .query('pipelineArchiveImports')
     .withIndex('by_generation_and_documentId', (q) =>
@@ -89,6 +99,7 @@ async function origin(ctx: QueryCtx, event: Event, current: Version) {
   if (!observed || observed.generation !== generation) return null
   return {
     version,
+    observed,
     firstSeenAt: Math.min(event.firstSeenAt, observed.observedAt),
   }
 }
@@ -198,8 +209,10 @@ export async function currentDraft(
   )
     return null
 
-  const run = await getGeneration(ctx, generation)
-  const event = await getEvent(ctx, generation, eventKey)
+  const [run, event] = await Promise.all([
+    getGeneration(ctx, generation),
+    getEvent(ctx, generation, eventKey),
+  ])
   if (
     !run ||
     run.mode !== draft.mode ||
@@ -208,18 +221,16 @@ export async function currentDraft(
     event.supersededBy
   )
     return null
-  const matter = await getMatter(ctx, generation, event.matterKey)
+  const [matter, version, item] = await Promise.all([
+    getMatter(ctx, generation, event.matterKey),
+    ctx.db.get('pipelineVersions', draft.versionId),
+    ctx.db.get('pipelineItems', draft.itemId),
+  ])
   if (
     !matter ||
     matter.hold ||
     matter.redirectTo ||
-    matter.currentEventKey !== eventKey
-  )
-    return null
-
-  const version = await ctx.db.get('pipelineVersions', draft.versionId)
-  const item = await ctx.db.get('pipelineItems', draft.itemId)
-  if (
+    matter.currentEventKey !== eventKey ||
     !version ||
     version.generation !== generation ||
     !item ||
@@ -227,8 +238,16 @@ export async function currentDraft(
     item.disposition !== 'verified'
   )
     return null
-  const target = await ctx.db.get('pipelineTargets', version.targetId)
-  const reading = await ctx.db.get('pipelineReadings', item.readingId)
+  const [target, reading, proofs] = await Promise.all([
+    ctx.db.get('pipelineTargets', version.targetId),
+    ctx.db.get('pipelineReadings', item.readingId),
+    ctx.db
+      .query('historyEvidence')
+      .withIndex('by_generation_and_itemKey', (q) =>
+        q.eq('generation', generation).eq('itemKey', item.itemKey),
+      )
+      .take(4),
+  ])
   if (
     !target ||
     target.generation !== generation ||
@@ -237,19 +256,12 @@ export async function currentDraft(
     !reading?.sealedAt ||
     reading.generation !== generation ||
     reading.versionId !== version._id ||
-    !reading.complete
+    !reading.complete ||
+    proofs.length > 3
   )
     return null
-
-  const proofs = await ctx.db
-    .query('historyEvidence')
-    .withIndex('by_generation_and_itemKey', (q) =>
-      q.eq('generation', generation).eq('itemKey', item.itemKey),
-    )
-    .take(4)
   // The worker accepts at most three drafts per item. Never use a sibling's
   // proof or the same passage on an obsolete version.
-  if (proofs.length > 3) return null
   const proof = proofs.find(
     (candidate) =>
       candidate.eventKey === eventKey &&
@@ -271,18 +283,20 @@ export async function currentDraft(
     view.hold ||
     (draft.contextCitation &&
       (!view.contextCitation ||
-        draft.contextCitation.quote !== view.contextCitation.quote ||
-        draft.contextCitation.url !== view.contextCitation.url ||
-        draft.contextCitation.pageOrSection !==
-          view.contextCitation.pageOrSection))
+        !sameCitation(draft.contextCitation, view.contextCitation)))
   )
     return null
-  const material = await identity(ctx, event)
-  if (!material || material.verifiedAt > asOf) return null
-  const projects = await projectsForEvent(ctx, generation, eventKey)
-  if (projects.truncated) return null
-  const first = await origin(ctx, event, version)
-  if (!first) return null
+  const [material, projects, first] = await Promise.all([
+    identity(ctx, event),
+    projectsForEvent(ctx, generation, eventKey, {
+      proof,
+      category: receipt.category,
+      jurisdictionSlug: receipt.jurisdictionSlug,
+    }),
+    origin(ctx, event, version),
+  ])
+  if (!material || material.verifiedAt > asOf || projects.truncated || !first)
+    return null
   let mode: DeliveryEvent['mode'] = run.mode
   if (mode === 'shadow') {
     if (
@@ -309,7 +323,7 @@ export async function currentDraft(
       first.version.revisedDay ??
       first.version.postedDay ??
       first.version.publishedDate,
-    trackerSlugs: projects.projects.map((p) => p.value),
+    trackerSlugs: projects.trackerSlugs,
     receipt: {
       jurisdictionSlug: receipt.jurisdictionSlug,
       status: receipt.status,
@@ -318,7 +332,18 @@ export async function currentDraft(
       nextDeadline: receipt.nextDeadline,
     },
   }
-  return { delivery, draft, item, reading, matter, event, version, view }
+  return {
+    delivery,
+    draft,
+    item,
+    reading,
+    matter,
+    event,
+    version,
+    view,
+    target,
+    first,
+  }
 }
 
 // Check each old receipt in both histories before replacing its delivery
@@ -348,10 +373,13 @@ export async function deliveryReceiptMapping(
     if (assessment.state !== 'linked') return hold(assessment.state)
     units = []
     const claims = new Set<string>()
+    const seenEventKeys = new Set<string>()
     const facts = []
     for (const match of assessment.matches) {
-      const event = await getEvent(ctx, generation, match.eventKey)
-      const evidence = await ctx.db.get('historyEvidence', match.evidenceId)
+      const [event, evidence] = await Promise.all([
+        getEvent(ctx, generation, match.eventKey),
+        ctx.db.get('historyEvidence', match.evidenceId),
+      ])
       if (
         !event ||
         !evidence ||
@@ -361,8 +389,9 @@ export async function deliveryReceiptMapping(
       )
         return hold('conflict')
       const material = await identity(ctx, event)
-      if (!material || units.some((u) => u.eventKey === material.unit.eventKey))
+      if (!material || seenEventKeys.has(material.unit.eventKey))
         return hold('conflict')
+      seenEventKeys.add(material.unit.eventKey)
       for (const k of match.claimKeys) claims.add(k)
       units.push(material.unit)
       facts.push(
@@ -380,4 +409,93 @@ export async function deliveryReceiptMapping(
     previous = signature
   }
   return { receiptId, state: 'linked', units }
+}
+
+export function validTimestamp(
+  value: number | undefined,
+  now: number,
+): value is number {
+  return (
+    value !== undefined &&
+    Number.isSafeInteger(value) &&
+    value > 0 &&
+    value <= now
+  )
+}
+
+export function legacyDeliveryRecord(
+  row: Doc<'emailDeliveries'>,
+): DeliveryRecord | null {
+  const { subscriberId, receiptIds, idempotencyKey } = row
+  if (row.kind === 'instant_alert') {
+    return receiptIds.length === 1 &&
+      idempotencyKey === 'instant:' + subscriberId + ':' + receiptIds[0]
+      ? { timing: 'instant', receiptIds }
+      : null
+  }
+  const prefix = 'weekly:' + subscriberId + ':'
+  const weekKey = idempotencyKey.slice(prefix.length)
+  return row.kind === 'weekly_roundup' &&
+    idempotencyKey.startsWith(prefix) &&
+    weekKey <= weekKeyFor(row.createdAt) &&
+    receiptIds.length > 0 &&
+    receiptIds.length <= 10 &&
+    new Set(receiptIds).size === receiptIds.length
+    ? { timing: 'weekly', weekKey, receiptIds }
+    : null
+}
+
+export async function loadVerifiedFollows(
+  ctx: QueryCtx,
+  subscriberId: Id<'emailSubscribers'>,
+  verifiedAt: number,
+  sinceFloor: number,
+  now: number,
+): Promise<{
+  follows: DeliveryFollow[]
+  choices: Doc<'follows'>[]
+} | null> {
+  const choices = await ctx.db
+    .query('follows')
+    .withIndex('by_subscriberId_and_targetType_and_targetKey', (q) =>
+      q.eq('subscriberId', subscriberId),
+    )
+    .take(MAX_FOLLOWS_PER_SUBSCRIBER + 1)
+  if (!choices.length || choices.length > MAX_FOLLOWS_PER_SUBSCRIBER)
+    return null
+  const seen = new Set<string>()
+  const follows: DeliveryFollow[] = []
+  for (const row of choices) {
+    const { targetType, targetKey, cadence, updatedAt, createdAt } = row
+    const key = JSON.stringify([targetType, targetKey])
+    if (
+      !targetKey.trim() ||
+      seen.has(key) ||
+      !validTimestamp(createdAt, now) ||
+      !validTimestamp(updatedAt, now) ||
+      updatedAt < createdAt ||
+      createdAt < verifiedAt
+    )
+      return null
+    seen.add(key)
+    const since = Math.max(updatedAt, sinceFloor)
+    if (row.targetType === 'matter') {
+      if (
+        !row.changes.length ||
+        !row.question.trim() ||
+        new Set(row.changes).size !== row.changes.length
+      )
+        return null
+      follows.push({
+        targetType: 'matter',
+        targetKey,
+        cadence,
+        since,
+        changes: row.changes,
+      })
+    } else {
+      follows.push({ targetType: row.targetType, targetKey, cadence, since })
+    }
+  }
+  return { follows, choices }
 }

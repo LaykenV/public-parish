@@ -264,7 +264,6 @@ test('a private recording replays both independent reviews without a provider an
     await exclusive(
       'test-1',
       [example],
-      undefined,
       (journal, prior) =>
         capture(
           [example],
@@ -289,6 +288,11 @@ test('a private recording replays both independent reviews without a provider an
       items: [{ ...example.items[0], itemFingerprint: 'changed' }],
     }
     await expect(replay(saved, [revised])).rejects.toThrow()
+    const changed = structuredClone(saved)
+    changed.recordings[3].canonical = 'different-request'
+    await expect(replay(changed, [example])).rejects.toThrow(
+      'Offline replay diverged at call 4. Expected synthetic/test/MODEL_DECISION.',
+    )
     const prior = readRuns(dir)
     expect(rollup(prior)).toEqual({
       item: 9520,
@@ -332,8 +336,6 @@ test.runIf(mode === 'preflight')(
   'checks the next unprocessed comparison batch offline',
   async () => {
     const batch = process.env.V2_MODEL_BATCH ?? 'pilot'
-    if (batch === 'psc-tail')
-      throw new Error('Use the secondary experiment runner.')
     const packets = await fixtures(batch)
     const prior = await preflight(packets, readRuns())
     console.log(
@@ -345,16 +347,10 @@ test.runIf(mode === 'preflight')(
   180_000,
 )
 
-test.runIf(
-  mode === 'dev' &&
-    !process.env.RUN_V2_MODEL_PSC &&
-    !process.env.RUN_V2_MODEL_PLAQ,
-)(
+test.runIf(mode === 'dev')(
   'compares frozen public packets with the active dev source allowance',
   async () => {
     const batch = process.env.V2_MODEL_BATCH ?? 'pilot'
-    if (batch === 'psc-tail')
-      throw new Error('Use the secondary experiment runner.')
     await live(await fixtures(batch), batch)
   },
   3_600_000,

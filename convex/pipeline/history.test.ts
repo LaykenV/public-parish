@@ -10,6 +10,7 @@ import { chicagoDay } from './followups'
 import { matchesReceiptEvidence, recordVerifiedHistory } from './history'
 import type { VerifiedHistoryInput } from './history'
 import { deriveEvent } from './matterEvidence'
+import { seedTestSource } from './testHelpers.fixture'
 import { getGeneration } from './work'
 
 const generation = 'pilot'
@@ -109,6 +110,38 @@ const links = async (t: Harness, eventKey: string) =>
   (await t.query(views.links, { generation, eventKey, paginationOpts })).page
 const due = (t: Harness, now: number) =>
   t.query(followups.due, { generation, now })
+const byId = async (
+  t: Harness,
+  bodyKey: string,
+  scheme: 'ordinance' | 'resolution' | 'motion' | 'docket' | 'summary' | 'zoning' | 'council',
+  value: string,
+  role?: 'primary' | 'reference',
+) =>
+  (
+    await t.query(views.byIdentifier, {
+      generation,
+      bodyKey,
+      scheme,
+      value,
+      role,
+      paginationOpts,
+    })
+  ).page
+const byName = async (
+  t: Harness,
+  relation: 'party' | 'place' | 'project',
+  value: string,
+) => (await t.query(views.byName, { generation, relation, value, paginationOpts })).page
+const projectsOf = async (t: Harness, eventKey: string) =>
+  (await t.query(views.projects, { generation, eventKey })).projects
+const holdsOf = async (t: Harness) =>
+  (await t.query(views.holds, { generation, paginationOpts })).page
+const checksOf = async (
+  t: Harness,
+  followupId: Doc<'historyFollowups'>['_id'],
+  gen = generation,
+) => (await t.query(views.checks, { generation: gen, followupId, paginationOpts })).page
+const derive = (...args: Parameters<typeof item>) => deriveEvent(item(...args))
 
 const nolaUrl =
   'https://cityofno.legistar1.com/cityofno/meetings/2026/12/1051_M_City_Council_26-12-01_MINUTES.pdf'
@@ -262,15 +295,7 @@ describe('one version and locator for every piece of evidence', () => {
       ).page,
     ).toHaveLength(2)
     expect(
-      (
-        await t.query(views.byIdentifier, {
-          generation,
-          bodyKey: 'orleans-parish',
-          scheme: 'motion',
-          value: 'm-26-500',
-          paginationOpts,
-        })
-      ).page[0].eventKey,
+      (await byId(t, 'orleans-parish', 'motion', 'm-26-500'))[0].eventKey,
     ).toBe(b.eventKey)
   })
 
@@ -335,17 +360,10 @@ describe('one version and locator for every piece of evidence', () => {
       action: 'confirm',
       role: 'reference',
     })
-    const related = {
-      generation,
-      bodyKey: 'bossier-city',
-      scheme: 'ordinance',
-      value: '133/2018',
-      paginationOpts,
-    }
-    expect((await t.query(views.byIdentifier, related)).page).toHaveLength(0)
+    expect(await byId(t, 'bossier-city', 'ordinance', '133/2018')).toHaveLength(0)
     expect(
-      (await t.query(views.byIdentifier, { ...related, role: 'reference' }))
-        .page[0].eventKey,
+      (await byId(t, 'bossier-city', 'ordinance', '133/2018', 'reference'))[0]
+        .eventKey,
     ).toBe(second.eventKey)
     const earlier = item(
       'prior',
@@ -708,14 +726,7 @@ describe('one docket, multiple questions', () => {
       expect(claim.hold).toBe('filing_cannot_establish_vote')
     }
     expect(matters.size).toBe(3)
-    const proposals = await t.query(views.byIdentifier, {
-      generation,
-      bodyKey: 'lpsc',
-      scheme: 'docket',
-      value: 'U-37882',
-      paginationOpts,
-    })
-    expect(proposals.page).toHaveLength(3)
+    expect(await byId(t, 'lpsc', 'docket', 'U-37882')).toHaveLength(3)
   })
 
   test('the earlier order has its own signature date and does not supply a new vote or a computed effective date', async () => {
@@ -782,19 +793,9 @@ describe('one docket, multiple questions', () => {
       identifierId: id._id,
       trackerSlug: 'meta-richland-parish-data-center',
     })
-    expect(
-      (await t.query(views.projects, { generation, eventKey: saved.eventKey }))
-        .projects[0]._id,
-    ).toBe(project)
+    expect((await projectsOf(t, saved.eventKey))[0]._id).toBe(project)
     const current = await save(t, exhibit(8))
-    expect(
-      (
-        await t.query(views.projects, {
-          generation,
-          eventKey: current.eventKey,
-        })
-      ).projects,
-    ).toEqual([])
+    expect(await projectsOf(t, current.eventKey)).toEqual([])
   })
 
   test('only an explicitly reviewed filing can supply a project to four separate matters', async () => {
@@ -841,19 +842,8 @@ describe('one docket, multiple questions', () => {
       expect(data.matter.state).toBe('scheduled')
       expect(data.followup?.expected).toBe('result')
     }
-    expect(
-      (
-        await t.query(views.byIdentifier, {
-          generation,
-          bodyKey: 'lpsc',
-          scheme: 'docket',
-          value: 'u‑37882',
-          paginationOpts,
-        })
-      ).page,
-    ).toHaveLength(4)
-    const settlement = { generation, eventKey: actions[3].eventKey }
-    expect((await t.query(views.projects, settlement)).projects).toHaveLength(0)
+    expect(await byId(t, 'lpsc', 'docket', 'u‑37882')).toHaveLength(4)
+    expect(await projectsOf(t, actions[3].eventKey)).toHaveLength(0)
     // Actual first-page passages from LPSC filing 182562. Review is
     // simulated. Docket headers, named parties and place links are distinct.
     const filing = item(
@@ -930,37 +920,15 @@ describe('one docket, multiple questions', () => {
       role: 'site',
     })
     const projectId = await t.mutation(review.connectProject, project)
-    const placements = await t.query(views.byName, {
-      generation,
-      relation: 'place',
-      value: 'richland-parish',
-      paginationOpts,
-    })
-    expect(placements.page.map((p) => p.eventKey)).toEqual([filed.eventKey])
-    const additional = await t.query(views.byName, {
-      generation,
-      relation: 'place',
-      value: 'pointe-coupee-parish',
-      paginationOpts,
-    })
-    expect(additional.page[0].citationIndex).not.toBe(
-      placements.page[0].citationIndex,
-    )
-    const anchors = () =>
-      t.query(views.byName, {
-        generation,
-        relation: 'project',
-        value: project.trackerSlug,
-        paginationOpts,
-      })
-    expect((await anchors()).page.map((p) => p._id)).toEqual([projectId])
+    const placements = await byName(t, 'place', 'richland-parish')
+    expect(placements.map((p) => p.eventKey)).toEqual([filed.eventKey])
+    const additional = await byName(t, 'place', 'pointe-coupee-parish')
+    expect(additional[0].citationIndex).not.toBe(placements[0].citationIndex)
+    const anchors = () => byName(t, 'project', project.trackerSlug)
+    expect((await anchors()).map((p) => p._id)).toEqual([projectId])
     expect(await t.mutation(review.connectProject, project)).toBe(projectId)
     for (const event of actions) {
-      const connections = await t.query(views.projects, {
-        generation,
-        eventKey: event.eventKey,
-      })
-      expect(connections.projects.map((p) => p.value)).toEqual([
+      expect((await projectsOf(t, event.eventKey)).map((p) => p.value)).toEqual([
         project.trackerSlug,
       ])
     }
@@ -973,17 +941,14 @@ describe('one docket, multiple questions', () => {
         lpsc,
       ),
     )
-    expect(
-      (await t.query(views.projects, { generation, eventKey: old.eventKey }))
-        .projects,
-    ).toEqual([])
+    expect(await projectsOf(t, old.eventKey)).toEqual([])
     await t.mutation(review.reviewLink, {
       ...actor,
       linkId: party._id,
       action: 'withdraw',
     })
-    expect((await t.query(views.projects, settlement)).projects).toEqual([])
-    expect((await anchors()).page).toHaveLength(0)
+    expect(await projectsOf(t, actions[3].eventKey)).toEqual([])
+    expect(await anchors()).toHaveLength(0)
     expect(
       (
         await t.query(views.reviews, {
@@ -1410,11 +1375,9 @@ describe('follow-through on dated local records', () => {
       state: 'scheduled',
       hold: 'conflicting_records',
     })
-    expect(
-      (await t.query(views.holds, { generation, paginationOpts })).page.map(
-        (m) => m.matterKey,
-      ),
-    ).toEqual([proposal.matterKey])
+    expect((await holdsOf(t)).map((m) => m.matterKey)).toEqual([
+      proposal.matterKey,
+    ])
     expect(
       (
         await t.query(views.events, {
@@ -1434,9 +1397,7 @@ describe('follow-through on dated local records', () => {
     })
     const current = await details(t, proposal.matterKey)
     expect(current.matter.state).toBe('denied')
-    expect(
-      (await t.query(views.holds, { generation, paginationOpts })).page,
-    ).toHaveLength(0)
+    expect(await holdsOf(t)).toHaveLength(0)
     expect(current.matter.hold).toBeUndefined()
     expect(current.followup?.state).toBe('closed')
     const isolated = await save(t, { ...yes, generation: 'next' })
@@ -1660,19 +1621,15 @@ describe('record the actual watch, never a date-based assumption', () => {
       lastOutcome: 'checked',
       state: 'open',
     })
-    const checks = await t.query(views.checks, {
-      generation,
-      followupId: first.followupId,
-      paginationOpts,
-    })
-    expect(checks.page.map((c) => c.reason)).toEqual([
+    const checks = await checksOf(t, first.followupId)
+    expect(checks.map((c) => c.reason)).toEqual([
       undefined,
       'no_matching_record',
       'incomplete_scan',
       'no_scan',
       'stale_scan',
     ])
-    expect(checks.page[0].scanIds).toEqual([complete])
+    expect(checks[0].scanIds).toEqual([complete])
   })
   test('a comment deadline does not select the meeting result date', async () => {
     const t = harness()
@@ -1779,22 +1736,12 @@ describe('record the actual watch, never a date-based assumption', () => {
         await t.query(views.escalations, { generation, paginationOpts })
       ).page.map((m) => m._id),
     ).toEqual([third._id])
-    expect(
-      (
-        await t.query(views.checks, {
-          generation,
-          followupId: third._id,
-          paginationOpts,
-        })
-      ).page.map((c) => c.outcome),
-    ).toEqual(['unavailable', 'partial', 'failed'])
-    await expect(
-      t.query(views.checks, {
-        generation: 'another',
-        followupId: third._id,
-        paginationOpts,
-      }),
-    ).rejects.toThrow('Unknown')
+    expect((await checksOf(t, third._id)).map((c) => c.outcome)).toEqual([
+      'unavailable',
+      'partial',
+      'failed',
+    ])
+    await expect(checksOf(t, third._id, 'another')).rejects.toThrow('Unknown')
     const recovered = await run('2026-12-17T13:00:00Z', 'checked')
     expect(recovered.lastCheckedAt).toBe(Date.parse('2026-12-17T13:00:00Z'))
     expect(recovered.failures).toBe(0)
@@ -1984,69 +1931,22 @@ describe('approval and payment evidence', () => {
   test('requires an issued order, and an award is never a payment', async () => {
     const quote = 'IT IS HEREBY ORDERED that the application is granted.'
     expect(
-      (
-        await deriveEvent(
-          item('proposed', [quote], 'approved', {
-            recordKind: 'order',
-            title: 'Proposed order',
-          }),
-        )
-      ).hold,
+      (await derive('proposed', [quote], 'approved', { recordKind: 'order', title: 'Proposed order' })).hold,
     ).toBe('result_needs_evidence')
     expect(
-      (
-        await deriveEvent(
-          item('order', [quote], 'approved', {
-            recordKind: 'order',
-            title: 'Signed order',
-          }),
-        )
-      ).action,
+      (await derive('order', [quote], 'approved', { recordKind: 'order', title: 'Signed order' })).action,
     ).toBe('order')
     expect(
-      (
-        await deriveEvent(
-          item(
-            'award',
-            [
-              'The board awarded a contract. The work will be paid $10 after completion.',
-            ],
-            'approved',
-            { headline: 'Contract awarded' },
-          ),
-        )
-      ).action,
+      (await derive('award', ['The board awarded a contract. The work will be paid $10 after completion.'], 'approved', { headline: 'Contract awarded' })).action,
     ).toBe('award')
     expect(
-      (
-        await deriveEvent(
-          item(
-            'paid',
-            ['The work will be paid $10 after completion.'],
-            'ongoing',
-            { headline: 'Council paid $10' },
-          ),
-        )
-      ).action,
+      (await derive('paid', ['The work will be paid $10 after completion.'], 'ongoing', { headline: 'Council paid $10' })).action,
     ).not.toBe('payment')
     expect(
-      (
-        await deriveEvent(
-          item(
-            'paid',
-            ['The council paid $10 after completion.'],
-            'completed',
-            { headline: 'Council paid $10' },
-          ),
-        )
-      ).action,
+      (await derive('paid', ['The council paid $10 after completion.'], 'completed', { headline: 'Council paid $10' })).action,
     ).toBe('payment')
     expect(
-      (
-        await deriveEvent(
-          item('denial', ['The board voted to deny the permit.'], 'denied'),
-        )
-      ).hold,
+      (await derive('denial', ['The board voted to deny the permit.'], 'denied')).hold,
     ).toBeUndefined()
   })
 })
@@ -2293,18 +2193,16 @@ async function publicReceipt(
   primary: VerifiedHistoryInput,
   quotes: string[],
 ) {
-  return await t.run(async (ctx) => {
-    const sourceId = await ctx.db.insert('sources', {
-      slug: primary.sourceSlug,
-      name: 'Commission',
-      jurisdictionSlug: 'louisiana',
-      category: 'utility',
-      rootUrl: 'https://lpsc.louisiana.gov',
-      allowedHosts: ['lpsc.louisiana.gov'],
-      adapterType: 'html',
-      cadenceHours: 24,
-      status: 'active',
-    })
+  const sourceId = await seedTestSource(t, {
+    slug: primary.sourceSlug,
+    name: 'Commission',
+    jurisdictionSlug: 'louisiana',
+    category: 'utility',
+    rootUrl: 'https://lpsc.louisiana.gov',
+    allowedHosts: ['lpsc.louisiana.gov'],
+    adapterType: 'html',
+  })
+  return t.run(async (ctx) => {
     const documentId = await ctx.db.insert('sourceDocuments', {
       sourceId,
       url: primary.url,

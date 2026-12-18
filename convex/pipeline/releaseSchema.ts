@@ -65,6 +65,7 @@ export const decisionSummary = v.object({
   localSupport: v.optional(v.array(storedCitation)),
   localEffects: v.optional(v.array(parishEffect)),
   archived: v.boolean(),
+  underReview: v.optional(v.boolean()),
   nextCheck: v.optional(
     v.object({
       expected: followupExpected,
@@ -123,7 +124,32 @@ export const releaseTables = {
     action: literals('activate', 'rollback', 'pause', 'resume'),
     reviewHash: v.optional(v.string()),
   }).index('by_epoch', ['epoch']),
+  // The released publication IDs remain valid audit references even
+  // after their rows leave the searchable generation.
+  pipelineUpdateReverts: defineTable({
+    generation: v.string(),
+    matterKey: v.string(),
+    eventKey: v.string(),
+    publicationId: v.id('pipelinePublications'),
+    restoredId: v.optional(v.id('pipelinePublications')),
+    previousNextCheck: decisionSummary.fields.nextCheck,
+    reviewer: v.string(),
+    reason: v.string(),
+    at: v.number(),
+  })
+    .index('by_generation_and_eventKey', ['generation', 'eventKey'])
+    .index('by_generation_and_matterKey', ['generation', 'matterKey']),
   pipelineReleases: defineTable({
+    updates: v.optional(
+      v.object({
+        publisher: v.string(),
+        approval: v.string(),
+        since: v.number(),
+        pass: v.number(),
+        through: v.number(),
+      }),
+    ),
+    updateDigest: v.optional(v.string()),
     generation: v.string(),
     state: releaseState,
     rehearsal: v.boolean(),
@@ -156,6 +182,21 @@ export const releaseTables = {
   // cannot grant access to this table. Read the switch in the same query.
   pipelinePublications: defineTable({
     ...receiptFields,
+    withdrawnAt: v.optional(v.number()),
+    ordinal: v.optional(v.number()),
+    archiveOn: v.optional(v.string()),
+    refreshOn: v.optional(v.string()),
+    update: v.optional(
+      v.object({
+        publisher: v.string(),
+        approval: v.string(),
+        acceptedAt: v.number(),
+        prior: v.optional(v.id('pipelinePublications')),
+        action: historyAction,
+        change: v.optional(literals('correction', 'update')),
+        supersedes: v.optional(v.string()),
+      }),
+    ),
     generation: v.string(),
     question: v.string(),
     sourceSlug: v.string(),
@@ -168,6 +209,12 @@ export const releaseTables = {
     trackerSlugs: v.array(v.string()),
     decision: decisionSummary,
   })
+    .index('by_generation_and_refreshOn', ['generation', 'refreshOn'])
+    .index('by_generation_and_sourceSlug', [
+      'generation',
+      'sourceSlug',
+      'decision.archived',
+    ])
     .index('by_generation_and_slug', ['generation', 'slug'])
     .index('by_generation_and_matterKey', ['generation', 'matterKey'])
     .index('by_generation_and_eventKey', ['generation', 'eventKey'])
@@ -182,6 +229,7 @@ export const releaseTables = {
     priority: v.number(),
     heat: v.number(),
     publishedAt: v.number(),
+    catalogAt: v.optional(v.number()),
     searchText: v.string(),
     reason: v.optional(v.string()),
     citation: v.optional(storedCitation),
@@ -198,6 +246,11 @@ export const releaseTables = {
       'channel',
       'category',
       'priority',
+    ])
+    .index('by_generation_and_channel_and_catalogAt', [
+      'generation',
+      'channel',
+      'catalogAt',
     ])
     .index('by_generation_and_channel_and_publishedAt', [
       'generation',

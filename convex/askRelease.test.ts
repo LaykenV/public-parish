@@ -7,6 +7,8 @@ import { completeStructured } from './ai/provider'
 import { answerAboutReceipt } from './ask'
 import { sha256HexOfText } from './lib/hashing'
 import { placeChannel, trackerChannel } from './pipeline/released'
+import { invalidateAskArchive } from './pipeline/askArchive'
+import { claimStage, storeTextRaw } from './pipeline/testHelpers.fixture'
 import schema from './schema'
 import { modules } from './test.setup'
 
@@ -822,3 +824,314 @@ test.each([false, true])(
     expect(model).toHaveBeenCalledTimes(1)
   },
 )
+
+const archiveQuote =
+  'The Eastbrook neighborhood sidewalk proposal covers Linden Street near Hollydale School.'
+const archiveUrl = 'https://www.bossiercity.org/AgendaCenter/sidewalk.txt'
+const archiveGeneration = 'archive-search'
+const askArchive = pipeline.askArchive
+
+// Exercise a real undated archive-only backfill through the public Ask action.
+// The existing receipt fixture provides an unrelated approved release to
+// switch away from. Only the archived source should match these searches.
+async function archivedFixture() {
+  const { t, select, releaseId, logs, publicationId } = await setup()
+  const gen = { generation: archiveGeneration }
+  await t.mutation(pipeline.queue.start, {
+    ...gen,
+    mode: 'backfill',
+    sourceSlugs: ['bossier-city'],
+    asOfDay: day,
+  })
+  const raw = await storeTextRaw(
+    t,
+    [
+      'RESOLUTION NO. 2026-808',
+      archiveQuote,
+      'Private adjacent text.',
+      'Maintenance at the east end of Bluebell',
+      'Boulevard starts near the playground.',
+      'Maintenance at Wardell',
+      'Lane contact kit@example.invalid.',
+      'The Cedar Junction ITEP program appeared on the agenda.',
+
+      'Dunmore Crossing email test@example.invalid.',
+      'Brookside contact (555) 555-5555.',
+      'Public hearing for Elmwood Crossing tonight.',
+      'Case U-123450 concerns the Merrow Hills utility.',
+    ].join('\n'),
+    archiveUrl,
+  )
+  await t.mutation(pipeline.archive.stage, {
+    ...gen,
+    listingKey: 'bossier-city:0',
+    document: {
+      url: archiveUrl,
+      title: 'Sidewalk agenda',
+      recordKind: 'agenda',
+    },
+  })
+  const { ticket } = await claimStage(t, archiveGeneration, 'fetch')
+  await t.mutation(pipeline.archive.acceptFetch, { ...ticket, raw })
+  await t.action(pipeline.worker.step, gen)
+  const args = await t.run(async (ctx) => {
+    const item = await ctx.db
+      .query('pipelineItems')
+      .withIndex('by_generation_and_disposition', (q) =>
+        q.eq('generation', archiveGeneration).eq('disposition', 'archived'),
+      )
+      .first()
+    const reading = await ctx.db.get('pipelineReadings', item!.readingId)
+    return { itemId: item!._id, versionId: reading!.versionId }
+  })
+  const lookup = async (text = 'Linden Street') =>
+    (await t.query(internal.ask.retrieve, { question: text })).archivedDocs
+  const activate = async () => {
+    await select(true)
+    await t.run(async (ctx) => {
+      const run = await ctx.db
+        .query('pipelineGenerations')
+        .withIndex('by_generation', (q) =>
+          q.eq('generation', archiveGeneration),
+        )
+        .unique()
+      const live = await ctx.db.query('pipelineSwitch').unique()
+      await ctx.db.patch('pipelineGenerations', run!._id, { state: 'sealed' })
+      await ctx.db.patch('pipelineReleases', releaseId, gen)
+      await ctx.db.patch('pipelineSwitch', live!._id, gen)
+    })
+  }
+  return { t, select, args, raw, lookup, activate, logs, publicationId }
+}
+
+test('only the active sealed inventory can answer a school, street or neighborhood question', async () => {
+  const { t, activate, select, lookup } = await archivedFixture()
+  expect(await lookup()).toEqual([])
+  await activate()
+  for (const term of ['Eastbrook', 'Linden Street', 'Hollydale School']) {
+    expect(await lookup(term)).toMatchObject([
+      {
+        title: expect.stringContaining(' · Section 1'),
+        excerpt: archiveQuote,
+        url: archiveUrl,
+      },
+    ])
+  }
+  expect(
+    (
+      await t.query(internal.ask.retrieve, {
+        question: 'Hollydale School',
+        jurisdictionSlug: 'orleans-parish',
+      })
+    ).archivedDocs,
+  ).toEqual([])
+  expect(await lookup('Linden Street U-12345')).toEqual([])
+  expect(await lookup('Merrow Hills U-12345')).toEqual([])
+  expect(await lookup('Brookside contact')).toEqual([])
+  expect(await lookup('Dunmore Crossing')).toEqual([])
+  expect(await lookup('Elmwood Crossing')).toEqual([])
+  expect(await lookup('Bluebell Boulevard')).toMatchObject([
+    {
+      excerpt:
+        'Maintenance at the east end of Bluebell\nBoulevard starts near the playground.',
+    },
+  ])
+  expect(await lookup('Wardell Lane')).toEqual([])
+  const result = await t.action(api.ask.ask, {
+    ...ask,
+    question: 'What happened to the Linden Street sidewalk?',
+  })
+  expect(result).toMatchObject({
+    outcome: 'answered',
+    citations: [
+      {
+        quote: archiveQuote,
+        pdfUrl: archiveUrl,
+        headline: expect.stringContaining(' · Section 1'),
+      },
+    ],
+  })
+  expect(result.answer).toContain(archiveQuote)
+  expect(result.answer).not.toContain('approved')
+  expect(model).not.toHaveBeenCalled()
+  expect(JSON.stringify(result)).not.toMatch(/Private adjacent|archive-search/)
+  await select(false)
+  expect(await lookup()).toEqual([])
+})
+
+test('withdrawal after retrieval invalidates the archive answer and log', async () => {
+  const { t, args, activate, logs, lookup } = await archivedFixture()
+  await activate()
+  const text = 'Linden Street'
+  const { read, archivedDocs } = await t.query(internal.ask.retrieve, {
+    question: text,
+  })
+  expect(archivedDocs).toHaveLength(1)
+  await t.mutation(askArchive.withdraw, {
+    versionId: args.versionId,
+    ...reviewer,
+  })
+  expect(
+    await t.mutation(internal.ask.log, {
+      read,
+      question: text,
+      receiptIds: [],
+      outcome: 'answered',
+      answer: archiveQuote,
+      browserHash: 'browser',
+    }),
+  ).toBe(false)
+  expect(JSON.stringify(await logs())).not.toContain(archiveQuote)
+  const withdrawals = await t.run((ctx) =>
+    ctx.db.query('pipelineAskReplacements').take(3),
+  )
+  expect(withdrawals).toHaveLength(2)
+  expect(
+    withdrawals.every((r) => r.withdrawal?.reviewer === reviewer.reviewer),
+  ).toBe(true)
+  expect(await lookup()).toEqual([])
+})
+
+test.each([
+  'missing original',
+  'held item',
+  'reader issue',
+  'untrusted host',
+  'legacy receipt',
+  'superseded reading',
+  'new edition',
+  'changed text',
+  'payment details',
+])('an archive search drops a %s', async (reason) => {
+  const { t, args, activate, raw, lookup } = await archivedFixture()
+  await activate()
+  expect(await lookup()).toHaveLength(1)
+  await t.run(async (ctx) => {
+    const item = (await ctx.db.get('pipelineItems', args.itemId))!
+    if (reason === 'missing original') return ctx.storage.delete(raw.storageId)
+    if (reason === 'held item')
+      return ctx.db.patch('pipelineItems', item._id, { status: 'held' })
+    if (reason === 'reader issue')
+      return ctx.db.patch('pipelineItems', item._id, {
+        issues: ['unclear item boundary'],
+      })
+    if (reason === 'untrusted host')
+      return ctx.db.patch('pipelineVersions', args.versionId, {
+        finalUrl: 'https://untrusted.invalid/sidewalk.txt',
+      })
+    if (reason === 'legacy receipt') {
+      const old = (await ctx.db.query('receipts').first())!
+      await ctx.db.patch('sources', old.sourceId, { slug: 'bossier-city' })
+      await ctx.db.patch('sourceDocuments', old.documentId, {
+        url: archiveUrl,
+        status: 'no_receipts',
+      })
+      return
+    }
+    if (reason === 'superseded reading') {
+      const version = (await ctx.db.get('pipelineVersions', args.versionId))!
+      return ctx.db.patch('pipelineTargets', version.targetId, {
+        currentReadingId: undefined,
+      })
+    }
+    if (reason === 'new edition') {
+      const reading = (await ctx.db.get('pipelineReadings', item.readingId))!
+      const version = (await ctx.db.get('pipelineVersions', reading.versionId))!
+      return invalidateAskArchive(ctx, archiveGeneration, version)
+    }
+    const page = (await ctx.db
+      .query('pipelinePages')
+      .withIndex('by_readingId_and_number', (q) =>
+        q.eq('readingId', item.readingId),
+      )
+      .first())!
+    const text =
+      page.text +
+      '\n' +
+      (reason === 'payment details'
+        ? 'Bank account 123456789'
+        : 'New statement.')
+    await ctx.db.patch('pipelinePages', page._id, {
+      text,
+      ...(reason === 'payment details' && {
+        digest: await sha256HexOfText(text),
+      }),
+    })
+  })
+  expect(await lookup()).toEqual([])
+})
+
+test('an archive line cannot replace a civic explanation', async () => {
+  const { t, activate, lookup } = await archivedFixture()
+  await activate()
+  expect(await lookup('ITEP')).toHaveLength(1)
+  const answer =
+    'In Louisiana, ITEP is a local property tax exemption for manufacturers.'
+  answerWith(answer, undefined, [])
+  expect(
+    await t.action(api.ask.ask, { ...ask, question: 'What is ITEP?' }),
+  ).toMatchObject({ outcome: 'answered', answer, citations: [] })
+  expect(JSON.stringify(model.mock.calls[0][0].request.messages)).not.toContain(
+    'Cedar Junction',
+  )
+})
+
+test.each(['headline', 'bullet', 'tracker'])(
+  'verified %s beats a loose archive hit',
+  async (field) => {
+    const { t, activate, lookup, publicationId } = await archivedFixture()
+    await activate()
+    expect(await lookup()).toHaveLength(1)
+    await t.run(async (ctx) => {
+      const pub = (await ctx.db.get('pipelinePublications', publicationId))!
+      await ctx.db.patch('pipelinePublications', publicationId, {
+        generation: archiveGeneration,
+        ...(field === 'headline' && {
+          headline: 'Linden Street school budget',
+        }),
+        ...(field === 'bullet' && {
+          tldrBullets: ['Linden Street school budget'],
+        }),
+      })
+      if (field === 'tracker')
+        await ctx.db.patch('trackers', pub.trackerIds[0], {
+          title: 'Linden Street',
+        })
+      const placements = await ctx.db
+        .query('pipelinePlacements')
+        .withIndex('by_generation_and_publicationId', (q) =>
+          q.eq('generation', generation).eq('publicationId', publicationId),
+        )
+        .take(8)
+      for (const hit of placements)
+        await ctx.db.patch('pipelinePlacements', hit._id, {
+          generation: archiveGeneration,
+        })
+    })
+    expect(await lookup()).toEqual([])
+  },
+)
+
+test('the parish filter applies before the archive hit limit', async () => {
+  const { t, args, activate } = await archivedFixture()
+  await activate()
+  await t.run(async (ctx) => {
+    const row = (await ctx.db.get('pipelineItems', args.itemId))!
+    const { _id, _creationTime, ...fields } = row
+    expect(_id).toBe(args.itemId)
+    expect(_creationTime).toBeGreaterThan(0)
+    for (let i = 0; i < 6; i++)
+      await ctx.db.insert('pipelineItems', {
+        ...fields,
+        itemText: 'Linden Street',
+        jurisdictionSlug: 'orleans-parish',
+      })
+  })
+  const result = await t.query(internal.ask.retrieve, {
+    question: 'Linden Street',
+    jurisdictionSlug: 'bossier-parish',
+  })
+  expect(result.archivedDocs).toMatchObject([
+    { excerpt: archiveQuote, url: archiveUrl },
+  ])
+})

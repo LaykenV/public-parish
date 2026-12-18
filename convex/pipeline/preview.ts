@@ -22,11 +22,12 @@ import { currentDraft } from './deliveryHistory'
 import { orderedEvents } from './history'
 import { historyAction, followupExpected } from './historySchema'
 import { normalizedIdentifier } from './matterEvidence'
-import { localEffect } from './historyLocal'
+import { automaticLocalEffect, localEffect } from './historyLocal'
 import { selection } from './tables'
 
 const WINDOW = 24
 const PREVIEW_ORIGIN = 'https://preview.invalid'
+const ARCHIVE_SELECTIONS = new Set(['context', 'outside', 'undated'])
 const card = v.object({
   draftId: v.id('pipelineDrafts'),
   eventKey: v.string(),
@@ -131,13 +132,18 @@ async function projection(
       .withIndex('by_generation_and_eventKey', (q) =>
         q.eq('generation', generation).eq('eventKey', eventKey),
       )
-      .take(64)
+      .take(101)
+    if (links.length > 100) return null
     for (const link of links) {
       if (link.value !== parish || !link.localReview) continue
       const verified = await localEffect(ctx, link)
       if (!verified) continue
       if (local) return null
       local = verified
+    }
+    if (!local) {
+      const direct = await automaticLocalEffect(ctx, draft, links)
+      if (direct?.parish === parish) local = direct.proof
     }
     if (!local) return null
   }
@@ -269,12 +275,36 @@ export async function previewFeed(ctx: QueryCtx, args: Filter) {
         .order('desc')
         .take(WINDOW + 1),
     )
+  // Candidate names are only a lookup hint. Inspect the primary vote in
+  // projection, after allocating space to local and owner-reviewed records.
+  if (!term && parish && parish !== 'louisiana' && candidates.size < WINDOW) {
+    const hints = await ctx.db
+      .query('historyLinks')
+      .withIndex('by_generation_and_relation_and_value_and_state', (q) =>
+        q
+          .eq('generation', generation)
+          .eq('relation', 'place')
+          .eq('value', parish)
+          .eq('state', 'candidate'),
+      )
+      .order('desc')
+      .take(WINDOW + 1)
+    if (hints.length > WINDOW) truncated = true
+    for (const hint of hints.slice(0, WINDOW)) {
+      if (hint.role === 'mentioned' && hint.scheme === 'parish')
+        await byEvent(hint.eventKey)
+    }
+  }
   const cards = []
   const seen = new Set<string>()
   let held = 0
   if (candidates.size > WINDOW) truncated = true
-  for (const draft of [...candidates.values()].slice(0, WINDOW)) {
-    const view = await projection(ctx, draft, asOf, parish)
+  const views = await Promise.all(
+    [...candidates.values()]
+      .slice(0, WINDOW)
+      .map((draft) => projection(ctx, draft, asOf, parish)),
+  )
+  for (const view of views) {
     if (!view) {
       held++
       continue
@@ -284,7 +314,7 @@ export async function previewFeed(ctx: QueryCtx, args: Filter) {
     cards.push(view.row)
   }
   const archive = (s: Doc<'pipelineVersions'>['selection']) =>
-    Number(['context', 'outside', 'undated'].includes(s))
+    Number(ARCHIVE_SELECTIONS.has(s))
   cards.sort(
     (a, b) =>
       archive(a.selection) - archive(b.selection) ||
@@ -316,13 +346,16 @@ export async function previewDetail(
     version,
     view: { receipt, citations, omittedBullets },
   } = view
-  const watch = await ctx.db
-    .query('historyFollowups')
-    .withIndex('by_generation_and_matterKey', (q) =>
-      q.eq('generation', generation).eq('matterKey', row.matterKey),
-    )
-    .unique()
-  const actions = (await orderedEvents(ctx, generation, row.matterKey))
+  const [watch, events] = await Promise.all([
+    ctx.db
+      .query('historyFollowups')
+      .withIndex('by_generation_and_matterKey', (q) =>
+        q.eq('generation', generation).eq('matterKey', row.matterKey),
+      )
+      .unique(),
+    orderedEvents(ctx, generation, row.matterKey),
+  ])
+  const actions = events
     .filter((e) => !e.hold && e.verifiedAt <= asOf)
     .slice(0, 20)
     .map((e) => ({

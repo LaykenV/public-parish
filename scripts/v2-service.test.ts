@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { createHash } from 'node:crypto'
+import { hash } from './v2-evidence'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -25,8 +25,7 @@ import type {
   Target,
   Trial,
 } from './v2-service-ledger'
-import { intervals } from './v2-service-monitor'
-import { scoreService, retrievalOnly } from './v2-service-score'
+import { intervals, retrievalOnly, scoreService } from './v2-service'
 
 const asOf = '2027-02-01T06:00:00Z'
 const month = '2027-01'
@@ -37,7 +36,7 @@ const files = (ledger: ServiceLedger) => [
 ]
 const score = (ledger: ServiceLedger) =>
   scoreService(ledger, asOf, files(ledger))
-const sha = (s: string) => createHash('sha256').update(s).digest('hex')
+const sha = hash
 const iso = (ms: number) => new Date(ms).toISOString()
 const logDigest = sha('test log')
 const proof = (locator: string, mode: Proof['mode'] = 'observed'): Proof => ({
@@ -191,7 +190,8 @@ function addMonth(ledger: ServiceLedger, p: string) {
 
 // Synthetic unit-test inputs exercise the observed branch. They are never
 // emitted by the CLI or used as a monitoring ledger.
-function complete() {
+let cachedComplete: ServiceLedger | undefined
+function buildComplete() {
   const ledger = emptyLedger()
   ledger.startMonth = month
   const history = '2026-12-27T13:00:00Z'
@@ -220,10 +220,14 @@ function complete() {
     parishes: {},
   }
   ledger.accounts.push(account)
+  const seenChannels = new Set<string>()
+  const startMs = monthStart(month)
+  const endMs = instant(asOf)
   for (const t of [...frozenTargets, ...ledger.extra]) {
     const kind = t.kind === 'notice' ? 'notice' : 'daily'
     const id = [t.parish, t.body, kind].join('/')
-    if (ledger.channels.some((c) => c.id === id)) continue
+    if (seenChannels.has(id)) continue
+    seenChannels.add(id)
     ledger.channels.push({ id, parish: t.parish, body: t.body, kind })
     const bill = (account.parishes[t.parish] ??= {
       limitMicros: 1_000_000,
@@ -232,7 +236,7 @@ function complete() {
       attempts: 0,
     })
     const step = kind === 'notice' ? 6 * hour : 24 * hour
-    for (let ms = monthStart(month); ms < instant(asOf); ms += step) {
+    for (let ms = startMs; ms < endMs; ms += step) {
       const index = 'check-' + ledger.attempts.length
       ledger.attempts.push({
         id: index,
@@ -249,6 +253,10 @@ function complete() {
     }
   }
   return ledger
+}
+function complete(): ServiceLedger {
+  cachedComplete ??= buildComplete()
+  return structuredClone(cachedComplete)
 }
 
 function trial(ledger: ServiceLedger, id: string) {

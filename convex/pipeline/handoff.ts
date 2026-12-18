@@ -61,17 +61,17 @@ async function pausedSwitch(ctx: QueryCtx) {
 }
 async function runningPair(ctx: QueryCtx, previous: string, candidate: string) {
   if (previous === candidate) return false
-  for (const name of [previous, candidate]) {
-    const run = await getGeneration(ctx, name)
-    if (
-      run?.mode !== 'shadow' ||
-      run.state !== 'running' ||
-      run.allowPaid ||
-      run.automatic
-    )
-      return false
-  }
-  return true
+  const runs = await Promise.all([
+    getGeneration(ctx, previous),
+    getGeneration(ctx, candidate),
+  ])
+  return runs.every(
+    (run) =>
+      run?.mode === 'shadow' &&
+      run.state === 'running' &&
+      !run.allowPaid &&
+      !run.automatic,
+  )
 }
 
 // The watermark and the pair survive rollback. Old plans are fenced by
@@ -87,8 +87,10 @@ export const setSender = internalMutation({
   returns: v.number(),
   handler: async (ctx, { epoch, switchEpoch, previous, candidate, sender }) => {
     requireRestore()
-    const current = await controls(ctx)
-    const gate = await pausedSwitch(ctx)
+    const [current, gate] = await Promise.all([
+      controls(ctx),
+      pausedSwitch(ctx),
+    ])
     if (!gate || gate.epoch !== switchEpoch || (current?.epoch ?? 0) !== epoch)
       throw new Error(
         'Pause the real sender and use the current switch and rehearsal epochs.',
@@ -192,7 +194,9 @@ async function releaseClaims(
     .take(MAX_BATCH + 2)
   if (rows.length > MAX_BATCH + 1)
     throw new Error('Inconsistent rehearsal claims.')
-  for (const row of rows) await ctx.db.delete('pipelineHandoffClaims', row._id)
+  await Promise.all(
+    rows.map((row) => ctx.db.delete('pipelineHandoffClaims', row._id)),
+  )
   await ctx.db.patch('pipelineHandoffIntents', intent._id, {
     state: 'cancelled',
     reason,
@@ -210,27 +214,33 @@ async function available(
   now: number,
   own?: Intent,
 ): Promise<{ prior: DeliveryRecord[]; reserved: boolean } | Hold> {
+  const locks = await Promise.all(
+    required.map((identity) =>
+      ctx.db
+        .query('pipelineHandoffClaims')
+        .withIndex('by_slot_and_timing_and_key', (q) =>
+          q.eq('slot', slot).eq('timing', timing).eq('key', identity),
+        )
+        .unique(),
+    ),
+  )
+  if (own) {
+    return locks.every((lock) => lock?.intentId === own._id)
+      ? { prior: [], reserved: false }
+      : 'conflict'
+  }
   const prior: DeliveryRecord[] = []
   let reserved = false
   const seen = new Set<string>()
-  for (const identity of required) {
-    const lock = await ctx.db
-      .query('pipelineHandoffClaims')
-      .withIndex('by_slot_and_timing_and_key', (q) =>
-        q.eq('slot', slot).eq('timing', timing).eq('key', identity),
-      )
-      .unique()
-    if (own) {
-      if (lock?.intentId !== own._id) return 'conflict'
-      continue
-    }
+  for (let i = 0; i < required.length; i++) {
+    const lock = locks[i]
     if (!lock) continue
     const intent = await ctx.db.get('pipelineHandoffIntents', lock.intentId)
     if (
       !intent ||
       intent.slot !== slot ||
       intent.timing !== timing ||
-      !keys(intent.units, intent.weekKey).includes(identity)
+      !keys(intent.units, intent.weekKey).includes(required[i])
     )
       return 'conflict'
     if (seen.has(lock.intentId)) continue
@@ -261,14 +271,13 @@ async function available(
 }
 
 async function active(ctx: QueryCtx, epoch: number): Promise<Control | Hold> {
-  const control = await controls(ctx)
-  const gate = await pausedSwitch(ctx)
+  const [control, gate] = await Promise.all([controls(ctx), pausedSwitch(ctx)])
   if (!gate || !control?.sender) return 'paused'
   if (control.epoch !== epoch || control.switchEpoch !== gate.epoch)
     return 'sender_changed'
-  if (!(await runningPair(ctx, control.previous, control.candidate)))
-    return 'paused'
-  return control
+  return (await runningPair(ctx, control.previous, control.candidate))
+    ? control
+    : 'paused'
 }
 
 type Batch = {
@@ -348,24 +357,23 @@ async function check(
   const units = planned.units.map((u) => materials.get(u.eventKey)!)
   // A stale plan cannot gain a new event or acquire a different revision.
   // Cancel the batch and plan again if even one original member changed.
-  if (
-    own &&
-    (units.length !== own.units.length ||
-      units.some(
-        (u) =>
-          !own.units.some(
-            (old) =>
-              old.eventKey === u.eventKey &&
-              old.revision === u.revision &&
-              old.materialDigest === u.materialDigest &&
-              old.change === u.change &&
-              old.matterKey === u.matterKey &&
-              old.draftId === u.draftId &&
-              old.peerId === u.peerId,
-          ),
-      ))
-  )
-    return 'stale_evidence'
+  if (own) {
+    if (units.length !== own.units.length) return 'stale_evidence'
+    const priorByKey = new Map(own.units.map((old) => [old.eventKey, old]))
+    for (const u of units) {
+      const old = priorByKey.get(u.eventKey)
+      if (
+        !old ||
+        old.revision !== u.revision ||
+        old.materialDigest !== u.materialDigest ||
+        old.change !== u.change ||
+        old.matterKey !== u.matterKey ||
+        old.draftId !== u.draftId ||
+        old.peerId !== u.peerId
+      )
+        return 'stale_evidence'
+    }
+  }
   return {
     sender,
     switchEpoch: control.switchEpoch,
@@ -402,13 +410,16 @@ export const plan = internalMutation({
       expiresAt: now + EXPIRY_MS,
       updatedAt: now,
     })
-    for (const identity of keys(batch.units, batch.weekKey))
-      await ctx.db.insert('pipelineHandoffClaims', {
-        slot,
-        timing,
-        key: identity,
-        intentId: id,
-      })
+    await Promise.all(
+      keys(batch.units, batch.weekKey).map((identity) =>
+        ctx.db.insert('pipelineHandoffClaims', {
+          slot,
+          timing,
+          key: identity,
+          intentId: id,
+        }),
+      ),
+    )
     return {
       intentId: id,
       state: 'planned',
@@ -478,9 +489,13 @@ export const resolve = internalMutation({
   returns: outcome,
   handler: async (ctx, args): Promise<Outcome> => {
     requireRestore()
-    if (!(await pausedSwitch(ctx)) || (await controls(ctx))?.sender !== null)
+    const [paused, current, intent] = await Promise.all([
+      pausedSwitch(ctx),
+      controls(ctx),
+      ctx.db.get('pipelineHandoffIntents', args.intentId),
+    ])
+    if (!paused || current?.sender !== null)
       throw new Error('Only reconcile transport while both senders are paused.')
-    const intent = await ctx.db.get('pipelineHandoffIntents', args.intentId)
     if (!intent) return held('conflict')
     if (intent.state !== 'uncertain') return report(intent)
     if (args.decision === 'not_dispatched')
@@ -510,17 +525,20 @@ export const inspect = internalQuery({
   handler: async (ctx, { slot }) => {
     requireRestore()
     fixtureMarker(slot)
-    const epoch = (await controls(ctx))?.epoch ?? 0
-    const gate = await switchRow(ctx)
-    const uncertain = await ctx.db
-      .query('pipelineHandoffIntents')
-      .withIndex('by_state', (q) => q.eq('state', 'uncertain'))
-      .first()
-    const rows = await ctx.db
-      .query('pipelineHandoffIntents')
-      .withIndex('by_slot_and_plannedAt', (q) => q.eq('slot', slot))
-      .order('desc')
-      .take(20)
+    const [current, gate, uncertain, rows] = await Promise.all([
+      controls(ctx),
+      switchRow(ctx),
+      ctx.db
+        .query('pipelineHandoffIntents')
+        .withIndex('by_state', (q) => q.eq('state', 'uncertain'))
+        .first(),
+      ctx.db
+        .query('pipelineHandoffIntents')
+        .withIndex('by_slot_and_plannedAt', (q) => q.eq('slot', slot))
+        .order('desc')
+        .take(20),
+    ])
+    const epoch = current?.epoch ?? 0
     return {
       epoch,
       switchEpoch: gate?.epoch ?? 0,

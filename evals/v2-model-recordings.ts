@@ -11,7 +11,7 @@ import {
   GEMINI_CHAT_URL,
   GEMINI_DECISIONS_URL,
 } from '../convex/ai/chatCompletions'
-import { hasPaymentDetails } from '../convex/pipeline/modelPrivacy'
+import { hasPaymentDetails } from '../convex/pipeline/segmentsSensitive'
 import { extractionResult } from '../convex/receipts/extractionPrompt'
 import { reviewResult } from '../convex/receipts/reviewPrompt'
 import {
@@ -128,7 +128,6 @@ export async function capture(
     recorder(send, recordings, !!first),
     prior,
     !!first,
-    batch === 'plaq-repair',
   )
   vi.stubGlobal('fetch', meter.dispatch)
   const report = await compare(packets, meter, journal)
@@ -143,14 +142,12 @@ export async function capture(
 export async function live(
   packets: Packet[],
   batch: string,
-  first?: string,
   approved?: (prior: Spend) => void,
 ) {
   configure(devConfiguration())
   const result = await exclusive(
     process.env.V2_MODEL_COMPARISON_ID,
     packets,
-    first,
     async (journal, prior) => {
       approved?.(prior)
       return capture(
@@ -160,7 +157,6 @@ export async function live(
         prior,
         devLedger,
         globalThis.fetch,
-        first,
       )
     },
   )
@@ -196,6 +192,7 @@ export function loadRecording(
 
 export async function replay(saved: Saved, packets: Packet[]) {
   let index = 0
+  let mismatch: Error | undefined
   const replayProvider: typeof fetch = async (url, init) => {
     const row = saved.recordings.at(index)
     const call = saved.calls.at(index++)
@@ -206,8 +203,17 @@ export async function replay(saved: Saved, packets: Packet[]) {
       row.wireDigest !== call.wireDigest ||
       digest(JSON.stringify(row.answer)) !== row.answerDigest ||
       canonical(String(init?.body)) !== row.canonical
-    )
-      throw new Error('Request or reply differs from the stored comparison.')
+    ) {
+      // The provider wraps transport failures. Preserve the first divergence
+      // without logging a request, response or credentials.
+      const expected = call
+        ? [call.packet, call.target, call.role].join('/')
+        : 'end of recording'
+      mismatch ??= new Error(
+        `Offline replay diverged at call ${index}. Expected ${expected}.`,
+      )
+      throw mismatch
+    }
     if (url === GEMINI_DECISIONS_URL)
       return Response.json({
         answers: row.answer,
@@ -240,10 +246,12 @@ export async function replay(saved: Saved, packets: Packet[]) {
     replayProvider,
     saved.prior,
     !!saved.first,
-    saved.batch === 'plaq-repair',
   )
   vi.stubGlobal('fetch', meter.dispatch)
-  const actual = await compare(packets, meter, () => {})
+  const actual = await compare(packets, meter, () => {}).catch((error) => {
+    throw mismatch ?? error
+  })
+  if (mismatch) throw mismatch
   const same = (a: unknown, b: unknown) =>
     isDeepStrictEqual(
       JSON.parse(JSON.stringify(a)),

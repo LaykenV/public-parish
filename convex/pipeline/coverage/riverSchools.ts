@@ -8,12 +8,30 @@ import {
 } from '../../sources/http'
 import type { SourceConfig } from '../../sources/registry'
 import { daysFrom, validDay } from '../policy'
-import { getJson, object, readListing } from './riverFetch'
-import type { Discover, Report } from './riverFetch'
+import { getJson, isId, object, PUBLIC_AGENT, readListing } from './shared'
+import type { Discover, Report } from './shared'
 
-const portal = 'https://simbli.eboardsolutions.com'
-const opsb = '36031512'
-const publicJson = { Accept: 'application/json' }
+const PORTAL = 'https://simbli.eboardsolutions.com'
+const OPSB = '36031512'
+const PUBLIC_JSON = { Accept: 'application/json' }
+const SCHOOL = 'https://www.ppsb.org'
+
+const TOKEN_RE = /^[a-zA-Z0-9]{8,128}={0,2}$/
+const BUSINESS_MEETING = /^Board Business Meeting$/i
+const MINUTES_WORD = /\bminutes\b/i
+const SBPSB_PDF =
+  /^https:\/\/resources\.finalsite\.net\/images\/v\d+\/sbpsborg\/[^ ]+\.pdf /i
+const ICS_FOLD = /\r?\n[ \t]/g
+const ICS_UID = /^UID:(\d+)@www\.ppsb\.org#(\d{8})\s*$/m
+const ICS_DTSTART = /^DTSTART;TZID=(?:US\/Central|America\/Chicago):(\d{8})T/m
+const ICS_SUMMARY = /^SUMMARY:([^\r\n]+)/m
+const ICS_BOARD = /school board meeting/i
+const ICS_CANCELLED_STATUS = /^STATUS:CANCELLED/m
+const ICS_CANCELLED_TITLE = /cancel(?:ed|led)/i
+const ICS_CALNAME =
+  /^X-WR-CALNAME:Plaquemines Parish School Board - School Board Calendar\s*$/m
+const EDLIO_PDF = /\/ourpages\/auto\/[^ ]+\.pdf /i
+const AGENDA_OR_NOTICE = /agenda|notice/i
 
 type Meeting = {
   day: string
@@ -23,13 +41,9 @@ type Meeting = {
   zone: string
 }
 
-function token(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-zA-Z0-9]{8,128}={0,2}$/.test(value)
-}
+const token = (value: unknown): value is string =>
+  typeof value === 'string' && TOKEN_RE.test(value)
 
-// Simbli displays the dates, names and minutes status in the listing
-// itself. ViewMeeting is an empty app shell without script execution.
-// Read the public grid as data. Never evaluate the site's JavaScript.
 export function publicMeetings(html: string, district: string): Meeting[] {
   const grid = 'ContentPlaceHolder1_MeetingGrid_newGrid.'
   const key = grid + 'dataBuffer='
@@ -39,11 +53,12 @@ export function publicMeetings(html: string, district: string): Meeting[] {
   const data: unknown = JSON.parse(html.slice(start + key.length, end))
   if (!Array.isArray(data) || data.length > 100)
     throw new Error('Unexpected Simbli grid.')
+  const districtId = Number(district)
   const meetings: Meeting[] = []
   for (const row of data) {
     if (
       !object(row) ||
-      row.MM_DistrictID !== Number(district) ||
+      row.MM_DistrictID !== districtId ||
       row.MM_Status !== '1' ||
       row.ACCESS !== 'P' ||
       row.ML_IsPublic !== true ||
@@ -72,21 +87,19 @@ export function publicMeetings(html: string, district: string): Meeting[] {
 export const schoolCalendar: Discover = async (source, now, report) => {
   const html = await readListing(source, source.rootUrl)
   const district = new URL(source.rootUrl).searchParams.get('S')
-  if (!district || !html.includes('ViewMeeting("' + district + '","')) {
+  if (!district || !html.includes(`ViewMeeting("${district}","`)) {
     throw new Error('No readable public school calendar.')
   }
   const rows = publicMeetings(html, district)
   if (!rows.length) throw new Error('No public calendar rows.')
   if (rows[0].day < daysFrom(now.toISOString().slice(0, 10), -65))
     report('Stale school meeting calendar.')
-  // This one live page changes as meetings are added. It is a calendar,
-  // not one document per meeting and not evidence of the board's votes.
   const calendar: FoundDocument = {
     url: source.rootUrl,
     title: source.name + ' and minutes publication status',
     recordKind: 'other',
   }
-  if (district !== opsb) return [calendar]
+  if (district !== OPSB) return [calendar]
   return [calendar, ...(await schoolMinutes(source, rows, now, report))]
 }
 
@@ -107,7 +120,6 @@ export function attachedMinutes(
       !object(field.MinuteAttachementData)
     )
       continue
-    // The public API spells this property "MinuteAttachementData".
     const records = field.MinuteAttachementData.MinuteAttachmentList
     if (!Array.isArray(records))
       throw new Error('Missing minutes attachment list.')
@@ -124,29 +136,19 @@ export function attachedMinutes(
       if (
         !token(row.encrID) ||
         typeof row.Title !== 'string' ||
-        typeof row.MinuteContentMeetingID !== 'number' ||
-        !Number.isSafeInteger(row.MinuteContentMeetingID) ||
-        row.MinuteContentMeetingID <= 0
+        !isId(row.MinuteContentMeetingID)
       ) {
         report('Missing public minutes identifier.')
         continue
       }
-      const path =
-        '/SB_Meetings/ViewMinuteAttachment.aspx?S=' +
-        opsb +
-        '&MID=' +
-        meeting +
-        '&IID=' +
-        item +
-        '&AID=' +
-        row.encrID
+      const path = `/SB_Meetings/ViewMinuteAttachment.aspx?S=${OPSB}&MID=${meeting}&IID=${item}&AID=${row.encrID}`
       if (row.AttachmentURL !== '..' + path) {
         report('Minutes link does not match the public item.')
         continue
       }
       const day = extractPublishedDate('', row.Title)
       files.push({
-        url: portal + path,
+        url: PORTAL + path,
         title: 'Minutes submitted for consideration · ' + row.Title.trim(),
         recordKind: 'minutes',
         ...(day && { meetingDay: day, publishedDate: day }),
@@ -156,8 +158,6 @@ export function attachedMinutes(
   return files
 }
 
-// The regular business agenda carries prior regular and special minutes.
-// The public agenda service uses opaque keys containing literal padding.
 async function schoolMinutes(
   source: SourceConfig,
   rows: Meeting[],
@@ -166,18 +166,18 @@ async function schoolMinutes(
 ) {
   const start = daysFrom(now.toISOString().slice(0, 10), -65)
   const business = rows.filter(
-    (row) => row.day >= start && /^Board Business Meeting$/i.test(row.title),
+    (row) => row.day >= start && BUSINESS_MEETING.test(row.title),
   )
   if (!business.length || business.length > 4)
     report('Missing or incomplete public board business meetings.')
   const docs: FoundDocument[] = []
   for (const row of business.slice(0, 4)) {
-    const key = '?sct=&endid=' + row.site + '&enmid=' + row.meeting
+    const key = `?sct=&endid=${row.site}&enmid=${row.meeting}`
     try {
       const tree = await getJson(
         source,
-        portal + '/Services/api/GetAgendaTree/' + key + '&enuid=&v=',
-        publicJson,
+        `${PORTAL}/Services/api/GetAgendaTree/${key}&enuid=&v=`,
+        PUBLIC_JSON,
       )
       if (!Array.isArray(tree)) throw new Error('Missing public agenda tree.')
       const candidates = tree.filter(
@@ -187,7 +187,7 @@ async function schoolMinutes(
           entry.Deleted === false &&
           entry.HasAttachment === true &&
           typeof entry.Title === 'string' &&
-          /\bminutes\b/i.test(entry.Title),
+          MINUTES_WORD.test(entry.Title),
       )
       if (!candidates.length || candidates.length > 3)
         report('Missing or incomplete minutes items.')
@@ -196,16 +196,8 @@ async function schoolMinutes(
           report('Missing public minutes item.')
           continue
         }
-        const url =
-          portal +
-          '/Services/api/GetItemContents/' +
-          key +
-          '&enaid=' +
-          entry.ID +
-          '&enuid=&entz=' +
-          row.zone +
-          '&view=0'
-        const fields = await getJson(source, url, publicJson)
+        const url = `${PORTAL}/Services/api/GetItemContents/${key}&enaid=${entry.ID}&enuid=&entz=${row.zone}&view=0`
+        const fields = await getJson(source, url, PUBLIC_JSON)
         const files = attachedMinutes(fields, row.meeting, entry.ID, report)
         if (!files.length) report('No readable public minutes attachments.')
         docs.push(...files)
@@ -214,8 +206,6 @@ async function schoolMinutes(
       report('Could not read a public board minutes item.')
     }
   }
-  // This endpoint sometimes returns an HTML robot check with HTTP 200.
-  // Verify the bytes with exactly the worker's headers before discovery.
   const readable: FoundDocument[] = []
   if (docs.length > 12) report('Minutes PDF verification limit reached.')
   for (const doc of docs.slice(0, 12)) {
@@ -240,28 +230,20 @@ async function schoolMinutes(
   return readable
 }
 
-// The district CDN serves real PDFs even when a district page returns
-// a challenge. Keep the two listings independent and report partial reads.
 export const bernardSchoolFinance: Discover = async (source, now, report) => {
   const files: FoundDocument[] = []
   for (const suffix of ['annual-budget', 'bid-advertisements-rfps']) {
     try {
-      const url = source.rootUrl + '/' + suffix
+      const url = `${source.rootUrl}/${suffix}`
       const html = await readListing(source, url, {
-        'User-Agent': 'PublicParish/1.0 (+https://www.publicparish.com)',
+        'User-Agent': PUBLIC_AGENT,
         Accept: 'text/html,application/json',
       })
-      const records = documentLinks(
-        html,
-        url,
-        /^https:\/\/resources\.finalsite\.net\/images\/v\d+\/sbpsborg\/[^ ]+\.pdf /i,
-        source.allowedHosts,
-      )
+      const records = documentLinks(html, url, SBPSB_PDF, source.allowedHosts)
       if (!records.length) throw new Error('Missing school board documents.')
       files.push(...records)
     } catch {
-      report('Could not read the St. Bernard school board ' + suffix + ' page.')
-      // A checked, dated fallback only. This does not establish currency.
+      report(`Could not read the St. Bernard school board ${suffix} page.`)
       if (
         suffix === 'annual-budget' &&
         now.toISOString().slice(0, 10) <= '2027-06-30'
@@ -277,11 +259,6 @@ export const bernardSchoolFinance: Discover = async (source, now, report) => {
   return files
 }
 
-// The district's downloadable calendar supplies stable event IDs and
-// local dates, but omits some PDFs that are visible on the event pages.
-// Checked document links are usable only while the calendar still lists
-// that exact event on that same day. The year in /auto/ is an upload path.
-const school = 'https://www.ppsb.org'
 const checkedEvents = new Map<string, string[]>([
   [
     '64988217#20261214',
@@ -321,33 +298,30 @@ export function boardEvents(ics: string, day: string) {
   }> = []
   const start = daysFrom(day, -65)
   const end = daysFrom(day, 45)
-  for (const part of ics
-    .replace(/\r?\n[ \t]/g, '')
-    .split('BEGIN:VEVENT')
-    .slice(1)) {
+  for (const part of ics.replace(ICS_FOLD, '').split('BEGIN:VEVENT').slice(1)) {
     const event = part.split('END:VEVENT')[0]
-    const uid = /^UID:(\d+)@www\.ppsb\.org#(\d{8})\s*$/m.exec(event)
-    const date =
-      /^DTSTART;TZID=(?:US\/Central|America\/Chicago):(\d{8})T/m.exec(
-        event,
-      )?.[1]
-    const title = /^SUMMARY:([^\r\n]+)/m.exec(event)?.[1].trim()
+    const uid = ICS_UID.exec(event)
+    const date = ICS_DTSTART.exec(event)?.[1]
+    const title = ICS_SUMMARY.exec(event)?.[1].trim()
     if (
       !uid ||
       !date ||
       uid[2] !== date ||
       !title ||
-      !/school board meeting/i.test(title) ||
-      /^STATUS:CANCELLED/m.test(event) ||
-      /cancel(?:ed|led)/i.test(title)
+      !ICS_BOARD.test(title) ||
+      ICS_CANCELLED_STATUS.test(event) ||
+      ICS_CANCELLED_TITLE.test(title)
     )
       continue
-    const meetingDay =
-      date.slice(0, 4) + '-' + date.slice(4, 6) + '-' + date.slice(6)
+    const meetingDay = `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6)}`
     if (!validDay(meetingDay) || meetingDay < start || meetingDay > end)
       continue
-    const copies = checkedEvents.get(uid[1] + '#' + date) ?? []
-    events.push({ id: uid[1], meetingDay, title, copies })
+    events.push({
+      id: uid[1],
+      meetingDay,
+      title,
+      copies: checkedEvents.get(`${uid[1]}#${date}`) ?? [],
+    })
   }
   return events.sort((a, b) => b.meetingDay.localeCompare(a.meetingDay))
 }
@@ -358,34 +332,25 @@ export const plaqueminesSchoolMeetings: Discover = async (
   report,
 ) => {
   const ics = await readListing(source, source.rootUrl)
-  if (
-    !ics.startsWith('BEGIN:VCALENDAR') ||
-    !/^X-WR-CALNAME:Plaquemines Parish School Board - School Board Calendar\s*$/m.test(
-      ics,
-    )
-  ) {
+  if (!ics.startsWith('BEGIN:VCALENDAR') || !ICS_CALNAME.test(ics))
     throw new Error('Missing district calendar.')
-  }
   const events = boardEvents(ics, now.toISOString().slice(0, 10))
   const files: FoundDocument[] = []
   if (events.length > 8) report('School board event limit reached.')
   for (const event of events.slice(0, 8)) {
-    const detail = school + '/apps/events/' + event.id + '/'
+    const detail = `${SCHOOL}/apps/events/${event.id}/`
     let links: string[]
     try {
       const html = await readListing(source, detail)
-      links = documentLinks(
-        html,
-        detail,
-        /\/ourpages\/auto\/[^ ]+\.pdf /i,
-        source.allowedHosts,
-      ).map((d) => d.url)
+      links = documentLinks(html, detail, EDLIO_PDF, source.allowedHosts).map(
+        (d) => d.url,
+      )
       if (!links.length)
         report('No direct district PDF linked from a school event.')
     } catch {
       report('Could not refresh a Plaquemines school event.')
       links = event.copies.map(
-        (path) => new URL('/ourpages/auto/' + path, school).href,
+        (path) => new URL('/ourpages/auto/' + path, SCHOOL).href,
       )
     }
     if (links.length > 40) report('School event file limit reached.')
@@ -396,8 +361,8 @@ export const plaqueminesSchoolMeetings: Discover = async (
         )
         files.push({
           url,
-          title: event.title + ' · ' + file,
-          recordKind: /agenda|notice/i.test(file) ? 'agenda' : 'other',
+          title: `${event.title} · ${file}`,
+          recordKind: AGENDA_OR_NOTICE.test(file) ? 'agenda' : 'other',
           meetingDay: event.meetingDay,
           publishedDate: event.meetingDay,
         })

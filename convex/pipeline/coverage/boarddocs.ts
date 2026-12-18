@@ -32,8 +32,19 @@ export function requireBoardDocs(ok: unknown): asserts ok {
   if (!ok) throw new Error('Unverified public BoardDocs record.')
 }
 
+const BOARD_ID = /^[A-Z0-9]{12}$/
+const MEETING_DAY_RE =
+  /^(?:([A-Za-z]+), )?([A-Za-z]+) (\d{1,2}), (20\d\d)(?: \(([A-Za-z]+)\))?$/
+const MANUAL_ONLY_RE =
+  /\b(?:executive session|closed session|in camera|disciplin\w*|student|pupil|expuls\w*|appeal|personnel|complaint\w*|leave requests?|grievance\w*|confidential)\b/i
+const ACTION_RE = /^Action(?:,|$)/i
+const CONSENT_RE = /^Action \(Consent\)/i
+const FINAL_RES_RE = /^Final Resolution: (Motion Carries|Motion Fails)$/
+const MOTION_PREFIX_RE = /^(?:Motion by |Final Resolution:|Aye:|Nay:)/i
+const MOVED_BY_RE = /^Motion by .+, second by .+\.$/
+
 export function publicUrl(board: Board, id: string) {
-  requireBoardDocs(boardKey(board) && /^[A-Z0-9]{12}$/.test(id))
+  requireBoardDocs(boardKey(board) && BOARD_ID.test(id))
   return new URL('goto?open&id=' + id, boards[board].index).href
 }
 
@@ -63,10 +74,7 @@ const weekdays =
   'Sunday Monday Tuesday Wednesday Thursday Friday Saturday'.split(' ')
 
 export function meetingDay(label: string) {
-  const match =
-    /^(?:([A-Za-z]+), )?([A-Za-z]+) (\d{1,2}), (20\d\d)(?: \(([A-Za-z]+)\))?$/.exec(
-      label,
-    )
+  const match = MEETING_DAY_RE.exec(label)
   requireBoardDocs(match)
   const [, longDay, month, number, year, shortDay] = match
   const index = months.findIndex(
@@ -87,14 +95,12 @@ export function meetingDay(label: string) {
 // actions in source order before consent or informational items. Never fetch
 // a case file, a closed session or a personnel record to fill a sample.
 export function manualOnly(item: AgendaItem) {
-  return /\b(?:executive session|closed session|in camera|disciplin\w*|student|pupil|expuls\w*|appeal|personnel|complaint\w*|leave requests?|grievance\w*|confidential)\b/i.test(
-    item.category + ' ' + item.subject,
-  )
+  return MANUAL_ONLY_RE.test(`${item.category} ${item.subject}`)
 }
 
 export function itemPriority(item: AgendaItem) {
-  if (/^Action(?:,|$)/i.test(item.type)) return 0
-  if (/^Action \(Consent\)/i.test(item.type)) return 1
+  if (ACTION_RE.test(item.type)) return 0
+  if (CONSENT_RE.test(item.type)) return 1
   return 2
 }
 
@@ -107,13 +113,11 @@ const person = /^\p{L}[\p{L}\p{M}.'’-]*(?: \p{L}[\p{L}\p{M}.'’-]*)+$/u
 
 export function recordedVote(lines: string[]) {
   const [motion, moved, resolution, ...roll] = lines
-  const final = /^Final Resolution: (Motion Carries|Motion Fails)$/.exec(
-    resolution,
-  )
+  const final = FINAL_RES_RE.exec(resolution)
   if (
     !motion ||
-    /^(?:Motion by |Final Resolution:|Aye:|Nay:)/i.test(motion) ||
-    !/^Motion by .+, second by .+\.$/.test(moved) ||
+    MOTION_PREFIX_RE.test(motion) ||
+    !MOVED_BY_RE.test(moved) ||
     !final
   )
     return null

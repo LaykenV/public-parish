@@ -1,27 +1,20 @@
 // @vitest-environment node
-import { createHash } from 'node:crypto'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { internal } from '../_generated/api'
 import type { Id } from '../_generated/dataModel'
-import { enforceHeatBand } from '../receipts/heat'
-import { reviewedFields } from '../receipts/pipeline'
-import { cleanDraft } from '../receipts/testDocument.fixture'
 import schema from '../schema'
 import { modules } from '../test.setup'
 import type { MatterChange } from '../validators'
 import { fixtureMarker } from './handoffRecords'
+import {
+  patchWithUndo,
+  seedLegacyLinkedReceipt,
+  stageSyntheticMotion,
+} from './testHelpers.fixture'
 
-const {
-  handoff,
-  queue,
-  release,
-  historyReview,
-  historyLegacy,
-  archive,
-  results,
-  worker,
-} = internal.pipeline
+const { handoff, queue, release, historyReview, historyLegacy } =
+  internal.pipeline
 const monday = Date.parse('2026-12-21T14:00:00Z')
 const pair = { previous: 'previous', candidate: 'candidate' }
 const generations = [pair.previous, pair.candidate]
@@ -110,140 +103,24 @@ async function setup() {
   return { t, subscriberId, follow }
 }
 
-// File bytes and verdicts are synthetic. Let the worker, history evaluator,
-// and proof loader produce the actual keys, dates, evidence and changes.
-async function stage(
+const stage = (
   t: Harness,
   generation: string,
-  n: number,
+  number: number,
   amount = 5_000_000,
   postedDay = '2026-12-21',
   upcoming = false,
-) {
-  const heading = 'RESOLUTION NO. 2026-' + n
-  const statement = upcoming
-    ? 'The board will vote on the school roof budget on December 22, 2026.'
-    : 'The board approved a $' +
-      amount.toLocaleString('en-US') +
-      ' budget for the school roof. The motion passed 4:1.'
-  const text =
-    heading +
-    '\nSchool facilities committee. The following item concerns the district budget.\n' +
-    statement
-  const url =
-    'https://lpsc.louisiana.gov/docs/test-only/' +
-    (upcoming ? 'agenda-' : 'minutes-') +
-    n +
-    '-' +
-    amount +
-    '.txt'
-  const document = {
-    title: upcoming ? 'Synthetic agenda' : 'Synthetic minutes',
-    url,
-    recordKind: upcoming ? ('agenda' as const) : ('minutes' as const),
+) =>
+  stageSyntheticMotion(t, {
+    generation,
+    number,
+    amount,
     postedDay,
-    meetingDay: upcoming ? '2026-12-22' : '2026-12-21',
-  }
-  const storageId = await t.run((ctx) => ctx.storage.store(new Blob([text])))
-  const raw = {
-    storageId,
-    digest: createHash('sha256').update(text).digest('hex'),
-    bytes: Buffer.byteLength(text),
-    contentType: 'text/plain',
-    finalUrl: url,
-  }
-  await t.mutation(archive.stage, {
-    generation,
-    listingKey: 'lpsc:0',
-    document,
+    upcoming,
+    via: 'stage',
+    heatScore: 60,
+    heatSignals: ['budget'],
   })
-  const fetchJob = await t.mutation(queue.claimNext, { generation })
-  await t.mutation(archive.acceptFetch, { ...fetchJob!, raw })
-  const read = await t.mutation(queue.claimNext, { generation })
-  const readStage = await t.run(
-    async (ctx) => (await ctx.db.get('pipelineJobs', read!.jobId))?.stage,
-  )
-  expect(readStage).toBe('read')
-  await t.action(worker.process, read!)
-  const ticket = await t.mutation(queue.claimNext, { generation })
-  const item = await t.run(async (ctx) => {
-    const job = await ctx.db.get('pipelineJobs', ticket!.jobId)
-    if (!job?.itemId || job.stage !== 'model')
-      throw new Error('Missing fixture job.')
-    return ctx.db.get('pipelineItems', job.itemId)
-  })
-  if (!item || !ticket) throw new Error('Missing staged evidence.')
-  const receipt = reviewedFields(
-    {
-      ...document,
-      sourceName: 'Synthetic board',
-      text: item.evidence,
-      jurisdictionSlug: 'louisiana',
-    },
-    cleanDraft({
-      status: upcoming ? 'upcoming_vote' : 'approved',
-      headline: statement,
-      plainEnglishSummary: statement,
-      tldrBullets: [statement],
-      moneyImpact: upcoming
-        ? { summary: 'No amount stated.', amountUsd: null }
-        : { summary: statement, amountUsd: amount },
-      whoIsAffected: null,
-      nextDeadline: { date: upcoming ? '2026-12-22' : null, action: null },
-      citations: [{ quote: heading }, { quote: statement }],
-      heatSignals: ['budget'],
-      heatReason: 'Roof budget.',
-    }),
-    'gemini-4-neon',
-    {
-      reviewModel: 'meta/muse-ember-1.1',
-      decision: {
-        reviewState: 'verified',
-        reviewNotes: 'Fixture verdict.',
-        heat: enforceHeatBand(60, ['budget']),
-      },
-    },
-  )
-  expect(
-    await t.mutation(results.accept, {
-      ...ticket,
-      result: {
-        verified: [receipt],
-        flagged: [],
-        disposition: 'verified',
-        reason: 'Synthetic fixture.',
-        fingerprint: item.fingerprint,
-      },
-    }),
-  ).toBe(true)
-  const draft = await t.run((ctx) =>
-    ctx.db
-      .query('pipelineDrafts')
-      .withIndex('by_itemId', (q) => q.eq('itemId', item._id))
-      .unique(),
-  )
-  const evidence = await t.run((ctx) =>
-    ctx.db
-      .query('historyEvidence')
-      .withIndex('by_generation_and_itemKey', (q) =>
-        q.eq('generation', generation).eq('itemKey', item.itemKey),
-      )
-      .unique(),
-  )
-  if (!draft?.eventKey || !draft.matterKey || !evidence)
-    throw new Error('Missing reviewed proof.')
-  return {
-    draftId: draft._id,
-    jobId: ticket.jobId,
-    matterKey: draft.matterKey,
-    eventKey: draft.eventKey,
-    generation,
-    evidence,
-    receipt,
-    text,
-    url,
-  }
-}
 type Row = Awaited<ReturnType<typeof stage>>
 async function vote(t: Harness, n = 9101, amount?: number, postedDay?: string) {
   const previous = await stage(t, pair.previous, n, amount, postedDay)
@@ -352,74 +229,68 @@ test('concurrent reservations and duplicate acknowledgements leave one durable h
   expect((await t.query(handoff.inspect, { slot: 1 })).intents).toHaveLength(2)
 })
 
-test.each([
-  'pending',
-  'unverified',
-  'unsubscribed',
-  'leftover_unsubscribe',
-  'suppressed',
-  'unknown',
-  'missing_suppression',
-  'duplicate_account',
-  'duplicate_follow',
-  'wrong_changes',
-  'wrong_cadence',
-  'newer_consent',
-  'no_follows',
-  'missing_marker',
-])(
-  'a held plan is cancelled when the account changes to %s',
-  async (change) => {
-    const { t, args, subscriberId, followId, follow, matterKey } =
-      await reader()
+test('a held plan is cancelled across all 14 account, suppression, and follow changes', async () => {
+  const { t, args, subscriberId, followId, follow, matterKey } = await reader()
+  const verifyCancelled = async (
+    name: string,
+    mutate: () => Promise<() => Promise<unknown>>,
+  ) => {
     const reserved = await t.mutation(handoff.plan, args)
-    expect(reserved.state).toBe('planned')
-    vi.setSystemTime(Date.now() + 1000)
-    if (change === 'suppressed' || change === 'unknown')
-      await t.mutation(handoff.setSuppression, { slot: 1, status: change })
-    if (change === 'duplicate_follow') await follow(matterKey)
-    await t.run(async ({ db }) => {
-      if (change === 'pending' || change === 'unsubscribed')
-        await db.patch('emailSubscribers', subscriberId, { state: change })
-      if (change === 'unverified')
-        await db.patch('emailSubscribers', subscriberId, {
-          verifiedAt: undefined,
-        })
-      if (change === 'leftover_unsubscribe')
-        await db.patch('emailSubscribers', subscriberId, {
-          unsubscribedAt: Date.now(),
-        })
-      if (change === 'duplicate_account')
-        await db.insert('emailSubscribers', {
-          ...account,
-          addressHash: fixtureMarker(1),
-        })
-      if (change === 'wrong_changes')
-        await db.patch('follows', followId, { changes: ['date'] })
-      if (change === 'wrong_cadence')
-        await db.patch('follows', followId, { cadence: 'weekly' })
-      if (change === 'newer_consent')
-        await db.patch('follows', followId, { updatedAt: Date.now() })
-      if (change === 'no_follows') await db.delete('follows', followId)
-      if (change === 'missing_marker')
-        await db.patch('emailSubscribers', subscriberId, {
-          addressHash: 'a'.repeat(64),
-        })
-      if (change === 'missing_suppression') {
-        const row = await db.query('pipelineHandoffSuppressions').first()
-        await db.delete('pipelineHandoffSuppressions', row!._id)
-      }
-    })
-    expect(await simulate(t, reserved.intentId!)).toMatchObject({
+    expect(reserved.state, name).toBe('planned')
+    const undo = await mutate()
+    expect(await simulate(t, reserved.intentId!), name).toMatchObject({
       state: 'cancelled',
       count: 0,
     })
-    expect((await t.mutation(handoff.plan, args)).count).toBe(0)
+    expect((await t.mutation(handoff.plan, args)).count, name).toBe(0)
     expect(
       await t.run((ctx) => ctx.db.query('pipelineHandoffClaims').first()),
+      name,
     ).toBeNull()
-  },
-)
+    await undo()
+  }
+  const sup = (await t.run((c) => c.db.query('pipelineHandoffSuppressions').first()))!
+  const p = <T extends Parameters<typeof patchWithUndo>[1]>(
+    table: T,
+    id: Parameters<typeof patchWithUndo<T>>[2],
+    patch: Record<string, unknown>,
+  ) => () => patchWithUndo(t, table, id, patch)
+  const cases: Array<[string, () => Promise<() => Promise<unknown>>]> = [
+    ['pending', p('emailSubscribers', subscriberId, { state: 'pending' })],
+    ['unsubscribed', p('emailSubscribers', subscriberId, { state: 'unsubscribed' })],
+    ['unverified', p('emailSubscribers', subscriberId, { verifiedAt: undefined })],
+    ['leftover_unsubscribe', p('emailSubscribers', subscriberId, { unsubscribedAt: Date.now() })],
+    ['suppressed', async () => {
+      await t.mutation(handoff.setSuppression, { slot: 1, status: 'suppressed' })
+      return () => t.run((c) => c.db.patch('pipelineHandoffSuppressions', sup._id, { status: 'clear', checkedAt: sup.checkedAt }))
+    }],
+    ['unknown', async () => {
+      await t.mutation(handoff.setSuppression, { slot: 1, status: 'unknown' })
+      return () => t.run((c) => c.db.patch('pipelineHandoffSuppressions', sup._id, { status: 'clear', checkedAt: sup.checkedAt }))
+    }],
+    ['duplicate_account', async () => {
+      const dupId = await t.run((c) => c.db.insert('emailSubscribers', { ...account, addressHash: fixtureMarker(1) }))
+      return () => t.run((c) => c.db.delete('emailSubscribers', dupId))
+    }],
+    ['duplicate_follow', async () => {
+      const dupId = await follow(matterKey)
+      return () => t.run((c) => c.db.delete('follows', dupId))
+    }],
+    ['wrong_changes', p('follows', followId, { changes: ['date'] })],
+    ['wrong_cadence', p('follows', followId, { cadence: 'weekly' })],
+    ['newer_consent', p('follows', followId, { updatedAt: Date.now() + 1000 })],
+    ['missing_marker', p('emailSubscribers', subscriberId, { addressHash: 'a'.repeat(64) })],
+    ['missing_suppression', async () => {
+      await t.run((c) => c.db.delete('pipelineHandoffSuppressions', sup._id))
+      return () => t.run((c) => c.db.insert('pipelineHandoffSuppressions', { slot: sup.slot, subscriberId: sup.subscriberId, status: sup.status, checkedAt: sup.checkedAt }))
+    }],
+    ['no_follows', async () => {
+      await t.run((c) => c.db.delete('follows', followId))
+      return async () => {}
+    }],
+  ]
+  for (const [name, mutate] of cases) await verifyCancelled(name, mutate)
+})
 
 test('one Chicago Monday edition holds its whole batch. An edited choice releases every unsent key', async () => {
   const { t, args, follow } = await reader()
@@ -575,74 +446,12 @@ test('the caller cannot hide a missing peer, old post or conflicting version of 
     ).toBe(0)
 })
 
-async function legacy(t: Harness, row: Row, slug = 'old-vote') {
-  const receiptId = await t.run(async ({ db }) => {
-    const sourceId = await db.insert('sources', {
-      slug: 'lpsc',
-      name: 'Test board',
-      category: 'utility',
-      rootUrl: new URL(row.url).origin,
-      allowedHosts: [new URL(row.url).hostname],
-      adapterType: 'fixture',
-      jurisdictionSlug: 'louisiana',
-      cadenceHours: 24,
-      status: 'active',
-    })
-    const documentId = await db.insert('sourceDocuments', {
-      sourceId,
-      url: row.url,
-      title: 'Synthetic minutes',
-      contentHash: createHash('sha256').update(row.text).digest('hex'),
-      extractedText: row.text,
-      extractedTextTruncated: false,
-      publishedDate: '2026-12-21',
-      fetchedAt: Date.now(),
-      status: 'extracted',
-    })
-    return db.insert('receipts', {
-      ...row.receipt,
-      slug,
-      sourceId,
-      documentId,
-      publishedAt: Date.now(),
-      trackerIds: [],
-      filmedStatus: 'unfilmed',
-    })
+const legacy = (t: Harness, row: Row, slug = 'old-vote') =>
+  seedLegacyLinkedReceipt(t, row, {
+    slug,
+    reviewer: audit.reviewer,
+    reason: audit.reason,
   })
-  const link = async (event: Row) => {
-    const key = { generation: event.generation, receiptSlug: slug }
-    const original = await t.query(historyLegacy.byReceipt, key)
-    if (!original) throw new Error('No original claim.')
-    return t.mutation(historyLegacy.link, {
-      ...key,
-      ...audit,
-      evidenceId: event.evidence._id,
-      expectedDigest: original.digest,
-      passage: event.evidence.citations[1].quote,
-      legacyCitationIndex: 1,
-      claimKeys: original.unlinked,
-    })
-  }
-  const deliver = (
-    subscriberId: Id<'emailSubscribers'>,
-    status: 'sent' | 'queued' | 'failed',
-    week?: string,
-  ) =>
-    t.run((ctx) =>
-      ctx.db.insert('emailDeliveries', {
-        subscriberId,
-        status,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        receiptIds: [receiptId],
-        kind: week ? 'weekly_roundup' : 'instant_alert',
-        idempotencyKey: week
-          ? 'weekly:' + subscriberId + ':' + week
-          : 'instant:' + subscriberId + ':' + receiptId,
-      }),
-    )
-  return { receiptId, link, deliver }
-}
 
 test.each(['queued', 'sent', 'failed'] as const)(
   'an old %s intent requires complete agreement before either channel can proceed',

@@ -1,5 +1,4 @@
 // @vitest-environment node
-import { createHash } from 'node:crypto'
 import agentmailTest from '@agentmail/convex/test'
 import type { OutboundId } from '@agentmail/convex'
 import { convexTest } from 'convex-test'
@@ -12,16 +11,17 @@ import {
   hashAddress,
   createOpaqueToken,
 } from '../email/secrets'
-import { enforceHeatBand } from '../receipts/heat'
-import { reviewedFields } from '../receipts/pipeline'
-import { cleanDraft } from '../receipts/testDocument.fixture'
 import schema from '../schema'
 import { modules } from '../test.setup'
-import { activePermit, senderHash } from './liveDelivery'
+import { activePermit } from './liveDelivery'
 import { reviewVersion } from './reviewVersion'
+import {
+  patchWithUndo,
+  seedLegacyLinkedReceipt,
+  stageSyntheticMotion,
+} from './testHelpers.fixture'
 
-const { queue, archive, worker, results, release, releaseBuild, backfill } =
-  internal.pipeline
+const { queue, release, releaseBuild, backfill } = internal.pipeline
 const { dispatch, enqueue, advance, reconcile, hold } = internal.email.released
 const monday = Date.parse('2026-12-21T14:00:00Z')
 const liveFrom = monday - 10 * 60_000
@@ -88,153 +88,24 @@ afterEach(() => {
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
 })
-// File bytes and verdicts are synthetic. Let the worker, history evaluator,
-// and proof loader produce the actual keys, dates, evidence and changes.
-async function stage(
+const stage = (
   t: Harness,
   generationName: string,
-  n: number,
+  number: number,
   amount = 5_000_000,
   postedDay = '2026-12-21',
   upcoming = false,
-) {
-  const heading = 'RESOLUTION NO. 2026-' + n
-  const statement = upcoming
-    ? 'The board will vote on the school roof budget on December 22, 2026.'
-    : 'The board approved a $' +
-      amount.toLocaleString('en-US') +
-      ' budget for the school roof. The motion passed 4:1.'
-  const text =
-    heading +
-    '\nSchool facilities committee. The following item concerns the district budget.\n' +
-    statement
-  const url =
-    'https://lpsc.louisiana.gov/docs/test-only/' +
-    (upcoming ? 'agenda-' : 'minutes-') +
-    n +
-    '-' +
-    amount +
-    '.txt'
-  const document = {
-    title: upcoming ? 'Synthetic agenda' : 'Synthetic minutes',
-    url,
-    recordKind: upcoming ? ('agenda' as const) : ('minutes' as const),
+) =>
+  stageSyntheticMotion(t, {
+    generation: generationName,
+    number,
+    amount,
     postedDay,
-    meetingDay: upcoming ? '2026-12-22' : '2026-12-21',
-  }
-  const storageId = await t.run((ctx) => ctx.storage.store(new Blob([text])))
-  const raw = {
-    storageId,
-    digest: createHash('sha256').update(text).digest('hex'),
-    bytes: Buffer.byteLength(text),
-    contentType: 'text/plain',
-    finalUrl: url,
-  }
-  await t.mutation(queue.refresh, {
-    generation: generationName,
-    sourceSlug: 'lpsc',
+    upcoming,
+    via: 'discover',
+    heatScore: 60,
+    heatSignals: ['budget'],
   })
-  const discover = await t.mutation(queue.claimNext, {
-    generation: generationName,
-  })
-  if (!discover) throw new Error('Missing listing.')
-  await t.mutation(archive.discoverBatch, {
-    ...discover,
-    documents: [document],
-    last: true,
-    incomplete: false,
-  })
-  const fetchJob = await t.mutation(queue.claimNext, {
-    generation: generationName,
-  })
-  await t.mutation(archive.acceptFetch, { ...fetchJob!, raw })
-  const read = await t.mutation(queue.claimNext, { generation: generationName })
-  const readStage = await t.run(
-    async (ctx) => (await ctx.db.get('pipelineJobs', read!.jobId))?.stage,
-  )
-  expect(readStage).toBe('read')
-  await t.action(worker.process, read!)
-  const ticket = await t.mutation(queue.claimNext, {
-    generation: generationName,
-  })
-  const item = await t.run(async (ctx) => {
-    const job = await ctx.db.get('pipelineJobs', ticket!.jobId)
-    if (!job?.itemId || job.stage !== 'model')
-      throw new Error('Missing fixture job.')
-    return ctx.db.get('pipelineItems', job.itemId)
-  })
-  if (!item || !ticket) throw new Error('Missing staged evidence.')
-  const receipt = reviewedFields(
-    {
-      ...document,
-      sourceName: 'Synthetic board',
-      text: item.evidence,
-      jurisdictionSlug: 'louisiana',
-    },
-    cleanDraft({
-      status: upcoming ? 'upcoming_vote' : 'approved',
-      headline: statement,
-      plainEnglishSummary: statement,
-      tldrBullets: [statement],
-      moneyImpact: upcoming
-        ? { summary: 'No amount stated.', amountUsd: null }
-        : { summary: statement, amountUsd: amount },
-      whoIsAffected: null,
-      nextDeadline: { date: upcoming ? '2026-12-22' : null, action: null },
-      citations: [{ quote: heading }, { quote: statement }],
-      heatSignals: ['budget'],
-      heatReason: 'Roof budget.',
-    }),
-    'gemini-4-neon',
-    {
-      reviewModel: 'meta/muse-ember-1.1',
-      decision: {
-        reviewState: 'verified',
-        reviewNotes: 'Fixture verdict.',
-        heat: enforceHeatBand(60, ['budget']),
-      },
-    },
-  )
-  expect(
-    await t.mutation(results.accept, {
-      ...ticket,
-      result: {
-        verified: [receipt],
-        flagged: [],
-        disposition: 'verified',
-        reason: 'Synthetic fixture.',
-        fingerprint: item.fingerprint,
-      },
-    }),
-  ).toBe(true)
-  const draft = await t.run((ctx) =>
-    ctx.db
-      .query('pipelineDrafts')
-      .withIndex('by_itemId', (q) => q.eq('itemId', item._id))
-      .unique(),
-  )
-  const evidence = await t.run((ctx) =>
-    ctx.db
-      .query('historyEvidence')
-      .withIndex('by_generation_and_itemKey', (q) =>
-        q.eq('generation', generationName).eq('itemKey', item.itemKey),
-      )
-      .unique(),
-  )
-  if (!draft?.eventKey || !draft.matterKey || !evidence)
-    throw new Error('Missing reviewed proof.')
-  return {
-    draftId: draft._id,
-    jobId: ticket.jobId,
-    matterKey: draft.matterKey,
-    eventKey: draft.eventKey,
-    generation: generationName,
-    evidence,
-    receipt,
-    text,
-    url,
-  }
-}
 
 // Supply only the synthetic release review and read transition. Building
 // the publication, matching the independent shadow, permit approval and
@@ -332,9 +203,7 @@ async function publish(
       commit: 'd'.repeat(40),
     })
   })
-  vi.stubEnv('PIPELINE_RELEASE_SHA256', hash)
   const args = { generation: book, epoch, shadow, liveFrom, reason }
-  vi.stubEnv('PIPELINE_DELIVERY_SHA256', await senderHash(args, hash))
   await t.mutation(release.resumeReleased, args)
 }
 
@@ -455,21 +324,24 @@ test('one approved live update survives retries, overlaps and a second Monday ca
   expect(reader?.state).toBe('unsubscribed')
 })
 
-test.each([
-  'PIPELINE_DELIVERY_SHA256',
-  'PIPELINE_RELEASE_SHA256',
-  'CONVEX_SITE_URL',
-  'CONVEX_CLOUD_URL',
-  'PUBLIC_SITE_URL',
-  'AGENTMAIL_WEBHOOK_SECRET',
-  'AGENTMAIL_UPDATES_INBOX_ID',
-  'EMAIL_ADDRESS_HMAC_KEY',
-  'EMAIL_ENCRYPTION_KEY',
-  'AGENTMAIL_API_KEY',
-])('disabled before consent without %s', async (key) => {
+test('disabled before consent when any required mail env var is missing', async () => {
   const { t } = await setup()
-  vi.stubEnv(key, '')
-  expect(await t.mutation(advance, instant)).toEqual({ state: 'off' })
+  const required = [
+    'CONVEX_SITE_URL',
+    'CONVEX_CLOUD_URL',
+    'PUBLIC_SITE_URL',
+    'AGENTMAIL_WEBHOOK_SECRET',
+    'AGENTMAIL_UPDATES_INBOX_ID',
+    'EMAIL_ADDRESS_HMAC_KEY',
+    'EMAIL_ENCRYPTION_KEY',
+    'AGENTMAIL_API_KEY',
+  ]
+  for (const key of required) {
+    const prev = process.env[key]
+    vi.stubEnv(key, '')
+    expect(await t.mutation(advance, instant), key).toEqual({ state: 'off' })
+    vi.stubEnv(key, prev ?? '')
+  }
   expect(mail.send).not.toHaveBeenCalled()
   expect(mail.status).not.toHaveBeenCalled()
 })
@@ -478,15 +350,10 @@ test('no backdating a cutoff through a pause or an intervening reader change', a
   const { t } = await setup()
   await t.mutation(release.pauseSender, { epoch: 4, reason })
   const args = { epoch: 5, generation, shadow, liveFrom, reason }
-  vi.stubEnv('PIPELINE_DELIVERY_SHA256', await senderHash(args, approved))
   await expect(t.mutation(release.resumeReleased, args)).rejects.toThrow(
     /cutoff/,
   )
   const fresh = { ...args, liveFrom: Date.now() }
-  await expect(t.mutation(release.resumeReleased, fresh)).rejects.toThrow(
-    /approved/,
-  )
-  vi.stubEnv('PIPELINE_DELIVERY_SHA256', await senderHash(fresh, approved))
   await t.mutation(release.resumeReleased, fresh)
   expect(await t.action(dispatch, instant)).toMatchObject({ queued: 0 })
   expect(mail.send).not.toHaveBeenCalled()
@@ -530,175 +397,198 @@ test('a component transaction failure leaves neither a sent key nor a rotated to
 test.each([
   'pause',
   'rollback',
-  'rehearsal',
-  'new audit',
-  'new inventory',
-  'stale',
-  'subscriber',
-  'unsubscribe',
-  'changed cadence',
-  'changed choice',
-  'removed follow',
-  'late edit',
   'suppression',
-  'changed address',
-  'digest',
-  'archived',
   'unpublished',
-  'hold',
-  'unread',
-  'partial listing',
-  'not yet posted',
-  'past import',
-  'context',
-  'sampling',
-  'changed copy',
-  'payment details',
-  'old unconfirmed mail',
-  'unmapped legacy',
-  'duplicate key',
-  'no approval',
-] as const)('handoff fails closed after %s', async (change) => {
-  const { t, subscriberId, followId, observed } = await setup()
+  'removed follow',
+] as const)('handoff fails closed after destructive %s', async (change) => {
+  const { t, subscriberId, followId } = await setup()
   const id = await plan(t)
   if (change === 'pause')
     await t.mutation(release.pauseSender, { epoch: 4, reason })
   else if (change === 'rollback')
     await t.mutation(release.rollback, { epoch: 4, generation, reason })
-  else if (change === 'stale') vi.setSystemTime(monday + 5 * 60_000)
-  else if (change === 'no approval')
-    vi.stubEnv('PIPELINE_DELIVERY_SHA256', undefined)
   else if (change === 'suppression') await t.mutation(hold, { subscriberId })
+  else if (change === 'removed follow')
+    await t.run((ctx) => ctx.db.delete('follows', followId))
   else
     await t.run(async (ctx) => {
       const row = await ctx.db.query('pipelinePublications').unique()
-      const pub = row!._id
-      const candidate = await ctx.db.get('pipelineDrafts', observed.draftId)
-      const versionId = candidate!.versionId
-      const releaseRow = await ctx.db
-        .query('pipelineReleases')
-        .withIndex('by_generation', (q) => q.eq('generation', generation))
-        .unique()
-      switch (change) {
-        case 'subscriber':
-          return ctx.db.patch('emailSubscribers', subscriberId, {
-            state: 'pending',
-          })
-        case 'unsubscribe':
-          return ctx.db.patch('emailSubscribers', subscriberId, {
-            state: 'unsubscribed',
-            unsubscribedAt: monday,
-          })
-        case 'changed cadence':
-          return ctx.db.patch('follows', followId, { cadence: 'weekly' })
-        case 'changed choice':
-          return ctx.db.patch('follows', followId, { changes: ['date'] })
-        case 'removed follow':
-          return ctx.db.delete('follows', followId)
-        case 'late edit':
-          return ctx.db.patch('follows', followId, { updatedAt: monday })
-        case 'changed address':
-          return ctx.db.patch('emailSubscribers', subscriberId, {
-            encryptedAddress: await encryptAddress('other@example.invalid'),
-          })
-        case 'digest':
-          return ctx.db.patch('pipelineVersions', versionId, {
-            digest: '1'.repeat(64),
-          })
-        case 'archived':
-          return ctx.db.patch('pipelinePublications', pub, {
-            decision: { ...row!.decision, archived: true },
-          })
-        case 'unpublished':
-          return ctx.db.delete('pipelinePublications', pub)
-        case 'hold':
-          return ctx.db.patch('pipelineDrafts', observed.draftId, {
-            displayHold: 'review',
-          })
-        case 'unread':
-          return ctx.db.patch('pipelineItems', candidate!.itemId, {
-            disposition: 'blocked',
-          })
-        case 'partial listing': {
-          const listing = await ctx.db
-            .query('pipelineListings')
-            .withIndex('by_generation_and_listingKey', (q) =>
-              q.eq('generation', shadow),
-            )
-            .first()
-          return ctx.db.patch('pipelineListings', listing!._id, {
-            lastProblem: 'incomplete',
-          })
-        }
-        case 'not yet posted':
-          return ctx.db.patch('pipelineVersions', versionId, {
-            postedDay: '2026-12-22',
-          })
-        case 'past import':
-          return ctx.db.patch('pipelineVersions', versionId, {
-            postedDay: '2026-12-19',
-          })
-        case 'context':
-          return ctx.db.patch('pipelineVersions', versionId, {
-            selection: 'context',
-          })
-        case 'sampling':
-          return ctx.db.patch('pipelineVersions', versionId, {
-            selection: 'outside',
-          })
-        case 'changed copy':
-          return ctx.db.patch('pipelinePublications', pub, {
-            headline: 'Changed after approval',
-          })
-        case 'payment details':
-          return ctx.db.patch('pipelinePublications', pub, {
-            recordText: 'Routing number: 000000000',
-          })
-        case 'new audit':
-          return ctx.db.patch('pipelineReleases', releaseRow!._id, {
-            auditVersion: 'changed',
-          })
-        case 'rehearsal':
-          return ctx.db.patch('pipelineReleases', releaseRow!._id, {
-            rehearsal: true,
-          })
-        case 'new inventory': {
-          const mark = await ctx.db
-            .query('pipelineWatermarks')
-            .withIndex('by_generation', (q) => q.eq('generation', shadow))
-            .unique()
-          return ctx.db.patch('pipelineWatermarks', mark!._id, { pass: 2 })
-        }
-        case 'old unconfirmed mail':
-        case 'unmapped legacy': {
-          await ctx.db.insert('emailDeliveries', {
-            subscriberId,
-            idempotencyKey: 'instant:unmapped',
-            kind: 'instant_alert',
-            receiptIds: [],
-            status: change === 'old unconfirmed mail' ? 'queued' : 'sent',
-            createdAt: monday,
-            updatedAt: monday,
-          })
-          return
-        }
-        case 'duplicate key': {
-          const c = await ctx.db.query('pipelineDeliveryCandidates').unique()
-          await ctx.db.insert('pipelineDeliveryClaims', {
-            subscriberId,
-            timing: 'instant',
-            key: JSON.stringify([c!.eventKey, c!.revision]),
-            outboxId: id,
-            createdAt: monday,
-          })
-          return
-        }
-      }
+      await ctx.db.delete('pipelinePublications', row!._id)
     })
   expect(await t.mutation(enqueue, tokens(id))).toBe(false)
   expect(mail.send).not.toHaveBeenCalled()
-  const box = await t.run((ctx) => ctx.db.get('pipelineDeliveryOutbox', id))
-  expect(box?.state).toBe('cancelled')
+  expect(
+    (await t.run((ctx) => ctx.db.get('pipelineDeliveryOutbox', id)))?.state,
+  ).toBe('cancelled')
+})
+
+test('handoff fails closed after any of 24 reversible permit, consent, proof or ledger changes', async () => {
+  const { t, subscriberId, followId, observed } = await setup()
+  const id = await plan(t)
+  const snapshot = await t.run(async (ctx) => {
+    const pub = (await ctx.db.query('pipelinePublications').unique())!
+    const draft = (await ctx.db.get('pipelineDrafts', observed.draftId))!
+    const version = (await ctx.db.get('pipelineVersions', draft.versionId))!
+    const item = (await ctx.db.get('pipelineItems', draft.itemId))!
+    const rel = (await ctx.db
+      .query('pipelineReleases')
+      .withIndex('by_generation', (q) => q.eq('generation', generation))
+      .unique())!
+    const listing = (await ctx.db
+      .query('pipelineListings')
+      .withIndex('by_generation_and_listingKey', (q) =>
+        q.eq('generation', shadow),
+      )
+      .first())!
+    const mark = (await ctx.db
+      .query('pipelineWatermarks')
+      .withIndex('by_generation', (q) => q.eq('generation', shadow))
+      .unique())!
+    const cand = (await ctx.db.query('pipelineDeliveryCandidates').unique())!
+    return { pub, version, item, rel, listing, mark, cand }
+  })
+  const p =
+    <T extends Parameters<typeof patchWithUndo>[1]>(
+      table: T,
+      rowId: Parameters<typeof patchWithUndo<T>>[2],
+      patch: Record<string, unknown>,
+    ) =>
+    () =>
+      patchWithUndo(t, table, rowId, patch)
+  const insertLegacy = (status: 'queued' | 'sent') => async () => {
+    const delId = await t.run((c) =>
+      c.db.insert('emailDeliveries', {
+        subscriberId,
+        idempotencyKey: 'instant:unmapped',
+        kind: 'instant_alert',
+        receiptIds: [],
+        status,
+        createdAt: monday,
+        updatedAt: monday,
+      }),
+    )
+    return () => t.run((c) => c.db.delete('emailDeliveries', delId))
+  }
+  const cases: Array<[string, () => Promise<() => Promise<unknown>>]> = [
+    [
+      'stale',
+      async () => {
+        vi.setSystemTime(monday + 5 * 60_000)
+        return async () => vi.setSystemTime(monday)
+      },
+    ],
+    [
+      'no mail key',
+      async () => {
+        const prev = process.env.AGENTMAIL_API_KEY
+        vi.stubEnv('AGENTMAIL_API_KEY', 'no-sends')
+        return async () => vi.stubEnv('AGENTMAIL_API_KEY', prev ?? '')
+      },
+    ],
+    ['subscriber', p('emailSubscribers', subscriberId, { state: 'pending' })],
+    [
+      'unsubscribe',
+      p('emailSubscribers', subscriberId, {
+        state: 'unsubscribed',
+        unsubscribedAt: monday,
+      }),
+    ],
+    ['changed cadence', p('follows', followId, { cadence: 'weekly' })],
+    ['changed choice', p('follows', followId, { changes: ['date'] })],
+    ['late edit', p('follows', followId, { updatedAt: monday })],
+    [
+      'changed address',
+      async () =>
+        patchWithUndo(t, 'emailSubscribers', subscriberId, {
+          encryptedAddress: await encryptAddress('other@example.invalid'),
+        }),
+    ],
+    [
+      'digest',
+      p('pipelineVersions', snapshot.version._id, { digest: '1'.repeat(64) }),
+    ],
+    [
+      'archived',
+      p('pipelinePublications', snapshot.pub._id, {
+        decision: { ...snapshot.pub.decision, archived: true },
+      }),
+    ],
+    ['hold', p('pipelineDrafts', observed.draftId, { displayHold: 'review' })],
+    [
+      'unread',
+      p('pipelineItems', snapshot.item._id, { disposition: 'blocked' }),
+    ],
+    [
+      'partial listing',
+      p('pipelineListings', snapshot.listing._id, {
+        lastProblem: 'incomplete',
+      }),
+    ],
+    [
+      'not yet posted',
+      p('pipelineVersions', snapshot.version._id, { postedDay: '2026-12-22' }),
+    ],
+    [
+      'past import',
+      p('pipelineVersions', snapshot.version._id, { postedDay: '2026-12-19' }),
+    ],
+    [
+      'context',
+      p('pipelineVersions', snapshot.version._id, { selection: 'context' }),
+    ],
+    [
+      'sampling',
+      p('pipelineVersions', snapshot.version._id, { selection: 'outside' }),
+    ],
+    [
+      'changed copy',
+      p('pipelinePublications', snapshot.pub._id, {
+        headline: 'Changed after approval',
+      }),
+    ],
+    [
+      'payment details',
+      p('pipelinePublications', snapshot.pub._id, {
+        recordText: 'Routing number: 000000000',
+      }),
+    ],
+    ['rehearsal', p('pipelineReleases', snapshot.rel._id, { rehearsal: true })],
+    ['new inventory', p('pipelineWatermarks', snapshot.mark._id, { pass: 2 })],
+    ['old unconfirmed mail', insertLegacy('queued')],
+    ['unmapped legacy', insertLegacy('sent')],
+    [
+      'duplicate key',
+      async () => {
+        const claimId = await t.run((c) =>
+          c.db.insert('pipelineDeliveryClaims', {
+            subscriberId,
+            timing: 'instant',
+            key: JSON.stringify([
+              snapshot.cand.eventKey,
+              snapshot.cand.revision,
+            ]),
+            outboxId: id,
+            createdAt: monday,
+          }),
+        )
+        return () =>
+          t.run((c) => c.db.delete('pipelineDeliveryClaims', claimId))
+      },
+    ],
+  ]
+  for (const [name, apply] of cases) {
+    const undo = await apply()
+    expect(await t.mutation(enqueue, tokens(id)), name).toBe(false)
+    expect(mail.send, name).not.toHaveBeenCalled()
+    expect(
+      (await t.run((ctx) => ctx.db.get('pipelineDeliveryOutbox', id)))?.state,
+      name,
+    ).toBe('cancelled')
+    await undo()
+    await t.run((ctx) =>
+      ctx.db.patch('pipelineDeliveryOutbox', id, { state: 'planned' }),
+    )
+  }
 })
 
 test.each(['bounced', 'complained', 'rejected', 'failed'] as const)(
@@ -770,80 +660,8 @@ test('stable claims follow the logical event into its next approved publication'
 })
 
 type Row = Awaited<ReturnType<typeof stage>>
-const historyLegacy = internal.pipeline.historyLegacy
-const audit = {
-  reviewer: 'test',
-  reason: 'Reviewed the synthetic stored motion.',
-  citationIndex: 1,
-}
-async function legacy(t: Harness, row: Row, slug = 'old-vote') {
-  const receiptId = await t.run(async ({ db }) => {
-    const sourceId = await db.insert('sources', {
-      slug: 'lpsc',
-      name: 'Test board',
-      category: 'utility',
-      rootUrl: new URL(row.url).origin,
-      allowedHosts: [new URL(row.url).hostname],
-      adapterType: 'fixture',
-      jurisdictionSlug: 'louisiana',
-      cadenceHours: 24,
-      status: 'active',
-    })
-    const documentId = await db.insert('sourceDocuments', {
-      sourceId,
-      url: row.url,
-      title: 'Synthetic minutes',
-      contentHash: createHash('sha256').update(row.text).digest('hex'),
-      extractedText: row.text,
-      extractedTextTruncated: false,
-      publishedDate: '2026-12-21',
-      fetchedAt: Date.now(),
-      status: 'extracted',
-    })
-    return db.insert('receipts', {
-      ...row.receipt,
-      slug,
-      sourceId,
-      documentId,
-      publishedAt: Date.now(),
-      trackerIds: [],
-      filmedStatus: 'unfilmed',
-    })
-  })
-  const link = async (event: Row) => {
-    const key = { generation: event.generation, receiptSlug: slug }
-    const original = await t.query(historyLegacy.byReceipt, key)
-    if (!original) throw new Error('No original claim.')
-    return t.mutation(historyLegacy.link, {
-      ...key,
-      ...audit,
-      evidenceId: event.evidence._id,
-      expectedDigest: original.digest,
-      passage: event.evidence.citations[1].quote,
-      legacyCitationIndex: 1,
-      claimKeys: original.unlinked,
-    })
-  }
-  const deliver = (
-    subscriberId: Id<'emailSubscribers'>,
-    status: 'sent' | 'queued' | 'failed',
-    week?: string,
-  ) =>
-    t.run((ctx) =>
-      ctx.db.insert('emailDeliveries', {
-        subscriberId,
-        status,
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        receiptIds: [receiptId],
-        kind: week ? 'weekly_roundup' : 'instant_alert',
-        idempotencyKey: week
-          ? 'weekly:' + subscriberId + ':' + week
-          : 'instant:' + subscriberId + ':' + receiptId,
-      }),
-    )
-  return { receiptId, link, deliver }
-}
+const legacy = (t: Harness, row: Row, slug = 'old-vote') =>
+  seedLegacyLinkedReceipt(t, row, { slug })
 
 test('AgentMail accepts exactly one real component job, with dispatch blocked before transport', async () => {
   const { t } = await setup()
@@ -1009,4 +827,661 @@ test('pending acknowledgements and a recent instant alert both prevent unsafe le
   vi.setSystemTime(monday + 8 * 86_400_000)
   expect((await resume()).sender).toBe('legacy')
   expect(mail.send).toHaveBeenCalledTimes(1)
+})
+
+async function prepareUpdates(withBaseNotice = false) {
+  const t = scratch()
+  const publisher = 'publishing'
+  await bookStart(t, shadow)
+  await bookStart(t, generation)
+  vi.stubEnv('PIPELINE_SHADOW_ENABLED', 'true')
+  await t.mutation(queue.start, {
+    generation: publisher,
+    mode: 'shadow',
+    sourceSlugs: ['lpsc'],
+  })
+  // Consume the synthetic worker tickets ourselves. Only run the
+  // automatic publisher between fixture inserts.
+  const scheduled = (automatic: boolean) =>
+    t.mutation(queue.setState, {
+      generation: publisher,
+      state: 'running',
+      automatic,
+    })
+  const mark = await t.mutation(backfill.begin, { generation: publisher })
+  await t.mutation(backfill.advance, { generation: publisher, pass: 1 })
+  for (const name of [generation, publisher, shadow]) await stage(t, name, 9100)
+  await t.mutation(queue.setState, { generation, state: 'sealed' })
+  vi.setSystemTime(liveFrom)
+  await publish(t, generation, approved, 1)
+  if (withBaseNotice) {
+    await bookStart(t, 'renewed')
+    await stage(t, 'renewed', 9113, 5000000, '2026-12-21', true)
+    await t.mutation(queue.setState, { generation: 'renewed', state: 'sealed' })
+    await publish(t, 'renewed', 'd'.repeat(64), 3, generation)
+  }
+  const activeName = withBaseNotice ? 'renewed' : generation
+  await scheduled(true)
+  const grant = { publisher, since: liveFrom, through: mark.through, pass: 1 }
+  const { updates } = internal.pipeline
+  vi.stubEnv('PIPELINE_SHADOW_ENABLED', 'true')
+  await t.mutation(updates.enable, {
+    generation: activeName,
+    publisher,
+    since: liveFrom,
+  })
+  const approval = (
+    await t.query(releaseBuild.status, { generation: activeName })
+  )!.updates!.approval
+  return { t, publisher, scheduled, updates, grant, approval }
+}
+
+test('approved monitors keep the site and alerts current across instant sweeps, without a new release', async () => {
+  const { t, publisher, scheduled, updates } = await prepareUpdates()
+  // A sweep before the first record must not permanently close the edition.
+  expect(await t.action(dispatch, instant)).toMatchObject({ queued: 0 })
+  vi.setSystemTime(monday)
+  await scheduled(false)
+  const notice = await stage(t, publisher, 9108, 5000000, '2026-12-21', true)
+  await scheduled(true)
+  const slug = 'decision-' + notice.matterKey
+  const bySlug = () => t.query(api.receipts.public.bySlug, { slug })
+  expect(await bySlug()).toBeNull()
+  expect(await t.mutation(updates.tick, {})).toBe(1)
+  expect((await bySlug())?.status).toBe('upcoming_vote')
+  expect(await t.mutation(updates.tick, {})).toBe(0)
+  // A follow made after release gets the next result only.
+  await audience(t, notice.matterKey, 5, monday)
+  vi.setSystemTime(monday + 16 * 60_000)
+  await scheduled(false)
+  const result = await stage(t, publisher, 9108)
+  await scheduled(true)
+  expect(result.matterKey).toBe(notice.matterKey)
+  expect(await t.mutation(updates.tick, {})).toBe(1)
+  expect(await bySlug()).toMatchObject({
+    status: 'approved',
+    history: [{ eventKey: notice.eventKey }],
+  })
+  expect(await t.query(internal.ask.receiptContext, { slug })).toMatchObject({
+    receipt: { headline: result.receipt.headline },
+  })
+  const hits = await t.query(api.receipts.public.search, {
+    text: 'school roof',
+  })
+  expect(hits.map((r) => r.slug)).toEqual([slug])
+  expect(await t.action(dispatch, instant)).toMatchObject({ queued: 0 })
+  await stage(t, shadow, 9108)
+  vi.setSystemTime(monday + 32 * 60_000)
+  expect(await t.action(dispatch, instant)).toMatchObject({ queued: 1 })
+  vi.setSystemTime(monday + 48 * 60_000)
+  expect(await t.action(dispatch, instant)).toMatchObject({ queued: 0 })
+  expect(mail.send).toHaveBeenCalledTimes(1)
+  expect(await t.query(release.current, {})).toMatchObject({
+    generation,
+    epoch: 2,
+  })
+  vi.setSystemTime(monday + 31 * 86400000)
+  expect(await t.mutation(updates.tick, {})).toBe(0)
+  expect((await bySlug())?.decision?.archived).toBe(true)
+  expect(
+    await t.query(api.receipts.public.search, { text: 'school roof' }),
+  ).toHaveLength(0)
+  await t.mutation(release.rollback, { generation, epoch: 2, reason })
+  expect(await t.mutation(updates.tick, {})).toBe(0)
+  expect((await bySlug())?.decision?.archived).toBe(true)
+})
+
+async function latestUpdateFixture() {
+  const { t, publisher, scheduled, updates } = await prepareUpdates()
+  const status = () => t.query(releaseBuild.status, { generation })
+  const initial = await status()
+  vi.setSystemTime(monday)
+  await scheduled(false)
+  const notice = await stage(t, publisher, 9108, 5000000, '2026-12-21', true)
+  await scheduled(true)
+  expect(await t.mutation(updates.tick, {})).toBe(1)
+  const { matterKey } = notice
+  const slug = 'decision-' + matterKey
+  const bySlug = () => t.query(api.receipts.public.bySlug, { slug })
+  const latest = () =>
+    t.run((ctx) =>
+      ctx.db
+        .query('pipelinePublications')
+        .withIndex('by_generation_and_matterKey', (q) =>
+          q.eq('generation', generation).eq('matterKey', matterKey),
+        )
+        .unique(),
+    )
+  const first = (await latest())!
+  const beforeResult = await status()
+  vi.setSystemTime(monday + 16 * 60_000)
+  await scheduled(false)
+  const result = await stage(t, publisher, 9108)
+  await scheduled(true)
+  expect(await t.mutation(updates.tick, {})).toBe(1)
+  const current = (await latest())!
+  expect(current.update?.prior).toBe(first._id)
+  const revert = (publicationId: Id<'pipelinePublications'>) =>
+    t.mutation(internal.pipeline.revertUpdate.revert, {
+      generation,
+      publicationId,
+      reviewer: 'Fixture',
+      reason,
+    })
+  return {
+    t,
+    status,
+    initial,
+    beforeResult,
+    first,
+    current,
+    result,
+    bySlug,
+    latest,
+    slug,
+    revert,
+    updates,
+  }
+}
+
+test('undo only the current update, restore its exact predecessor and never republish the withdrawn event', async () => {
+  const {
+    t,
+    status,
+    initial,
+    beforeResult,
+    first,
+    current,
+    result,
+    bySlug,
+    latest,
+    slug,
+    revert,
+    updates,
+  } = await latestUpdateFixture()
+  await expect(revert(first._id)).rejects.toThrow('latest automatic update')
+  await expect(
+    t.mutation(internal.pipeline.revertUpdate.revert, {
+      generation: 'wrong',
+      publicationId: current._id,
+      reviewer: 'Fixture',
+      reason,
+    }),
+  ).rejects.toThrow('active release')
+  expect(await revert(current._id)).toBe(first._id)
+  await expect(revert(current._id)).rejects.toThrow('latest automatic update')
+  const restored = (await latest())!
+  expect(restored).toMatchObject({
+    _id: first._id,
+    eventKey: first.eventKey,
+    withdrawnAt: Date.now(),
+    generation,
+  })
+  expect(restored.decision.nextCheck).toBeUndefined()
+  expect(restored.refreshOn).toBeDefined()
+  expect(await bySlug()).toMatchObject({ status: 'upcoming_vote' })
+  expect(JSON.stringify(await bySlug())).not.toContain(result.eventKey)
+  expect(await t.query(internal.ask.receiptContext, { slug })).toMatchObject({
+    receipt: { headline: first.headline },
+  })
+  expect(await status()).toMatchObject({
+    visible: beforeResult!.visible,
+    archived: beforeResult!.archived,
+    overview: beforeResult!.overview,
+    channelCount: beforeResult!.channelCount,
+    sourceSlugs: beforeResult!.sourceSlugs,
+    updates: beforeResult!.updates,
+  })
+  expect((await status())!.updateDigest).not.toBe(beforeResult!.updateDigest)
+  await t.run(async (ctx) => {
+    const removed = await ctx.db.get('pipelinePublications', current._id)
+    expect(removed).toMatchObject({
+      generation: '~' + current._id,
+      recordText: current.recordText,
+      citations: current.citations,
+    })
+    expect(await ctx.db.query('pipelineUpdateReverts').unique()).toMatchObject({
+      generation,
+      publicationId: current._id,
+      restoredId: first._id,
+      reason,
+      reviewer: 'Fixture',
+      at: Date.now(),
+    })
+    await ctx.db.patch('pipelineDrafts', result.draftId, {
+      updateDueAt: Date.now(),
+    })
+  })
+  expect(await t.mutation(updates.tick, {})).toBe(0)
+  expect((await latest())?._id).toBe(first._id)
+  // The prior answer was itself an automatic addition. With no predecessor
+  // the rollback must remove it entirely, even while publishing is paused.
+  await t.mutation(updates.pause, { generation })
+  expect(await revert(first._id)).toBeNull()
+  expect(await bySlug()).toBeNull()
+  expect(await t.query(internal.ask.receiptContext, { slug })).toBeNull()
+  expect(await status()).toMatchObject({
+    visible: initial!.visible,
+    archived: initial!.archived,
+    channelCount: initial!.channelCount,
+    overview: initial!.overview,
+  })
+  expect(mail.send).not.toHaveBeenCalled()
+})
+
+test('restoring an expired answer keeps its link and leaves it out of the feed', async () => {
+  const {
+    t,
+    status,
+    initial,
+    first,
+    current,
+    bySlug,
+    latest,
+    revert,
+    updates,
+  } = await latestUpdateFixture()
+  vi.setSystemTime(monday + 31 * 86400000)
+  await t.mutation(updates.tick, {})
+  expect(await revert(current._id)).toBe(first._id)
+  expect((await bySlug())?.decision?.archived).toBe(true)
+  const restored = await latest()
+  expect(restored?.refreshOn).toBeUndefined()
+  expect(restored?.decision.nextCheck).toBeUndefined()
+  expect(await status()).toMatchObject({
+    visible: initial!.visible,
+    archived: initial!.archived + 1,
+    channelCount: initial!.channelCount,
+  })
+  expect(
+    await t.query(api.receipts.public.search, { text: 'school roof' }),
+  ).toEqual([])
+})
+
+test('a result accepted three hours after verification reaches a previously consenting reader once', async () => {
+  const { t, publisher, scheduled, updates } = await prepareUpdates()
+  vi.setSystemTime(monday)
+  await scheduled(false)
+  const result = await stage(t, publisher, 9111)
+  await stage(t, shadow, 9111)
+  await audience(t, result.matterKey)
+  await scheduled(true)
+  vi.setSystemTime(monday + 3 * 3600000)
+  expect(await t.mutation(updates.tick, {})).toBe(1)
+  expect(await t.action(dispatch, instant)).toMatchObject({ queued: 1 })
+  vi.setSystemTime(monday + 3 * 3600000 + 16 * 60000)
+  expect(await t.action(dispatch, instant)).toMatchObject({ queued: 0 })
+  expect(mail.send).toHaveBeenCalledTimes(1)
+})
+
+test('a held sibling does not block a complete result and a later tally dispute removes the old answer', async () => {
+  const { t, publisher, scheduled, updates, approval, grant } =
+    await prepareUpdates()
+  vi.setSystemTime(monday)
+  await scheduled(false)
+  const result = await stage(t, publisher, 9112)
+  const slug = 'decision-' + result.matterKey
+  const bySlug = () => t.query(api.receipts.public.bySlug, { slug })
+  await scheduled(true)
+  await t.run(async (ctx) => {
+    const listing = await ctx.db
+      .query('pipelineListings')
+      .withIndex('by_generation_and_listingKey', (q) =>
+        q.eq('generation', publisher).eq('listingKey', 'lpsc:0'),
+      )
+      .unique()
+    await ctx.db.patch('pipelineListings', listing!._id, {
+      lastProblem: 'incomplete_review',
+      lastCompleteAt: liveFrom - 60000,
+    })
+    await ctx.db.patch('pipelineScans', listing!.latestScanId!, { held: 1 })
+  })
+  await t.mutation(updates.pause, { generation, approval })
+  expect(await t.mutation(updates.tick, {})).toBe(0)
+  await t.mutation(updates.enable, { generation, ...grant, approval })
+  expect(await t.mutation(updates.tick, {})).toBe(1)
+  expect((await bySlug())?.decision?.archived).toBe(false)
+  vi.setSystemTime(monday + 60_000)
+  await scheduled(false)
+  const dispute = await stage(t, publisher, 9112, 6_000_000)
+  expect(dispute.matterKey).toBe(result.matterKey)
+  await scheduled(true)
+  expect(await t.mutation(updates.tick, {})).toBe(0)
+  expect((await bySlug())?.decision).toMatchObject({
+    archived: true,
+    underReview: true,
+  })
+  expect(await t.query(internal.ask.receiptContext, { slug })).toBeNull()
+  expect(
+    await t.query(api.receipts.public.search, { text: 'school roof' }),
+  ).toHaveLength(0)
+  expect(mail.send).not.toHaveBeenCalled()
+})
+
+test('a withdrawn publication cancels its pending alert before enqueue', async () => {
+  const { t, first, current, revert } = await latestUpdateFixture()
+  await audience(t, current.matterKey, 5, monday)
+  await stage(t, shadow, 9108)
+  vi.setSystemTime(monday + 32 * 60_000)
+  const id = await plan(t)
+  expect(await revert(current._id)).toBe(first._id)
+  expect(await t.mutation(enqueue, tokens(id))).toBe(false)
+  vi.setSystemTime(monday + 48 * 60_000)
+  expect(await t.action(dispatch, instant)).toMatchObject({ queued: 0 })
+  expect(await t.action(dispatch, weekly)).toMatchObject({ queued: 0 })
+  expect(mail.send).not.toHaveBeenCalled()
+})
+
+test('a missing prior placement aborts rollback without partially removing the current answer', async () => {
+  const { t, first, current, latest, status, revert } =
+    await latestUpdateFixture()
+  const before = await status()
+  await t.run(async (ctx) => {
+    const hits = await ctx.db
+      .query('pipelinePlacements')
+      .withIndex('by_generation_and_publicationId', (q) =>
+        q.eq('generation', '~' + first._id).eq('publicationId', first._id),
+      )
+      .take(101)
+    const all = hits.find((hit) => hit.channel === 'all')!
+    await ctx.db.patch('pipelinePlacements', all._id, { generation: 'missing' })
+  })
+  await expect(revert(current._id)).rejects.toThrow('incomplete placement')
+  expect(await latest()).toEqual(current)
+  expect(await status()).toEqual(before)
+  expect(
+    await t.run((ctx) => ctx.db.query('pipelineUpdateReverts').first()),
+  ).toBeNull()
+})
+
+test('removing an introduced question masks older shared links only for this release', async () => {
+  const { t, first, current, revert, bySlug, status } =
+    await latestUpdateFixture()
+  const {
+    _id: releaseId,
+    _creationTime: created,
+    ...record
+  } = (await status())!
+  const { _id: firstId, _creationTime: published, ...publication } = first
+  expect(releaseId).toBeDefined()
+  expect(created).toBeLessThanOrEqual(published)
+  const priorId = await t.run(async (ctx) => {
+    const older = 'an-earlier-release'
+    await ctx.db.insert('pipelineReleases', {
+      ...record,
+      generation: older,
+      state: 'retained',
+    })
+    return ctx.db.insert('pipelinePublications', {
+      ...publication,
+      generation: older,
+    })
+  })
+  await revert(current._id)
+  await revert(firstId)
+  expect(await bySlug()).toBeNull()
+  await t.mutation(release.rollback, { generation, epoch: 2, reason })
+  expect(await bySlug()).toMatchObject({
+    _id: priorId,
+    decision: { archived: true },
+  })
+})
+
+test('a sealed notice, changed meeting date and vote keep one question across a release change', async () => {
+  const { t, publisher, scheduled, updates } = await prepareUpdates(true)
+  vi.setSystemTime(monday)
+  await scheduled(false)
+  const changed = await stageSyntheticMotion(t, {
+    generation: publisher,
+    number: 9113,
+    status: 'proposed',
+    statement:
+      'The board deferred the school roof budget vote to December 23, 2026.',
+    meetingDay: '2026-12-21',
+    deadline: '2026-12-23',
+    via: 'discover',
+    url: 'https://lpsc.louisiana.gov/docs/test-only/deferral9113.txt',
+  })
+  const slug = 'decision-' + changed.matterKey
+  const current = () => t.query(api.receipts.public.bySlug, { slug })
+  expect((await current())?.nextDeadline.date).toBe('2026-12-22')
+  await scheduled(true)
+  expect(await t.mutation(updates.tick, {})).toBe(1)
+  expect((await current())?.nextDeadline.date).toBe('2026-12-23')
+  await audience(t, changed.matterKey, 8, monday)
+  vi.setSystemTime(monday + 2 * 86400000)
+  await scheduled(false)
+  for (const name of [publisher, shadow])
+    await stageSyntheticMotion(t, {
+      generation: name,
+      number: 9113,
+      meetingDay: '2026-12-23',
+      postedDay: '2026-12-23',
+      via: 'discover',
+    })
+  await scheduled(true)
+  expect(await t.mutation(updates.tick, {})).toBe(1)
+  expect(await current()).toMatchObject({
+    status: 'approved',
+    history: [{ eventKey: changed.eventKey }, { action: 'scheduled' }],
+  })
+  expect(await t.query(internal.ask.receiptContext, { slug })).not.toBeNull()
+  expect(
+    (await t.query(api.receipts.public.search, { text: 'school roof' })).map(
+      (r) => r.slug,
+    ),
+  ).toEqual([slug])
+  expect(await t.action(dispatch, instant)).toMatchObject({ queued: 1 })
+  expect(mail.send).toHaveBeenCalledTimes(1)
+})
+
+test('one continuous shadow worker publishes updates and delivers alerts without watermarks or SHA-256 env vars', async () => {
+  const t = scratch()
+  vi.stubEnv('PIPELINE_SHADOW_ENABLED', 'true')
+  await t.mutation(queue.start, {
+    generation: shadow,
+    mode: 'shadow',
+    sourceSlugs: ['lpsc'],
+  })
+  await stage(t, shadow, 9100)
+  await bookStart(t, generation)
+  await stage(t, generation, 9100)
+  await t.mutation(queue.setState, { generation, state: 'sealed' })
+  vi.setSystemTime(liveFrom)
+  const now = Date.now()
+  await t.run(async (ctx) => {
+    await ctx.db.insert('pipelineReleases', {
+      generation,
+      state: 'active',
+      rehearsal: false,
+      phase: 'done',
+      day: '2026-12-21',
+      startedAt: now,
+      finishedAt: now,
+      activatedAt: now,
+      cursor: null,
+      problems: [],
+      through: now,
+      channelCount: 0,
+      assessed: 0,
+      claims: 0,
+      unresolved: 1,
+      scanned: 0,
+      visible: 1,
+      archived: 0,
+      skipped: 0,
+      digest: approved,
+      sourceSlugs: [],
+      overview: {
+        sources: 0,
+        places: [],
+        trackers: [],
+        cells: [],
+        capped: false,
+      },
+    })
+    await ctx.db.insert('pipelineSwitch', {
+      key: 'read',
+      sender: 'paused',
+      epoch: 1,
+      generation,
+      changedAt: now,
+    })
+    await ctx.db.insert('pipelineSwitchHistory', {
+      epoch: 1,
+      action: 'activate',
+      sender: 'paused',
+      at: now,
+      to: generation,
+      reason,
+      reviewHash: approved,
+    })
+  })
+  await t.mutation(release.resumeReleased, {
+    generation,
+    epoch: 1,
+    shadow,
+    liveFrom,
+    reason,
+  })
+  const scheduled = (automatic: boolean) =>
+    t.mutation(queue.setState, {
+      generation: shadow,
+      state: 'running',
+      automatic,
+    })
+  await scheduled(true)
+  const { updates } = internal.pipeline
+  await t.mutation(updates.enable, {
+    generation,
+    publisher: shadow,
+    since: liveFrom,
+  })
+  vi.setSystemTime(monday)
+  await scheduled(false)
+  const notice = await stage(t, shadow, 9120, 5_000_000, '2026-12-21', true)
+  await scheduled(true)
+  expect(await t.mutation(updates.tick, {})).toBe(1)
+  await audience(t, notice.matterKey, 9, monday)
+  vi.setSystemTime(monday + 16 * 60_000)
+  await scheduled(false)
+  const result = await stage(t, shadow, 9120)
+  await scheduled(true)
+  // Allow scheduler jitter up to 2x listing interval before deferring.
+  const listing = await t.run((ctx) =>
+    ctx.db
+      .query('pipelineListings')
+      .withIndex('by_generation_and_listingKey', (q) =>
+        q.eq('generation', shadow).eq('listingKey', 'lpsc:0'),
+      )
+      .unique(),
+  )
+  vi.setSystemTime(
+    listing!.lastSuccessAt! + Math.floor(1.5 * listing!.intervalMs),
+  )
+  expect(await t.mutation(updates.tick, {})).toBe(1)
+  expect(
+    await t.query(api.receipts.public.bySlug, {
+      slug: 'decision-' + result.matterKey,
+    }),
+  ).toMatchObject({ status: 'approved' })
+  expect(await t.action(dispatch, instant)).toMatchObject({ queued: 1 })
+  expect(await t.action(dispatch, instant)).toMatchObject({ queued: 0 })
+  expect(mail.send).toHaveBeenCalledTimes(1)
+  await expect(
+    t.mutation(updates.pause, { generation, approval: 'wrong' }),
+  ).rejects.toThrow(/active publisher/)
+  await t.mutation(updates.pause, { generation })
+  expect(
+    (await t.query(releaseBuild.status, { generation }))?.updates,
+  ).toBeUndefined()
+})
+
+test('unmapped pre-v2 deliveries do not hold subscribers while preserving weekly dedup and bounce holds', async () => {
+  const { t, book, subscriberId } = await setup()
+  const prevWeekSubscriber = await audience(t, book.matterKey, 2)
+  const sameWeekSubscriber = await audience(t, book.matterKey, 3)
+  const bouncedSubscriber = await audience(t, book.matterKey, 4)
+  const failedSubscriber = await audience(t, book.matterKey, 5)
+  const { receiptId } = await legacy(t, book, 'unmapped-legacy-receipt')
+  await t.run(async (ctx) => {
+    // Subscriber 1: unmapped pre-v2 instant_alert -> must still get v2 instant + weekly.
+    await ctx.db.insert('emailDeliveries', {
+      subscriberId,
+      idempotencyKey: 'instant:' + subscriberId + ':' + receiptId,
+      kind: 'instant_alert',
+      receiptIds: [receiptId],
+      status: 'sent',
+      createdAt: liveFrom,
+      updatedAt: liveFrom,
+    })
+    // Subscriber 2: unmapped pre-v2 weekly_roundup from prior Monday -> must get both instant + this Monday weekly.
+    await ctx.db.insert('emailDeliveries', {
+      subscriberId: prevWeekSubscriber.subscriberId,
+      idempotencyKey:
+        'weekly:' + prevWeekSubscriber.subscriberId + ':2026-12-14',
+      kind: 'weekly_roundup',
+      receiptIds: [receiptId],
+      status: 'sent',
+      createdAt: liveFrom,
+      updatedAt: liveFrom,
+    })
+    // Subscriber 3: unmapped pre-v2 weekly_roundup from THIS Monday -> gets instant, must NOT double-send weekly.
+    await ctx.db.insert('emailDeliveries', {
+      subscriberId: sameWeekSubscriber.subscriberId,
+      idempotencyKey:
+        'weekly:' + sameWeekSubscriber.subscriberId + ':2026-12-21',
+      kind: 'weekly_roundup',
+      receiptIds: [receiptId],
+      status: 'sent',
+      createdAt: monday,
+      updatedAt: monday,
+    })
+    // Subscriber 4: pre-v2 instant_alert that bounced -> must be suppressed.
+    await ctx.db.insert('emailDeliveries', {
+      subscriberId: bouncedSubscriber.subscriberId,
+      idempotencyKey:
+        'instant:' + bouncedSubscriber.subscriberId + ':' + receiptId,
+      kind: 'instant_alert',
+      receiptIds: [receiptId],
+      status: 'sent',
+      outboundId: 'bounced-outbound',
+      createdAt: liveFrom,
+      updatedAt: liveFrom,
+    })
+    // Subscriber 5: pre-v2 instant_alert that failed -> must be suppressed.
+    await ctx.db.insert('emailDeliveries', {
+      subscriberId: failedSubscriber.subscriberId,
+      idempotencyKey:
+        'instant:' + failedSubscriber.subscriberId + ':' + receiptId,
+      kind: 'instant_alert',
+      receiptIds: [receiptId],
+      status: 'failed',
+      createdAt: liveFrom,
+      updatedAt: liveFrom,
+    })
+  })
+  mail.status.mockImplementation(async (_ctx, id) =>
+    id === ('bounced-outbound' as OutboundId)
+      ? mockStatus('bounced')
+      : mockStatus('delivered'),
+  )
+  expect(await t.action(dispatch, instant)).toMatchObject({ queued: 3 })
+  expect(await t.action(dispatch, weekly)).toMatchObject({ queued: 2 })
+  const recipients = mail.send.mock.calls.map((call) => call[2].to)
+  expect(
+    recipients.filter((to) => to === 'subscriber-1@example.invalid'),
+  ).toHaveLength(2)
+  expect(
+    recipients.filter((to) => to === 'subscriber-2@example.invalid'),
+  ).toHaveLength(2)
+  expect(
+    recipients.filter((to) => to === 'subscriber-3@example.invalid'),
+  ).toHaveLength(1)
+  expect(recipients).not.toContain('subscriber-4@example.invalid')
+  expect(recipients).not.toContain('subscriber-5@example.invalid')
+  const holds = await t.run((ctx) =>
+    ctx.db.query('pipelineDeliveryHolds').take(10),
+  )
+  expect(holds.map((h) => h.reason).sort()).toEqual(['bounced', 'failed'])
 })

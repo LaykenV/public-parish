@@ -1,6 +1,17 @@
 import type { Boundary, PacketPage, PacketSpan } from './segments'
 import { boundary } from './segmentsReports'
 
+const BOSSIER_AGENDA_RE = /^AGENDA\n(?:Regular|Special) Council Meeting\b/i
+const ROMAN_PART_RE = /^([IVXL]+)\. [A-Z]/
+const PAGE_RANGE_ROW_RE = /^(\d{1,4}) +(?:[-–] +(\d{1,4}) +)?(\d{1,3})\. /
+const BOSSIER_MINUTES_RE =
+  /^PROCEEDINGS OF THE CITY COUNCIL OF BOSSIER CITY\b/i
+const FACT_SHEET_RE = /^City of Bossier City\nITEM FACT SHEET\b/i
+const PROPOSED_FORM_RE = /^The following (?:Ordinance|Resolution) offered\b/i
+const EJCDC_RE = /^EJCDC®? E-\d+, Short Form of Agreement\b/i
+const BLANK_ORD_RE = /^(?:ORDINANCE|RESOLUTION)(?: NO\.?)? *(?:_{2,}|OF \d{4})/im
+const REVIEWED_BY_RE = /^Reviewed By:/im
+
 // The council prints the actual page range beside each motion. It can
 // bind the preceding meeting's signed minutes, administrative approvals
 // and several unsigned ordinances into a single agenda PDF.
@@ -11,7 +22,7 @@ export function bossierAgenda(
 ): Boundary[] | null {
   if (
     source !== 'bossier-city-agendas' ||
-    !/^AGENDA\n(?:Regular|Special) Council Meeting\b/i.test(pages[0].text)
+    !BOSSIER_AGENDA_RE.test(pages[0].text)
   )
     return null
   function unknownRanges() {
@@ -38,8 +49,8 @@ export function bossierAgenda(
     for (const line of page.text.split('\n')) {
       const start = offset
       offset += line.length + 1
-      const part = /^([IVXL]+)\. [A-Z]/.exec(line)
-      const row = /^(\d{1,4}) +(?:[-–] +(\d{1,4}) +)?(\d{1,3})\. /.exec(line)
+      const part = ROMAN_PART_RE.exec(line)
+      const row = PAGE_RANGE_ROW_RE.exec(line)
       if (!part && !row) continue
       if (!title && page.number === 1 && start > 0 && start <= 640)
         title = { page: 1, start: 0, end: start, role: 'context' }
@@ -76,9 +87,7 @@ export function bossierAgenda(
     return unknownRanges()
   for (const { first, last, link, label } of ranges) {
     const start = pages[first - 1]
-    if (
-      /^PROCEEDINGS OF THE CITY COUNCIL OF BOSSIER CITY\b/i.test(start.text)
-    ) {
+    if (BOSSIER_MINUTES_RE.test(start.text)) {
       // Decode this meeting with its own title, date and action numbers,
       // then map the local offsets back to the original packet locators.
       const minutes = pages
@@ -102,13 +111,9 @@ export function bossierAgenda(
     for (let number = first; number <= last; number++) {
       const p = pages[number - 1]
       const blocked = p.method === 'blocked'
-      const sheet = /^City of Bossier City\nITEM FACT SHEET\b/i.test(p.text)
-      const form = /^The following (?:Ordinance|Resolution) offered\b/i.test(
-        p.text,
-      )
-      const agreement = /^EJCDC®? E-\d+, Short Form of Agreement\b/i.test(
-        p.text,
-      )
+      const sheet = FACT_SHEET_RE.test(p.text)
+      const form = PROPOSED_FORM_RE.test(p.text)
+      const agreement = EJCDC_RE.test(p.text)
       if (
         blocked ||
         (agreement && !engineeringAgreement) ||
@@ -140,12 +145,7 @@ export function bossierAgenda(
             end: 0,
             role: 'context',
           })
-        if (
-          form &&
-          /^(?:ORDINANCE|RESOLUTION)(?: NO\.?)? *(?:_{2,}|OF \d{4})/im.test(
-            p.text.slice(0, 260),
-          )
-        ) {
+        if (form && BLANK_ORD_RE.test(p.text.slice(0, 260))) {
           cut.issues = ['unfilled_vote_template']
         }
         cuts.push(cut)
@@ -153,7 +153,7 @@ export function bossierAgenda(
       if (sheet && !blocked) {
         // Department approvals concern the submission. They cannot
         // establish council action on the ordinance printed afterward.
-        const signoff = /^Reviewed By:/im.exec(p.text)
+        const signoff = REVIEWED_BY_RE.exec(p.text)
         if (signoff) {
           const cut = boundary(number, label + ' Staff review')
           cut.kind = 'context'

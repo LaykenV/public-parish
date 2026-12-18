@@ -43,6 +43,8 @@ export type DeliveryEvent = DeliveryUnit & {
   current: boolean
   firstSeenAt: number
   verifiedAt: number
+  // Only an approved, ongoing public update has a separate acceptance time.
+  acceptedAt?: number
   publishedDate?: string
   postedDay?: string
   trackerSlugs: readonly string[]
@@ -149,18 +151,57 @@ function validTime(value: number) {
   return Number.isSafeInteger(value) && value >= 0 && value <= LAST_CALENDAR_MS
 }
 
+type Clock = {
+  today: string
+  liveFromDay: string
+  staleBeforeMs: number
+} | null
+
+// The instant clock for an ongoing update starts when it is first public.
+// Limit delayed updates to one day from first observation, even at handoff.
+// Neither a new release nor a weekly edition can restart verification time.
+export function withinDeliveryWindow(
+  event: Pick<DeliveryEvent, 'firstSeenAt' | 'verifiedAt' | 'acceptedAt'>,
+  timing: DeliveryTiming,
+  asOf: number,
+) {
+  const { firstSeenAt, verifiedAt, acceptedAt } = event
+  if (
+    !validTime(firstSeenAt) ||
+    !validTime(verifiedAt) ||
+    firstSeenAt > verifiedAt ||
+    verifiedAt > asOf ||
+    (acceptedAt !== undefined &&
+      (!validTime(acceptedAt) || acceptedAt < verifiedAt || acceptedAt > asOf))
+  )
+    return false
+  if (timing === 'weekly') return verifiedAt >= asOf - 7 * DAY
+  if (acceptedAt !== undefined && asOf - firstSeenAt >= DAY) return false
+  return (acceptedAt ?? verifiedAt) >= asOf - INSTANT_WINDOW_MS
+}
+
+function clockFor({ asOf, liveFrom }: DeliveryContext): Clock {
+  if (!validTime(asOf) || !validTime(liveFrom)) return null
+  const today = chicagoDay(asOf)
+  return {
+    today,
+    liveFromDay: chicagoDay(liveFrom),
+    staleBeforeMs: Date.parse(today) - STALE_INSTANT_DAYS * DAY,
+  }
+}
+
 // A 'both' follow keeps its instant and weekly choices. Two follows cannot
 // produce two copies in one channel, even across different Monday editions.
 function priorDeliveries(context: DeliveryContext) {
   const { mappings, timing, asOf } = context
   const reader = mapReceiptDeliveries(context.reader, mappings)
   if (!reader || !validTime(asOf)) return null
+  const weekKey = timing === 'weekly' ? weekKeyFor(asOf) : null
   const delivered = new Set<string>()
   let editionUsed = false
   for (const row of reader.delivered) {
     if (row.timing !== timing) continue
-    if (row.timing === 'weekly' && row.weekKey === weekKeyFor(asOf))
-      editionUsed = true
+    if (row.timing === 'weekly' && row.weekKey === weekKey) editionUsed = true
     if ('units' in row) for (const unit of row.units) delivered.add(key(unit))
   }
   return { delivered, editionUsed }
@@ -174,7 +215,8 @@ function follows(
   if (
     (follow.cadence !== timing && follow.cadence !== 'both') ||
     !validTime(follow.since) ||
-    follow.since > event.verifiedAt
+    // Review can finish after someone follows. Only later observations count.
+    follow.since > event.firstSeenAt
   )
     return false
 
@@ -199,6 +241,7 @@ function decision(
   event: DeliveryEvent | null,
   context: DeliveryContext,
   prior: ReturnType<typeof priorDeliveries>,
+  clock: Clock,
 ) {
   const { sender, reader, asOf, liveFrom, timing } = context
   if (
@@ -220,26 +263,19 @@ function decision(
   if (event.mode !== 'shadow') return 'not_live'
   if (!sender || sender !== event.generation) return 'not_sender'
   if (
-    !validTime(asOf) ||
-    !validTime(liveFrom) ||
-    !validTime(event.firstSeenAt) ||
-    !validTime(event.verifiedAt) ||
+    !clock ||
     event.firstSeenAt <= liveFrom ||
-    event.firstSeenAt > event.verifiedAt ||
-    event.verifiedAt > asOf ||
-    event.verifiedAt <
-      asOf - (timing === 'instant' ? INSTANT_WINDOW_MS : 7 * DAY)
+    !withinDeliveryWindow(event, timing, asOf)
   )
     return 'outside_window'
-  const today = chicagoDay(asOf)
   if (
     event.postedDay !== undefined &&
     (!isCalendarDay(event.postedDay) ||
-      event.postedDay < chicagoDay(liveFrom) ||
-      event.postedDay > today)
+      event.postedDay < clock.liveFromDay ||
+      event.postedDay > clock.today)
   )
     return 'not_live'
-  const display = receiptDisplay(event.receipt, today)
+  const display = receiptDisplay(event.receipt, clock.today)
   // Deferrals can be recorded as ongoing even though a replacement date
   // has expired. Keep an actual vote when only its next step expired.
   if (
@@ -250,8 +286,7 @@ function decision(
   if (
     timing === 'instant' &&
     isCalendarDay(event.publishedDate) &&
-    Date.parse(event.publishedDate) <
-      Date.parse(today) - STALE_INSTANT_DAYS * DAY
+    Date.parse(event.publishedDate) < clock.staleBeforeMs
   )
     return 'stale_document'
   if (!reader.follows.some((f) => follows(event, f, timing)))
@@ -266,7 +301,12 @@ export function deliveryEligibility(
   event: DeliveryEvent | null,
   context: DeliveryContext,
 ) {
-  const reason = decision(event, context, priorDeliveries(context))
+  const reason = decision(
+    event,
+    context,
+    priorDeliveries(context),
+    clockFor(context),
+  )
   return { eligible: reason === 'eligible', reason }
 }
 
@@ -292,8 +332,7 @@ function sameMaterial(a: PlannedUnit, b: PlannedUnit) {
 }
 
 function earliest(a?: string, b?: string) {
-  if (a === undefined) return b
-  return b === undefined || a < b ? a : b
+  return a === undefined ? b : b === undefined || a < b ? a : b
 }
 
 export function planDelivery(
@@ -301,6 +340,7 @@ export function planDelivery(
   context: DeliveryContext,
 ) {
   const prior = priorDeliveries(context)
+  const clock = clockFor(context)
   const selected = new Map<string, DeliveryEvent>()
   const conflicts = new Set<string>()
   const current = new Map<string, DeliveryEvent>()
@@ -320,6 +360,11 @@ export function planDelivery(
     else {
       // A faster review in the previous generation starts the window.
       // Rediscovery after a switch or a new follow cannot reset it.
+      if (earlier.acceptedAt !== undefined || event.acceptedAt !== undefined)
+        earlier.acceptedAt = Math.min(
+          earlier.acceptedAt ?? earlier.verifiedAt,
+          event.acceptedAt ?? event.verifiedAt,
+        )
       earlier.firstSeenAt = Math.min(earlier.firstSeenAt, event.firstSeenAt)
       earlier.verifiedAt = Math.min(earlier.verifiedAt, event.verifiedAt)
       earlier.postedDay = earliest(earlier.postedDay, event.postedDay)
@@ -335,17 +380,28 @@ export function planDelivery(
       !first ||
       conflicts.has(event.eventKey) ||
       selected.has(event.eventKey) ||
-      decision(event, context, prior) !== 'eligible'
+      decision(event, context, prior, clock) !== 'eligible'
     )
       continue
+    if (
+      first.firstSeenAt === event.firstSeenAt &&
+      first.verifiedAt === event.verifiedAt &&
+      first.acceptedAt === event.acceptedAt &&
+      first.postedDay === event.postedDay &&
+      first.publishedDate === event.publishedDate
+    ) {
+      selected.set(event.eventKey, event)
+      continue
+    }
     const candidate = {
       ...event,
       firstSeenAt: first.firstSeenAt,
       verifiedAt: first.verifiedAt,
+      acceptedAt: first.acceptedAt,
       postedDay: first.postedDay,
       publishedDate: first.publishedDate,
     }
-    if (decision(candidate, context, prior) === 'eligible')
+    if (decision(candidate, context, prior, clock) === 'eligible')
       selected.set(event.eventKey, candidate)
   }
   // Keep a followed result or correction ahead of the general heat cutoff.
@@ -356,8 +412,7 @@ export function planDelivery(
     const direct = context.reader.follows.some(
       (f) => f.targetType === 'matter' && follows(event, f, context.timing),
     )
-    if (direct) explicit.push(event)
-    else general.push(event)
+    ;(direct ? explicit : general).push(event)
   }
   return {
     slot: context.reader.slot,
@@ -384,9 +439,9 @@ export function rehearseDelivery(
   context: DeliveryContext,
 ) {
   const { reader } = context
-  const heldKeys = new Set(plan.units.map((u) => u.eventKey))
+  const heldByKey = new Map(plan.units.map((u) => [u.eventKey, u]))
   const current = planDelivery(
-    events.filter((e) => heldKeys.has(e.eventKey)),
+    events.filter((e) => heldByKey.has(e.eventKey)),
     context,
   )
   const units: DeliveryUnit[] = []
@@ -398,9 +453,9 @@ export function rehearseDelivery(
       (current.timing === 'weekly' && plan.weekKey === current.weekKey))
   ) {
     for (const item of current.units) {
-      if (plan.units.some((p) => sameMaterial(p, item))) {
+      const held = heldByKey.get(item.eventKey)
+      if (held && sameMaterial(held, item))
         units.push({ eventKey: item.eventKey, revision: item.revision })
-      }
     }
   }
   const record = { ...edition(context), units }

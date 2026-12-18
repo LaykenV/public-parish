@@ -4,10 +4,11 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
-import { join, basename } from 'node:path'
+import { basename, join, sep } from 'node:path'
 import type { PacketReading } from '../convex/pipeline/segments'
 import {
   assembleEvidence,
+  completeForReview,
   inventoryItems,
   primaryEvidence,
   READER_VERSION,
@@ -23,6 +24,67 @@ export const sampleDigest =
   'e88f30fda0bbf7d46e2774a9103efaf6510867bcf79312a3336be338fdf6a73d'
 export const hash = (bytes: string | Uint8Array) =>
   createHash('sha256').update(bytes).digest('hex')
+export const isHexSha256 = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+export const PRIVATE_FILE = { flag: 'wx', mode: 0o600 } as const
+export const PRIVATE_DIR = { mode: 0o700 } as const
+export const isInsideDir = (path: string, parent: string) =>
+  path === parent || path.startsWith(parent + sep)
+
+export function snapshotName(
+  digest: string,
+  sourceSlug: string,
+  title: string,
+  contentType: string,
+) {
+  const ctx = hash(JSON.stringify([sourceSlug, title, contentType]))
+  return `${digest}-${ctx}-${READER_VERSION}.json`
+}
+
+export function packetCounts(packet: PacketReading) {
+  let ready = 0
+  for (const item of packet.items) if (item.status === 'ready') ready++
+  let ocr = 0
+  let blockedPages = 0
+  for (const page of packet.pages) {
+    if (page.method === 'ocr') ocr++
+    else if (page.method === 'blocked') blockedPages++
+  }
+  return {
+    pages: packet.pages.length,
+    items: packet.items.length,
+    ready,
+    ocr,
+    blockedPages,
+    status: packet.complete ? ('read' as const) : ('partial' as const),
+  }
+}
+
+export function matchesPacketCounts(
+  entry: Pick<
+    Entry,
+    'pages' | 'items' | 'ready' | 'ocr' | 'blockedPages' | 'status'
+  >,
+  packet: PacketReading,
+) {
+  const c = packetCounts(packet)
+  return (
+    c.pages === entry.pages &&
+    c.items === entry.items &&
+    c.ready === entry.ready &&
+    c.ocr === entry.ocr &&
+    c.blockedPages === entry.blockedPages &&
+    c.status === entry.status
+  )
+}
+
+export type ReadEntryCache = {
+  bytes: Set<string>
+  packets: Map<string, PacketReading>
+}
+export function createReadCache(): ReadEntryCache {
+  return { bytes: new Set(), packets: new Map() }
+}
 
 export type Baseline = {
   comparison: string
@@ -40,27 +102,36 @@ export type Baseline = {
   }>
 }
 export function baselineFor(target: Target, baseline: Baseline) {
-  const records = baseline.records.filter(
-    (d) => d.url === target.url && d.place === target.parish,
-  )
-  return {
-    exactUrl: records.length > 0,
-    archiveText: records.some((d) => d.matches.includes(target.id)),
-    preciseCitation: records.some((d) =>
-      d.receipts.some(
-        (r) =>
-          r.precise && r.publishedAt !== null && r.matches.includes(target.id),
-      ),
-    ),
-    otherUrlText: baseline.records.some(
-      (d) =>
-        d.place === target.parish &&
-        d.url !== target.url &&
-        d.matches.includes(target.id),
-    ),
+  let exactUrl = false
+  let archiveText = false
+  let preciseCitation = false
+  let otherUrlText = false
+  for (const d of baseline.records) {
+    if (d.place !== target.parish) continue
+    if (d.url === target.url) {
+      exactUrl = true
+      if (!archiveText && d.matches.includes(target.id)) archiveText = true
+      if (
+        !preciseCitation &&
+        d.receipts.some(
+          (r) =>
+            r.precise && r.publishedAt !== null && r.matches.includes(target.id),
+        )
+      )
+        preciseCitation = true
+    } else if (!otherUrlText && d.matches.includes(target.id)) {
+      otherUrlText = true
+    }
   }
+  return { exactUrl, archiveText, preciseCitation, otherUrlText }
 }
-export function primaryMatch(target: Target, packet: PacketReading) {
+
+export function primaryMatch(
+  target: Target,
+  packet: PacketReading,
+  sourceSlug = '',
+  recordKind?: string,
+) {
   const page = /^(Page|Section) (\d+)\b/i.exec(target.locator)
   const wanted = page
     ? (page[1].toLowerCase() === 'page' ? 'Page ' : 'Section ') + page[2]
@@ -71,23 +142,28 @@ export function primaryMatch(target: Target, packet: PacketReading) {
       (!wanted || p.locator === wanted) &&
       appearsInRecord(target.quote, p.text),
   )
-  const primary = packet.items.filter((i) => {
-    const text = primaryEvidence(i)
-    return parseRecord(text).segments.some(
-      (s) =>
-        (!wanted || s.locator === wanted) &&
-        hits.some((p) => p.locator === s.locator) &&
-        appearsInRecord(target.quote, s.text),
-    )
-  })
-  const ready = primary.filter((i) => i.status === 'ready')
+  const hitLocators = new Set(hits.map((p) => p.locator))
+  const primary = hitLocators.size
+    ? packet.items.filter((i) => {
+        const text = primaryEvidence(i)
+        if (!appearsInRecord(target.quote, text)) return false
+        return parseRecord(text).segments.some(
+          (s) =>
+            (!wanted || s.locator === wanted) &&
+            hitLocators.has(s.locator) &&
+            appearsInRecord(target.quote, s.text),
+        )
+      })
+    : []
+  let readyCount = 0
+  for (const i of primary) if (i.status === 'ready') readyCount++
   return {
     page: hits.length > 0,
     locators: hits.map((p) => p.locator),
     primary: primary.length > 0,
-    ready: ready.length > 0,
-    full: packet.complete && ready.length > 0,
-    multiple: ready.length > 1,
+    ready: readyCount > 0,
+    full: readyCount > 0 && completeForReview(packet, sourceSlug, recordKind),
+    multiple: readyCount > 1,
   }
 }
 
@@ -141,6 +217,7 @@ function sameUrl(a: string, b: string) {
   }
   return x.href === y.href
 }
+
 export function relation(
   target: Target,
   listing: Pick<Listing, 'parish'>,
@@ -152,13 +229,16 @@ export function relation(
   if (sameUrl(entry.url, target.url)) return 'possible_alias' as const
   return
 }
+
+const VALID_METHODS = new Set(['native', 'ocr', 'html', 'text', 'blocked'])
+
 export function validatePacket(
   packet: PacketReading,
   digest: string,
   sourceSlug?: string,
 ) {
   if (
-    !/^[a-f0-9]{64}$/.test(digest) ||
+    !isHexSha256(digest) ||
     packet.digest !== digest ||
     packet.readerVersion !== READER_VERSION
   )
@@ -179,29 +259,30 @@ export function validatePacket(
       packet.items.some((i) => i.status === 'held'))
   )
     throw new Error('Unaccounted partial reading.')
-  if (
-    packet.pages.some(
-      (p, index) =>
-        p.number !== index + 1 ||
-        p.digest !== hash(p.text) ||
-        !['Page ' + p.number, 'Section ' + p.number].includes(p.locator) ||
-        !['native', 'ocr', 'html', 'text', 'blocked'].includes(p.method) ||
-        p.issues.length > 0 !== (p.method === 'blocked'),
+  for (let index = 0; index < packet.pages.length; index++) {
+    const p = packet.pages[index]
+    if (
+      p.number !== index + 1 ||
+      p.digest !== hash(p.text) ||
+      (p.locator !== 'Page ' + p.number &&
+        p.locator !== 'Section ' + p.number) ||
+      !VALID_METHODS.has(p.method) ||
+      p.issues.length > 0 !== (p.method === 'blocked')
     )
-  )
-    throw new Error('Page changed.')
-  if (
-    packet.items.some(
-      (item, index) =>
-        item.ordinal !== index + 1 ||
-        item.status !== (item.issues.length ? 'held' : 'ready') ||
-        !item.spans.some((s) => s.role === 'item') ||
-        item.spans.some((s) => !['item', 'context'].includes(s.role)) ||
-        hash(item.evidence) !== item.digest ||
-        assembleEvidence(packet.pages, item.spans) !== item.evidence,
+      throw new Error('Page changed.')
+  }
+  for (let index = 0; index < packet.items.length; index++) {
+    const item = packet.items[index]
+    if (
+      item.ordinal !== index + 1 ||
+      item.status !== (item.issues.length ? 'held' : 'ready') ||
+      !item.spans.some((s) => s.role === 'item') ||
+      item.spans.some((s) => !['item', 'context'].includes(s.role)) ||
+      hash(item.evidence) !== item.digest ||
+      assembleEvidence(packet.pages, item.spans) !== item.evidence
     )
-  )
-    throw new Error('Item changed.')
+      throw new Error('Item changed.')
+  }
   if (sourceSlug) {
     const expected = inventoryItems(packet.pages, sourceSlug, hash)
     if (
@@ -212,38 +293,43 @@ export function validatePacket(
   }
 }
 
-export function readEntry({ entry, listing, dir }: Location) {
+export function readEntry(
+  { entry, listing, dir }: Location,
+  cache?: ReadEntryCache,
+) {
   const { reading, file } = entry
-  if (!reading || !file || !['read', 'partial'].includes(entry.status))
+  if (!reading || !file || (entry.status !== 'read' && entry.status !== 'partial'))
     return null
-  const context = hash(
-    JSON.stringify([listing.sourceSlug, entry.title, file.contentType]),
+  const expected = snapshotName(
+    file.digest,
+    listing.sourceSlug,
+    entry.title,
+    file.contentType,
   )
+  const legacy = `${file.digest}-${listing.sourceSlug}-${READER_VERSION}.json`
   if (
-    !/^[0-9a-f]{64}$/.test(file.digest) ||
+    !isHexSha256(file.digest) ||
     basename(reading) !== reading ||
-    ![context, listing.sourceSlug].some(
-      (key) =>
-        reading === file.digest + '-' + key + '-' + READER_VERSION + '.json',
-    )
+    (reading !== expected && reading !== legacy)
   )
     throw new Error('Mismatched snapshot name in ' + listing.listingKey)
-  const bytes = readFileSync(join(dir, 'objects', file.digest))
-  if (bytes.length !== file.bytes || hash(bytes) !== file.digest)
-    throw new Error('Original changed for ' + listing.listingKey)
-  const packet: PacketReading = JSON.parse(
-    readFileSync(join(dir, 'objects', reading), 'utf8'),
-  )
-  validatePacket(packet, file.digest, listing.sourceSlug)
-  if (
-    packet.pages.length !== entry.pages ||
-    packet.items.length !== entry.items ||
-    packet.items.filter((i) => i.status === 'ready').length !== entry.ready ||
-    packet.pages.filter((p) => p.method === 'ocr').length !== entry.ocr ||
-    packet.pages.filter((p) => p.method === 'blocked').length !==
-      entry.blockedPages ||
-    packet.complete !== (entry.status === 'read')
-  )
+  const bytesKey = `${dir}\0${file.digest}\0${file.bytes}`
+  if (!cache?.bytes.has(bytesKey)) {
+    const bytes = readFileSync(join(dir, 'objects', file.digest))
+    if (bytes.length !== file.bytes || hash(bytes) !== file.digest)
+      throw new Error('Original changed for ' + listing.listingKey)
+    cache?.bytes.add(bytesKey)
+  }
+  const packetKey = `${dir}\0${reading}\0${file.digest}\0${listing.sourceSlug}`
+  let packet = cache?.packets.get(packetKey)
+  if (!packet) {
+    packet = JSON.parse(
+      readFileSync(join(dir, 'objects', reading), 'utf8'),
+    ) as PacketReading
+    validatePacket(packet, file.digest, listing.sourceSlug)
+    cache?.packets.set(packetKey, packet)
+  }
+  if (!matchesPacketCounts(entry, packet))
     throw new Error('Listing changed while reading ' + listing.listingKey)
   return packet
 }
@@ -278,16 +364,22 @@ export function evaluate(
   const day = listings[0]?.asOfDay
   if (!day || listings.some((l) => l.asOfDay !== day))
     throw new Error('Use one Chicago day for all source checks.')
+  const byParishListings = new Map<string, Listing[]>()
+  for (const listing of listings) {
+    let bucket = byParishListings.get(listing.parish)
+    if (!bucket) byParishListings.set(listing.parish, (bucket = []))
+    bucket.push(listing)
+  }
   const extra = (typeof overlay === 'string' ? [overlay] : (overlay ?? [])).map(
     (root) => ({
       root,
       byKey: new Map(readListings(root).map((l) => [l.listingKey, l])),
     }),
   )
+  const cache = createReadCache()
   const rows = targets.map((target) => {
     const locations: Location[] = []
-    for (const listing of listings) {
-      if (listing.parish !== target.parish) continue
+    for (const listing of byParishListings.get(target.parish) ?? []) {
       for (const entry of listing.entries) {
         if (!relation(target, listing, entry)) continue
         let matched = false
@@ -328,8 +420,10 @@ export function evaluate(
     }
     const scores = locations.map((loc) => {
       const { entry, listing } = loc
-      const packet = readEntry(loc)
-      const evidence = packet && primaryMatch(target, packet)
+      const packet = readEntry(loc, cache)
+      const evidence =
+        packet &&
+        primaryMatch(target, packet, listing.sourceSlug, entry.recordKind)
       const rendered = entry.file?.mechanism === 'firecrawl-local:rawHtml'
       if (
         rendered &&
@@ -373,51 +467,75 @@ export function evaluate(
         Number(b.match === 'exact') - Number(a.match === 'exact') ||
         a.listingKey.localeCompare(b.listingKey),
     )
+    const usable = scores.some((s) => s.usable)
+    const frozen = scores.some((s) => s.pinned)
     return {
       id: target.id,
       parish: target.parish,
       date: target.date,
       stage: target.stage,
       baseline: baselineFor(target, baseline),
-      discovered: scores.some((s) => s.usable),
+      discovered: usable,
       exact: scores.some((s) => s.match === 'exact'),
-      frozen: scores.some((s) => s.pinned),
+      frozen,
       quote: scores.some((s) => s.pinned && s.evidence?.page),
       primary: scores.some((s) => s.pinned && s.evidence?.primary),
       ready: scores.some((s) => s.pinned && s.evidence?.ready),
       full: scores.some((s) => s.pinned && s.evidence?.full),
       currentReady: scores.some((s) => s.evidence?.ready),
       aliasOnly:
-        !scores.some((s) => s.usable) &&
+        !usable &&
         scores.some((s) => s.match === 'possible_alias' && s.evidence?.ready),
       localHtml: scores.some(
         (s) => s.readBy === 'local_html' && s.evidence?.ready,
       ),
-      currentOnly:
-        !scores.some((s) => s.pinned) && scores.some((s) => s.evidence?.page),
+      currentOnly: !frozen && scores.some((s) => s.evidence?.page),
       scores,
     }
   })
+
   function totals(sample: typeof rows) {
-    const count = (predicate: (row: (typeof rows)[number]) => unknown) =>
-      sample.filter(predicate).length
-    return {
+    const out = {
       targets: sample.length,
-      baselineUrl: count((r) => r.baseline.exactUrl),
-      baselineText: count((r) => r.baseline.archiveText),
-      baselineCitation: count((r) => r.baseline.preciseCitation),
-      exact: count((r) => r.exact),
-      discovered: count((r) => r.discovered),
-      frozen: count((r) => r.frozen),
-      quote: count((r) => r.quote),
-      primary: count((r) => r.primary),
-      ready: count((r) => r.ready),
-      full: count((r) => r.full),
-      currentOnly: count((r) => r.currentOnly),
-      currentReady: count((r) => r.currentReady),
-      aliasOnly: count((r) => r.aliasOnly),
-      localHtml: count((r) => r.localHtml),
+      baselineUrl: 0,
+      baselineText: 0,
+      baselineCitation: 0,
+      exact: 0,
+      discovered: 0,
+      frozen: 0,
+      quote: 0,
+      primary: 0,
+      ready: 0,
+      full: 0,
+      currentOnly: 0,
+      currentReady: 0,
+      aliasOnly: 0,
+      localHtml: 0,
     }
+    for (const r of sample) {
+      if (r.baseline.exactUrl) out.baselineUrl++
+      if (r.baseline.archiveText) out.baselineText++
+      if (r.baseline.preciseCitation) out.baselineCitation++
+      if (r.exact) out.exact++
+      if (r.discovered) out.discovered++
+      if (r.frozen) out.frozen++
+      if (r.quote) out.quote++
+      if (r.primary) out.primary++
+      if (r.ready) out.ready++
+      if (r.full) out.full++
+      if (r.currentOnly) out.currentOnly++
+      if (r.currentReady) out.currentReady++
+      if (r.aliasOnly) out.aliasOnly++
+      if (r.localHtml) out.localHtml++
+    }
+    return out
+  }
+
+  const rowsByParish = new Map<string, typeof rows>()
+  for (const r of rows) {
+    let bucket = rowsByParish.get(r.parish)
+    if (!bucket) rowsByParish.set(r.parish, (bucket = []))
+    bucket.push(r)
   }
   return {
     sampleDigest,
@@ -427,10 +545,7 @@ export function evaluate(
     missingListings: active ? active.size - listings.length : undefined,
     totals: totals(rows),
     byParish: Object.fromEntries(
-      [...new Set(rows.map((r) => r.parish))].map((parish) => [
-        parish,
-        totals(rows.filter((r) => r.parish === parish)),
-      ]),
+      Array.from(rowsByParish, ([parish, group]) => [parish, totals(group)]),
     ),
     rows,
   }

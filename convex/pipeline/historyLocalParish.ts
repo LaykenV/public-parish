@@ -1,7 +1,8 @@
 import type { Infer } from 'convex/values'
-import { PARISH_SLUGS } from '../validators'
 import type { localSelection } from './historySchema'
 import type { Passage } from './historyLocalRecords'
+import { PARISH_SET } from './work'
+import type { ParishSlug } from './work'
 
 export type Selection = Infer<typeof localSelection>
 export type Place = Pick<Selection, 'parish' | 'role'>
@@ -9,33 +10,63 @@ export const compact = (s: string) => s.trim().replace(/\s+/g, ' ')
 export const words = (p: Passage) => compact(p.citation.quote)
 export const endOf = (p: Passage) => p.offset + p.end - p.start
 
+const PARISH_ALPHA_RE = /^[A-Za-z. ]+$/
+const PARISH_LIST_BAD_RE = /[^a-z,.\s]/i
+const PARISH_SPLIT_RE = /\s*,\s*(?:and\s+)?|\s+and\s+/i
+const DISTRICT_SITE_RE =
+  /^\d+\. L\d{2}-\d{3}[A-Z]? - ([A-Za-z. ]+?) Parish, [A-Za-z ]+ Economic and Industrial Development District - Not exceeding \$[\d,]+ Lease Revenue Bonds$/
+const DIRECT_BEFORE_END_RE = /[.!?]$/
+const DIRECT_BEFORE_NL_RE = /\n\s*$/
+const DIRECT_AFTER_EXCEPT_RE =
+  /^(?:except|but|subject to|unless|if|excluding|contingent|however|instead)\b/i
+const DIRECT_ACTION_RE =
+  /^The (?:commission|board|department|state) (?:voted to approve|approved) (?:a |an |the )?(?:new |proposed )?(?:water (?:plant|system|line)|sewer (?:plant|system|line)|drainage (?:work|project)|road (?:work|repairs|project)|bridge (?:repairs|project)|power plant|school|hospital|project) (.+)\.$/i
+const DIRECT_SITE_RE = /^(?:in|located in) (.+) Parish$/i
+const DIRECT_SERVICE_RE =
+  /^(?:to serve|serving) (?:customers in |residents of )?(?:the )?Parishes of (.+)$/i
+const AGENDA_NAMED_RE = /^\d+\. [LS]\d{2}-\d{3}[A-Z]? - ([A-Za-z. ]+?) Parish(.*)$/i
+const AGENDA_DISTRICT_RE =
+  /^(?: Council| School Board| Police Jury)?, (?:[A-Za-z -]+, )?[A-Za-z -]*District(?:,? Sub-District)? No\. \d+[A-Z]? - (?:\d+(?:\.\d+)? mills tax|Not exceeding \$[\d,]+ General Obligation Bonds)\b/i
+const AGENDA_SCHOOL_RE =
+  /^ School Board - Not exceeding \$[\d,]+ Revenue Anticipation Notes\b/i
+const AGENDA_FINANCE_RE =
+  /^\d+\. S\d{2}-\d{3}[A-Z]? - [A-Za-z ]+ Finance Authority - Not exceeding \$[\d,]+ Single Family Mortgage Revenue Bonds\b/
+const AGENDA_PARISHES_RE =
+  /\bfinance loans to homebuyers within the jurisdictional\s+parishes of [A-Z]{2,10} \(Parishes of ([^()]+)\)/g
+const PROJECT_CASE_RE = /^\d{6}$/
+const PROJECT_HEADER_RE =
+  /\bProject\s+ID\s+Agency\s+Number\s+Agency Project Title Parish\s+FY 20\d{2}\b/
+const PROJECT_EXHIBIT_END_RE = /\bExhibit A\s*$/
+const PROJECT_HEADS_RE = /^(\d{6}) [0-9]{2}-[0-9A-Z]{3} [A-Z]/gm
+const PROJECT_LINE_RE = /^\d{6} \d{2}-[A-Z0-9]{3} [A-Z].{5,}/
+const PROJECT_STOP_RE = /\n(?:TOTAL\b|Page \d+ of \d+)/
+const PROJECT_AMOUNTS_RE = /\s+\d{1,3}(?:,\d{3})+\s+\d{1,3}(?:,\d{3})+$/
+const PROJECT_TRAIL_CONJ_RE = /(?:,|\band|\bor|\bof)\s*$/i
+
 // Parse the whole field first. "Jefferson" in "Jefferson Davis", a town
 // in a project title and a fragment of an unknown name are not matches.
-function parishName(raw: string) {
-  if (!/^[A-Za-z. ]+$/.test(compact(raw))) return undefined
+function parishName(raw: string): ParishSlug | undefined {
+  const clean = compact(raw)
+  if (!PARISH_ALPHA_RE.test(clean)) return undefined
   const slug =
-    compact(raw)
+    clean
       .toLowerCase()
       .replace(/^st\. /, 'st ')
       .replaceAll(' ', '-') + '-parish'
-  return PARISH_SLUGS.find((p) => p === slug)
+  return PARISH_SET.has(slug) ? (slug as ParishSlug) : undefined
 }
 
 export function districtSite(place: Place, p: Passage) {
-  const named =
-    /^\d+\. L\d{2}-\d{3}[A-Z]? - ([A-Za-z. ]+?) Parish, [A-Za-z ]+ Economic and Industrial Development District - Not exceeding \$[\d,]+ Lease Revenue Bonds$/.exec(
-      words(p),
-    )
+  const named = DISTRICT_SITE_RE.exec(words(p))
   return named && place.role === 'site' && parishName(named[1]) === place.parish
     ? named[1] + ' Parish'
     : null
 }
 export function parishList(text: string) {
-  if (!text.trim() || text.length > 1200 || /[^a-z,.\s]/i.test(text))
+  if (!text.trim() || text.length > 1200 || PARISH_LIST_BAD_RE.test(text))
     return null
-  const parts = text.trim().split(/\s*,\s*(?:and\s+)?|\s+and\s+/i)
   const result = new Map<Selection['parish'], string>()
-  for (const raw of parts) {
+  for (const raw of text.trim().split(PARISH_SPLIT_RE)) {
     const slug = parishName(raw)
     if (!slug || result.has(slug)) return null
     result.set(slug, compact(raw))
@@ -70,29 +101,20 @@ export function directPlace(place: Place, p: Passage) {
   const after = p.primary.slice(endOf(p)).trimStart()
   if (
     (before &&
-      !/[.!?]$/.test(before) &&
-      !/\n\s*$/.test(p.primary.slice(0, p.offset))) ||
-    /^(?:except|but|subject to|unless|if|excluding|contingent|however|instead)\b/i.test(
-      after,
-    )
+      !DIRECT_BEFORE_END_RE.test(before) &&
+      !DIRECT_BEFORE_NL_RE.test(p.primary.slice(0, p.offset))) ||
+    DIRECT_AFTER_EXCEPT_RE.test(after)
   )
     return null
-  const quote = words(p)
-  const result =
-    /^The (?:commission|board|department|state) (?:voted to approve|approved) (?:a |an |the )?(?:new |proposed )?(?:water (?:plant|system|line)|sewer (?:plant|system|line)|drainage (?:work|project)|road (?:work|repairs|project)|bridge (?:repairs|project)|power plant|school|hospital|project) (.+)\.$/i.exec(
-      quote,
-    )
+  const result = DIRECT_ACTION_RE.exec(words(p))
   if (!result) return null
   if (place.role === 'site') {
-    const site = /^(?:in|located in) (.+) Parish$/i.exec(result[1])
+    const site = DIRECT_SITE_RE.exec(result[1])
     return site && parishName(site[1]) === place.parish
       ? site[1] + ' Parish'
       : null
   }
-  const service =
-    /^(?:to serve|serving) (?:customers in |residents of )?(?:the )?Parishes of (.+)$/i.exec(
-      result[1],
-    )
+  const service = DIRECT_SERVICE_RE.exec(result[1])
   return service ? (parishList(service[1])?.get(place.parish) ?? null) : null
 }
 
@@ -106,31 +128,17 @@ export function agendaPlace(place: Place, effect: Passage, heading: Passage) {
   )
     return null
   const title = words(heading)
-  const named =
-    /^\d+\. [LS]\d{2}-\d{3}[A-Z]? - ([A-Za-z. ]+?) Parish(.*)$/i.exec(title)
-  if (named && parishName(named[1]) === place.parish) {
-    const district =
-      /^(?: Council| School Board| Police Jury)?, (?:[A-Za-z -]+, )?[A-Za-z -]*District(?:,? Sub-District)? No\. \d+[A-Z]? - (?:\d+(?:\.\d+)? mills tax|Not exceeding \$[\d,]+ General Obligation Bonds)\b/i
-    const school =
-      /^ School Board - Not exceeding \$[\d,]+ Revenue Anticipation Notes\b/i
-    if (
-      effect === heading &&
-      (district.test(named[2]) || school.test(named[2]))
-    ) {
-      return named[1] + ' Parish'
-    }
-  }
+  const named = AGENDA_NAMED_RE.exec(title)
   if (
-    !/^\d+\. S\d{2}-\d{3}[A-Z]? - [A-Za-z ]+ Finance Authority - Not exceeding \$[\d,]+ Single Family Mortgage Revenue Bonds\b/.test(
-      title,
-    )
-  )
-    return null
-  const lists = [
-    ...effect.primary.matchAll(
-      /\bfinance loans to homebuyers within the jurisdictional\s+parishes of [A-Z]{2,10} \(Parishes of ([^()]+)\)/g,
-    ),
-  ]
+    named &&
+    parishName(named[1]) === place.parish &&
+    effect === heading &&
+    (AGENDA_DISTRICT_RE.test(named[2]) || AGENDA_SCHOOL_RE.test(named[2]))
+  ) {
+    return named[1] + ' Parish'
+  }
+  if (!AGENDA_FINANCE_RE.test(title)) return null
+  const lists = [...effect.primary.matchAll(AGENDA_PARISHES_RE)]
   if (lists.length !== 1 || !/\bParishes of\b/.test(words(effect))) return null
   const hit = lists[0]
   const start = hit.index + hit[0].indexOf(hit[1])
@@ -151,26 +159,24 @@ export function projectPlace(
     place.role !== 'site' ||
     project.citation.pageOrSection !== effect.citation.pageOrSection ||
     effect.primary !== text ||
-    !/^\d{6}$/.test(caseId) ||
-    !/\bProject\s+ID\s+Agency\s+Number\s+Agency Project Title Parish\s+FY 20\d{2}\b/.test(
-      text,
-    ) ||
-    !/\bExhibit A\s*$/.test(text)
+    !PROJECT_CASE_RE.test(caseId) ||
+    !PROJECT_HEADER_RE.test(text) ||
+    !PROJECT_EXHIBIT_END_RE.test(text)
   )
     return null
-  const heads = [...text.matchAll(/^(\d{6}) [0-9]{2}-[0-9A-Z]{3} [A-Z]/gm)]
+  const heads = [...text.matchAll(PROJECT_HEADS_RE)]
   const at = heads.findIndex((h) => h[1] === caseId)
   if (
     at === -1 ||
     heads.filter((h) => h[1] === caseId).length !== 1 ||
     project.offset !== heads[at].index ||
-    !/^\d{6} \d{2}-[A-Z0-9]{3} [A-Z].{5,}/.test(words(project))
+    !PROJECT_LINE_RE.test(words(project))
   )
     return null
   const first = heads[at].index
   const row = text
     .slice(first, heads.at(at + 1)?.index)
-    .split(/\n(?:TOTAL\b|Page \d+ of \d+)/)[0]
+    .split(PROJECT_STOP_RE)[0]
     .trimEnd()
   if (
     endOf(project) > first + row.length ||
@@ -179,17 +185,17 @@ export function projectPlace(
     /\n\d{6}\b/.test(row)
   )
     return null
-  const amounts = /\s+\d{1,3}(?:,\d{3})+\s+\d{1,3}(?:,\d{3})+$/.exec(row)
+  const amounts = PROJECT_AMOUNTS_RE.exec(row)
   if (!amounts) return null
   const before = row.slice(0, amounts.index)
   let column: number | undefined
-  for (const boundary of before.matchAll(/\n/g)) {
-    if (parishList(before.slice(boundary.index + 1))) {
-      column = boundary.index + 1
+  for (let i = before.indexOf('\n'); i >= 0; i = before.indexOf('\n', i + 1)) {
+    if (parishList(before.slice(i + 1))) {
+      column = i + 1
       break
     }
   }
-  if (!column || /(?:,|\band|\bor|\bof)\s*$/i.test(before.slice(0, column)))
+  if (!column || PROJECT_TRAIL_CONJ_RE.test(before.slice(0, column)))
     return null
   return citedParish(place, effect, first + column, first + amounts.index)
 }

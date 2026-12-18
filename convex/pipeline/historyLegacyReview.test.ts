@@ -1,23 +1,23 @@
 // @vitest-environment node
-import { createHash } from 'node:crypto'
 import { convexTest } from 'convex-test'
 import type { FunctionArgs, FunctionReturnType } from 'convex/server'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Doc, Id } from '../_generated/dataModel'
 import { internal } from '../_generated/api'
-import { enforceHeatBand } from '../receipts/heat'
-import { reviewedFields } from '../receipts/pipeline'
-import { cleanDraft } from '../receipts/testDocument.fixture'
 import schema from '../schema'
 import { modules } from '../test.setup'
 import { legacyNotice, legacyNoticeFor } from './historyLegacyReview'
 import { supportsClaim } from './historyLegacyProof'
+import {
+  acceptNextModelItem,
+  seedTestSource,
+  storeTextRaw,
+} from './testHelpers.fixture'
 
 const {
   queue,
   archive,
   worker,
-  results,
   historyReview,
   historyLegacy,
   historyLegacyReview: review,
@@ -61,19 +61,7 @@ async function setup() {
     mode: 'replay',
     sourceSlugs: ['lpsc'],
   })
-  const sourceId = await t.run((ctx) =>
-    ctx.db.insert('sources', {
-      slug: 'lpsc',
-      name: 'Test board',
-      jurisdictionSlug: 'louisiana',
-      category: 'utility',
-      rootUrl: 'https://lpsc.louisiana.gov',
-      allowedHosts: ['lpsc.louisiana.gov'],
-      adapterType: 'html',
-      cadenceHours: 24,
-      status: 'active',
-    }),
-  )
+  const sourceId = await seedTestSource(t)
   const add = async (sentence = original, id = 1) => {
     const upcoming = sentence === proposal
     const url =
@@ -94,36 +82,19 @@ async function setup() {
       'School facilities committee. The board discussed the school roof budget.',
       sentence,
     ].join('\n')
-    const storageId = await t.run((ctx) => ctx.storage.store(new Blob([text])))
-    const digest = createHash('sha256').update(text).digest('hex')
+    const raw = await storeTextRaw(t, text, url)
     await t.mutation(archive.stage, {
       generation,
       listingKey: 'lpsc:0',
       document,
-      raw: {
-        storageId,
-        digest,
-        bytes: Buffer.byteLength(text),
-        contentType: 'text/plain',
-        finalUrl: url,
-      },
+      raw,
     })
     expect(await t.action(worker.step, { generation })).toBe(true)
-    const ticket = await t.mutation(queue.claimNext, { generation })
-    if (!ticket) throw new Error('No item job.')
-    const item = await t.run(async (ctx) => {
-      const job = await ctx.db.get('pipelineJobs', ticket.jobId)
-      return job?.itemId ? ctx.db.get('pipelineItems', job.itemId) : null
-    })
-    if (!item) throw new Error('No sealed item.')
-    const receipt = reviewedFields(
+    const stored = await acceptNextModelItem(
+      t,
+      generation,
+      { ...document, sourceName: 'Test board' },
       {
-        ...document,
-        sourceName: 'Test board',
-        text: item.evidence,
-        jurisdictionSlug: 'louisiana',
-      },
-      cleanDraft({
         headline: upcoming
           ? 'School roof vote scheduled'
           : 'School roof budget approved',
@@ -144,44 +115,19 @@ async function setup() {
         },
         nextDeadline: { date: upcoming ? '2026-12-16' : null, action: null },
         citations: [{ quote: heading }, { quote: sentence }],
-      }),
-      'gemini-4-neon',
-      {
-        reviewModel: 'meta/muse-ember-1.1',
-        decision: {
-          reviewState: 'verified',
-          reviewNotes: 'Fixture.',
-          heat: enforceHeatBand(60, ['budget']),
-        },
       },
+      { heatScore: 60, heatSignals: ['budget'] },
     )
-    expect(
-      await t.mutation(results.accept, {
-        ...ticket,
-        result: {
-          fingerprint: item.fingerprint,
-          verified: [receipt],
-          flagged: [],
-          reason: 'Verified.',
-          disposition: 'verified',
-        },
-      }),
-    ).toBe(true)
-    const { evidence, draft } = await t.run(async (ctx) => ({
-      evidence: await ctx.db
-        .query('historyEvidence')
-        .withIndex('by_generation_and_itemKey', (q) =>
-          q.eq('generation', generation).eq('itemKey', item.itemKey),
-        )
-        .unique(),
-      draft: await ctx.db
-        .query('pipelineDrafts')
-        .withIndex('by_itemId', (q) => q.eq('itemId', item._id))
-        .unique(),
-    }))
-    if (!evidence || !draft)
-      throw new Error('No stored history. ' + draft?.displayHold)
-    return { evidence, draft, item, jobId: ticket.jobId, digest }
+    const draft = (await t.run((ctx) =>
+      ctx.db.get('pipelineDrafts', stored.draftId),
+    ))!
+    return {
+      evidence: stored.evidence,
+      draft,
+      item: stored.item,
+      jobId: stored.jobId,
+      digest: raw.digest,
+    }
   }
   type Entry = Awaited<ReturnType<typeof add>>
   const publish = async (entry: Entry, slug: string, at = old) => {
@@ -276,6 +222,28 @@ async function setup() {
     t.run((ctx) => legacyNoticeFor(ctx, { receiptId: row._id }))
   const slug = (row: Receipt) =>
     t.run((ctx) => legacyNoticeFor(ctx, { receiptSlug: row.slug }))
+  const sealAndStart = async (nextGen: string) => {
+    await t.mutation(queue.setState, { generation, state: 'sealed' })
+    await t.mutation(queue.start, {
+      generation: nextGen,
+      mode: 'replay',
+      sourceSlugs: ['lpsc'],
+    })
+  }
+  const auditGen = (gen = generation) =>
+    t.query(review.audit, { generation: gen, paginationOpts })
+  const patch = <
+    TTable extends
+      | 'receipts'
+      | 'sourceDocuments'
+      | 'pipelineVersions'
+      | 'pipelineDrafts'
+      | 'historyEvidence',
+  >(
+    table: TTable,
+    id: Id<TTable>,
+    fields: Record<string, unknown>,
+  ) => t.run((ctx) => ctx.db.patch(table, id, fields as never))
   return {
     t,
     add,
@@ -287,6 +255,9 @@ async function setup() {
     decide,
     notice,
     slug,
+    sealAndStart,
+    auditGen,
+    patch,
   }
 }
 
@@ -325,7 +296,8 @@ function approved(
 }
 
 test('a dated archive with no replacement needs a review for every claim and survives a generation switch', async () => {
-  const { t, add, publish, inspect, decide, notice, slug } = await setup()
+  const { t, add, publish, inspect, decide, notice, slug, sealAndStart, auditGen } =
+    await setup()
   const row = await publish(await add(), 'old-shared-link')
   expect(await notice(row)).toBeNull()
   const originalView = await inspect(row)
@@ -341,12 +313,7 @@ test('a dated archive with no replacement needs a review for every claim and sur
   expect((await inspect(row)).ready).toBe(false)
   const ids = await decide(originalView, all.slice(2))
   expect(await decide(originalView, all.slice(2))).toEqual(ids)
-  await t.mutation(queue.setState, { generation, state: 'sealed' })
-  await t.mutation(queue.start, {
-    generation: 'rollback',
-    mode: 'replay',
-    sourceSlugs: ['lpsc'],
-  })
+  await sealAndStart('rollback')
   const expected = { state: 'archive', notices: [], publishedAt: old }
   expect(await notice(row)).toEqual(expected)
   expect(await slug(row)).toEqual(expected)
@@ -354,10 +321,7 @@ test('a dated archive with no replacement needs a review for every claim and sur
   expect((await inspect(row)).ready).toBe(true)
   expect(await t.run((ctx) => ctx.db.get('receipts', row._id))).toEqual(row)
   for (const version of [generation, 'rollback']) {
-    const audit = await t.query(review.audit, {
-      generation: version,
-      paginationOpts,
-    })
+    const audit = await auditGen(version)
     expect(audit.page[0]).toMatchObject({
       receiptId: row._id,
       state: 'archive',
@@ -407,18 +371,8 @@ test('a fully reviewed, exact replacement is the only redirect candidate', async
 })
 
 test('the same corrected dollar amount requires separate approval on both archived URLs and stays on rollback', async () => {
-  const {
-    t,
-    add,
-    publish,
-    link,
-    replace,
-    inspect,
-    inspectTarget,
-    decide,
-    notice,
-    slug,
-  } = await setup()
+  const { t, add, publish, link, replace, inspect, inspectTarget, decide, notice, slug, sealAndStart, auditGen, patch } =
+    await setup()
   const first = await add()
   const a = await publish(first, 'old-budget')
   const b = await publish(first, 'other-link')
@@ -431,19 +385,13 @@ test('the same corrected dollar amount requires separate approval on both archiv
   const oldView = await inspect(a)
   const decisions = approved(oldView, target)
   const amount = decisions.find((d) => d.claimKey === 'amount')!
-  await expect(
-    decide(oldView, [
-      { ...amount, target: { ...amount.target!, citationIndex: 0 } },
-    ]),
-  ).rejects.toThrow('target claim')
-  await expect(
-    decide(oldView, [
-      { ...amount, target: { ...amount.target!, text: '9999999' } },
-    ]),
-  ).rejects.toThrow('target claim')
-  await expect(
-    decide(oldView, [{ ...amount, kind: 'superseded' }]),
-  ).rejects.toThrow('approved replacement')
+  for (const [bad, err] of [
+    [{ ...amount, target: { ...amount.target!, citationIndex: 0 } }, 'target claim'],
+    [{ ...amount, target: { ...amount.target!, text: '9999999' } }, 'target claim'],
+    [{ ...amount, kind: 'superseded' as const }, 'approved replacement'],
+  ] as const) {
+    await expect(decide(oldView, [bad])).rejects.toThrow(err)
+  }
   await decide(oldView, [amount])
   expect(await notice(a)).toMatchObject({
     state: 'review',
@@ -458,19 +406,11 @@ test('the same corrected dollar amount requires separate approval on both archiv
     ],
   })
   expect(await notice(b)).toBeNull()
-  await decide(
-    oldView,
-    decisions.filter((d) => d.claimKey !== 'amount'),
-  )
+  await decide(oldView, decisions.filter((d) => d.claimKey !== 'amount'))
   const other = await inspect(b)
   await expect(decide(other, decisions)).rejects.toThrow('approved replacement')
   await decide(other, approved(other, await inspectTarget(b, bLink, next)))
-  await t.mutation(queue.setState, { generation, state: 'sealed' })
-  await t.mutation(queue.start, {
-    generation: 'rollback',
-    mode: 'replay',
-    sourceSlugs: ['lpsc'],
-  })
+  await sealAndStart('rollback')
   for (const row of [a, b]) {
     const current = await notice(row)
     expect(current?.state).toBe('correction')
@@ -485,18 +425,11 @@ test('the same corrected dollar amount requires separate approval on both archiv
     expect(await t.run((ctx) => ctx.db.get('receipts', row._id))).toEqual(row)
   }
   for (const mode of [generation, 'rollback']) {
-    const summary = await t.query(review.audit, {
-      generation: mode,
-      paginationOpts,
-    })
+    const summary = await auditGen(mode)
     expect(summary.totals.readyReceipts).toBe(2)
     expect(summary.page.every((r) => r.state === 'correction')).toBe(true)
   }
-  await t.run((ctx) =>
-    ctx.db.patch('pipelineVersions', next.draft.versionId, {
-      digest: 'changed',
-    }),
-  )
+  await patch('pipelineVersions', next.draft.versionId, { digest: 'changed' })
   for (const row of [a, b]) {
     expect((await notice(row))?.state).toBe('review')
     expect((await notice(row))?.notices).toEqual([])
@@ -504,18 +437,8 @@ test('the same corrected dollar amount requires separate approval on both archiv
 })
 
 test('a later result retains the proposal date and labels the change as an update', async () => {
-  const {
-    t,
-    add,
-    publish,
-    link,
-    replace,
-    inspect,
-    inspectTarget,
-    decide,
-    notice,
-    slug,
-  } = await setup()
+  const { add, publish, link, replace, inspect, inspectTarget, decide, notice, slug, sealAndStart, auditGen } =
+    await setup()
   const prior = await add(proposal)
   const row = await publish(prior, 'roof-proposal')
   const linkId = await link(row, prior)
@@ -525,10 +448,7 @@ test('a later result retains the proposal date and labels the change as an updat
   const next = await inspectTarget(row, linkId, result)
   expect(next.kind).toBe('superseded')
   await decide(view, approved(view, next))
-  expect(await notice(row)).toMatchObject({
-    state: 'superseded',
-    publishedAt: old,
-  })
+  expect(await notice(row)).toMatchObject({ state: 'superseded', publishedAt: old })
   expect(
     (await notice(row))?.notices.find((d) => d.claimKey === 'status'),
   ).toMatchObject({
@@ -537,21 +457,14 @@ test('a later result retains the proposal date and labels the change as an updat
     text: 'approved',
   })
   expect((await notice(row))?.redirectEventKey).toBeUndefined()
-  await t.mutation(queue.setState, { generation, state: 'sealed' })
-  await t.mutation(queue.start, {
-    generation: 'previous',
-    mode: 'replay',
-    sourceSlugs: ['lpsc'],
-  })
+  await sealAndStart('previous')
   expect(await slug(row)).toEqual(await notice(row))
   expect((await inspect(row)).ready).toBe(true)
-  for (const version of [generation, 'previous']) {
-    const check = await t.query(review.audit, {
-      generation: version,
-      paginationOpts,
+  for (const version of [generation, 'previous'])
+    expect((await auditGen(version)).page[0]).toMatchObject({
+      state: 'superseded',
+      ready: true,
     })
-    expect(check.page[0]).toMatchObject({ state: 'superseded', ready: true })
-  }
 })
 
 test('archive evidence can correct a transcription error without a new event, with a visible, reversible review trail', async () => {
@@ -640,7 +553,7 @@ test('archive evidence can correct a transcription error without a new event, wi
 })
 
 test('an exact, unique archived locator and a reviewer are mandatory for each claim', async () => {
-  const { t, add, publish, inspect, decide, notice } = await setup()
+  const { t, add, publish, inspect, decide, notice, patch } = await setup()
   const row = await publish(await add(), 'evidence-test')
   const before = await inspect(row)
   const [choice] = archiveDecisions(before)
@@ -665,117 +578,66 @@ test('an exact, unique archived locator and a reviewer are mandatory for each cl
   ]) {
     await expect(
       decide(before, [
-        {
-          ...choice,
-          source: {
-            ...choice.source,
-            citation: { ...choice.source.citation, ...part },
-          },
-        },
+        { ...choice, source: { ...choice.source, citation: { ...choice.source.citation, ...part } } },
       ]),
     ).rejects.toThrow('unique quotation')
   }
-  const copy = await t.run((ctx) =>
-    ctx.db.get('sourceDocuments', row.documentId),
-  )
-  await t.run((ctx) =>
-    ctx.db.patch('sourceDocuments', row.documentId, {
-      extractedText: copy!.extractedText + '\n' + choice.source.citation.quote,
-    }),
-  )
+  const copy = await t.run((ctx) => ctx.db.get('sourceDocuments', row.documentId))
+  await patch('sourceDocuments', row.documentId, {
+    extractedText: copy!.extractedText + '\n' + choice.source.citation.quote,
+  })
   await expect(decide(before, [choice])).rejects.toThrow('changed')
-  const changed = await inspect(row)
-  await expect(decide(changed, [choice])).rejects.toThrow('unique quotation')
+  await expect(decide(await inspect(row), [choice])).rejects.toThrow('unique quotation')
   expect(await notice(row)).toBeNull()
-  await t.run((ctx) =>
-    ctx.db.patch('sourceDocuments', row.documentId, {
-      reparsedText: copy!.extractedText,
-    }),
-  )
-  const reparse = await inspect(row)
-  await decide(reparse, [
-    { ...choice, source: { ...choice.source, reading: 'reparsed' } },
-  ])
+  await patch('sourceDocuments', row.documentId, { reparsedText: copy!.extractedText })
+  await decide(await inspect(row), [{ ...choice, source: { ...choice.source, reading: 'reparsed' } }])
   expect((await inspect(row)).reviewed).toBe(1)
-  await t.run((ctx) =>
-    ctx.db.patch('sourceDocuments', row.documentId, {
-      reparsedText: copy!.extractedText + '\nA different ending.',
-    }),
-  )
+  await patch('sourceDocuments', row.documentId, {
+    reparsedText: copy!.extractedText + '\nA different ending.',
+  })
   expect((await inspect(row)).reviewed).toBe(0)
 })
 
 test('changed archive bytes, old claim text and removed fields invalidate prior review, preserving the evidence', async () => {
-  const { t, add, publish, inspect, decide, notice, slug } = await setup()
+  const { t, add, publish, inspect, decide, notice, slug, patch } = await setup()
   const row = await publish(await add(), 'changed-record')
   const view = await inspect(row)
   const choices = archiveDecisions(view)
   await decide(view, choices)
-  const document = await t.run((ctx) =>
-    ctx.db.get('sourceDocuments', row.documentId),
-  )
-  await t.run((ctx) =>
-    ctx.db.patch('sourceDocuments', row.documentId, {
-      contentHash: 'replacement',
-    }),
-  )
-  expect(await notice(row)).toEqual({
-    state: 'review',
-    publishedAt: old,
-    notices: [],
+  const document = (await t.run((ctx) => ctx.db.get('sourceDocuments', row.documentId)))!
+  await patch('sourceDocuments', row.documentId, { contentHash: 'replacement' })
+  expect(await notice(row)).toEqual({ state: 'review', publishedAt: old, notices: [] })
+  await patch('sourceDocuments', row.documentId, {
+    contentHash: document.contentHash,
+    extractedText: document.extractedText + '\nSigned correction.',
   })
-  await t.run((ctx) =>
-    ctx.db.patch('sourceDocuments', row.documentId, {
-      contentHash: document!.contentHash,
-      extractedText: document!.extractedText + '\nSigned correction.',
-    }),
-  )
   expect((await inspect(row)).reviewed).toBe(0)
-  await t.run(async (ctx) => {
-    await ctx.db.patch('sourceDocuments', row.documentId, {
-      extractedText: document!.extractedText,
-    })
-    await ctx.db.patch('receipts', row._id, {
-      headline: 'Changed after approval',
-      tldrBullets: [],
-    })
-  })
+  await patch('sourceDocuments', row.documentId, { extractedText: document.extractedText })
+  await patch('receipts', row._id, { headline: 'Changed after approval', tldrBullets: [] })
   await expect(decide(view, choices)).rejects.toThrow('changed')
   expect((await inspect(row)).removed).toContain('bullet.0')
   expect((await t.run((ctx) => legacyNotice(ctx, row)))?.state).toBe('review')
-  const history = await t.query(review.history, {
-    receiptId: row._id,
-    paginationOpts,
-  })
+  const history = await t.query(review.history, { receiptId: row._id, paginationOpts })
   expect(history.page).toHaveLength(choices.length)
   expect(history.page.some((h) => h.previous === row.headline)).toBe(true)
-  await t.run((ctx) =>
-    ctx.db.patch('receipts', row._id, { reviewState: 'flagged' }),
-  )
+  await patch('receipts', row._id, { reviewState: 'flagged' })
   expect(await notice(row)).toBeNull()
   expect(await slug(row)).toBeNull()
   expect(await t.query(review.inspect, { receiptId: row._id })).toBeNull()
 })
 
 test('no shared link can hide a later approved correction behind an earlier archive decision', async () => {
-  const { t, add, publish, link, inspect, decide, replace } = await setup()
+  const { add, publish, link, inspect, decide, replace, auditGen } = await setup()
   const first = await add()
   const row = await publish(first, 'first-edition')
   await link(row, first)
   const record = await inspect(row)
   await decide(record, archiveDecisions(record))
-  expect(
-    (await t.query(review.audit, { generation, paginationOpts })).totals
-      .readyReceipts,
-  ).toBe(1)
+  expect((await auditGen()).totals.readyReceipts).toBe(1)
   const change = await add(corrected)
   await replace(first, change, 'correction')
-  const audit = await t.query(review.audit, { generation, paginationOpts })
-  expect(audit.page[0]).toMatchObject({
-    state: 'review',
-    mapping: 'conflict',
-    ready: false,
-  })
+  const audit = await auditGen()
+  expect(audit.page[0]).toMatchObject({ state: 'review', mapping: 'conflict', ready: false })
   expect(audit.totals.blockedReceipts).toBe(1)
   expect(audit.totals.unresolved).toBe(record.claims.length)
 })

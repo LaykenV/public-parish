@@ -2,7 +2,7 @@ import type { Id } from '../_generated/dataModel'
 import type { ActionCtx } from '../_generated/server'
 import { completeDecision } from '../ai/provider'
 import type { DecisionAnswer, DecisionQuestion } from '../ai/types'
-import { hasPaymentDetails, PAYMENT_HOLD } from '../pipeline/modelPrivacy'
+import { hasPaymentDetails, PAYMENT_HOLD } from '../pipeline/segmentsSensitive'
 
 export type GateLane = 'archive_only' | 'standard' | 'high_heat'
 
@@ -52,16 +52,20 @@ export const TRIAGE_QUESTIONS: Record<string, DecisionQuestion> = {
   },
 }
 
-// Calibrated on the golden set (6/6 lane accuracy, 0 false negatives):
-// - Recall-first safety floor: if p(consequential) >= 0.30, never skip.
-// - High-confidence routine override: if p(consequential) < 0.25 and
-//   p(routine_only) > 0.85 (e.g., clean small-district audit with zero
-//   findings), archive for Ask only.
+// Gemini returns a fractional score on the zero-based criteria above.
+// The last two levels cover major local decisions and statewide impact.
+const MAJOR_IMPACT = 3
+export function validImpactScore(score: number): boolean {
+  return Number.isFinite(score) && score >= 0 && score <= 4
+}
+
 export function classifyTriageAnswers(
   answers: Partial<Record<string, DecisionAnswer>>,
+  policy: 'packet' | 'legacy' = 'packet',
 ): TriageResult {
   const pImpact = answers.has_consequential_impact?.noul ?? null
   const pRoutine = answers.is_routine_or_ceremonial_only?.noul ?? null
+  const impactScore = answers.resident_impact?.score ?? null
   const rawChoice = answers.lane?.choice
 
   let lane: GateLane =
@@ -71,15 +75,28 @@ export function classifyTriageAnswers(
       ? rawChoice
       : 'standard'
 
-  if (lane === 'archive_only' && pImpact !== null && pImpact >= 0.3) {
+  const scored = impactScore !== null && validImpactScore(impactScore)
+  const major = policy === 'packet' && scored && impactScore >= MAJOR_IMPACT
+  const recallFloor = policy === 'legacy' ? 0.3 : 0.45
+  // A serious impact signal takes precedence over contradictory routine
+  // answers. A score alone cannot upgrade an item to the expensive writer.
+  if (
+    lane === 'archive_only' &&
+    (major || (pImpact !== null && pImpact >= recallFloor))
+  ) {
     lane = 'standard'
   } else if (
+    !major &&
     pImpact !== null &&
     pRoutine !== null &&
     pImpact < 0.25 &&
     pRoutine > 0.85
   ) {
     lane = 'archive_only'
+  }
+
+  if (policy === 'packet' && lane === 'high_heat' && scored && !major) {
+    lane = 'standard'
   }
 
   const impactPct = pImpact === null ? 'n/a' : `${Math.round(pImpact * 100)}%`
@@ -132,5 +149,5 @@ export async function triageDocument(
       reason: `Decision gate unavailable (${outcome.detail}); falling back to standard tier.`,
     }
   }
-  return classifyTriageAnswers(outcome.result.answers)
+  return classifyTriageAnswers(outcome.result.answers, 'legacy')
 }

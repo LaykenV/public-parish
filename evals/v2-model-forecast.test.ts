@@ -6,6 +6,7 @@ import { afterEach, expect, test } from 'vitest'
 import { inventoryItems, READER_VERSION } from '../convex/pipeline/segments'
 import { EXTRACTION_PROMPT_VERSION } from '../convex/receipts/extractionPrompt'
 import { REVIEW_PROMPT_VERSION } from '../convex/receipts/reviewPrompt'
+import { snapshotName } from '../scripts/v2-evidence'
 import { digest, LIMITS, ROLES } from './v2-model-budget'
 import {
   launchListings,
@@ -104,8 +105,7 @@ function manifest(
     bytes: 5,
     contentType: 'application/pdf',
   }
-  const context = digest(JSON.stringify([sourceSlug, title, file.contentType]))
-  const reading = [file.digest, context, READER_VERSION].join('-') + '.json'
+  const reading = snapshotName(file.digest, sourceSlug, title, file.contentType)
   const text =
     'The city council voted on the bike path. The motion passed by a vote of five to zero.'
   const pages = [
@@ -270,8 +270,8 @@ test('rolling inventory can count stale summaries separately without pricing the
 
 test('the same whitelist drives the printed plan and the backfill worksheet', () => {
   const plan = launchPlan()
-  expect(plan.sourceCount).toBe(204)
-  expect(plan.listingCount).toBe(254)
+  expect(plan.sourceCount).toBe(188)
+  expect(plan.listingCount).toBe(237)
   expect(plan.jurisdictions).toHaveLength(14)
   expect(
     plan.sources.flatMap((s) => s.checks.map((c) => c.listingKey)),
@@ -318,5 +318,39 @@ test('a replaced original cannot earn evidence or a price', () => {
     staleSnapshots: 1,
     read: 0,
     uniqueReadyItems: 0,
+  })
+})
+
+test('undated and context archives stay archive_only in forecast unless explicitly opted in', () => {
+  const dir = manifest([
+    dated,
+    { selection: 'undated', url: 'https://example.gov/archive-1' },
+    { selection: 'context', url: 'https://example.gov/context-1' },
+  ])
+  const tightened = forecast(dir, [journal()])
+  expect(tightened.total).toMatchObject({
+    read: 3,
+    undated: 1,
+    readyItems: 3,
+    archiveOnlyItems: 2,
+    uniqueReadyItems: 1,
+    allReady: { items: 1, triageOnlyMicros: 3 },
+  })
+  const withUndated = forecast(dir, [journal()], undefined, false, undefined, {
+    includeUndated: true,
+  })
+  expect(withUndated.total).toMatchObject({
+    archiveOnlyItems: 1,
+    uniqueReadyItems: 2,
+    allReady: { items: 2, triageOnlyMicros: 6 },
+  })
+  const withBoth = forecast(dir, [journal()], undefined, false, undefined, {
+    includeUndated: true,
+    includeContext: true,
+  })
+  expect(withBoth.total).toMatchObject({
+    archiveOnlyItems: 0,
+    uniqueReadyItems: 3,
+    allReady: { items: 3, triageOnlyMicros: 9 },
   })
 })

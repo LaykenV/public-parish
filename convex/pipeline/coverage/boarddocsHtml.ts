@@ -17,6 +17,18 @@ import type { AgendaItem, Board, Meeting } from './boarddocs'
 type Node = DefaultTreeAdapterTypes.Node
 type Element = DefaultTreeAdapterTypes.Element
 
+const SKIP_TAGS = new Set(['script', 'style', 'template', 'noscript', 'svg'])
+const WHITESPACE = /\s+/g
+const WHITESPACE_SPLIT = /\s+/
+const UNIQUE_ID = /^[A-Z0-9]{12}$/
+const BOARDDOCS_BLOCKED =
+  /access denied|you have been blocked|403 forbidden|verify (?:that )?you(?:'re| are) (?:a )?human|(?:check|verify)ing your browser|security checkpoint|enable javascript and cookies|are you a robot|unusual traffic|just a moment(?:\.|…)|\b(?:h|re)?captcha\b/i
+const NOTICE_LABEL =
+  /^(?:Date of Notice: \d{1,2}\/\d{1,2}\/\d{2,4}|Posted: [A-Za-z]+, [A-Za-z]+ \d{1,2}, 20\d\d(?: - \d{1,2}:\d\d ?[AP]\.?M\.?)?)/i
+const ATTACH_FILE = /^(?:[\w().,'~-]|%[\da-f]{2})+\.[a-z\d]{2,5}$/i
+const BAD_FILE_CHARS = /[%/\\?#\p{Cc}]/u
+const HIDDEN_STYLE = /(display\s*:\s*none|visibility\s*:\s*hidden)/i
+
 function attr(el: Element, key: string) {
   return el.attrs.find((a) => a.name === key)?.value ?? ''
 }
@@ -24,7 +36,7 @@ function attr(el: Element, key: string) {
 function matches(el: Element, selector: string) {
   if (selector.startsWith('#')) return attr(el, 'id') === selector.slice(1)
   if (selector.startsWith('.'))
-    return attr(el, 'class').split(/\s+/).includes(selector.slice(1))
+    return attr(el, 'class').split(WHITESPACE_SPLIT).includes(selector.slice(1))
   return el.tagName === selector
 }
 
@@ -33,12 +45,7 @@ function all(root: Node, selector: string) {
   function walk(node: Node, depth: number) {
     check(depth < 128)
     if ('tagName' in node) {
-      if (
-        ['script', 'style', 'template', 'noscript', 'svg'].includes(
-          node.tagName,
-        )
-      )
-        return
+      if (SKIP_TAGS.has(node.tagName)) return
       if (matches(node, selector)) result.push(node)
     }
     if ('childNodes' in node)
@@ -61,12 +68,12 @@ function value(el: Element) {
     if (!('childNodes' in node)) return ''
     return node.childNodes.map(text).join('')
   }
-  return text(el).replace(/\s+/g, ' ').trim()
+  return text(el).replace(WHITESPACE, ' ').trim()
 }
 
 function idOf(el: Element) {
   const id = attr(el, 'id')
-  check(/^[A-Z0-9]{12}$/.test(id) && attr(el, 'unique') === id)
+  check(UNIQUE_ID.test(id) && attr(el, 'unique') === id)
   return id
 }
 
@@ -78,17 +85,13 @@ function named(root: Node, selector: string) {
 
 function publicPage(board: Board, html: string) {
   const visible = htmlSections(html)
-  const text = visible.sections.join(' ').replace(/\s+/g, ' ')
+  const text = visible.sections.join(' ').replace(WHITESPACE, ' ')
   check(
     text &&
       !visible.issues.includes('html_limit') &&
       !containsPaymentDetails(text),
   )
-  check(
-    !/access denied|you have been blocked|403 forbidden|verify (?:that )?you(?:'re| are) (?:a )?human|(?:check|verify)ing your browser|security checkpoint|enable javascript and cookies|are you a robot|unusual traffic|just a moment(?:\.|…)|\b(?:h|re)?captcha\b/i.test(
-      text,
-    ),
-  )
+  check(!BOARDDOCS_BLOCKED.test(text))
   const doc = parse(html, { sourceCodeLocationInfo: true })
   check(named(doc, '#SiteTitle1') === boards[board].name)
   check(attr(one(doc, '#is-anonymous'), 'value') === 'true')
@@ -207,10 +210,7 @@ export function readAgenda(board: Board, meeting: Meeting, html: string) {
   const view = checkMeeting(board, doc, meeting)
   const meetings = history(board, doc, meeting)
   const description = value(one(view, '.meeting-description'))
-  const notice =
-    /^(?:Date of Notice: \d{1,2}\/\d{1,2}\/\d{2,4}|Posted: [A-Za-z]+, [A-Za-z]+ \d{1,2}, 20\d\d(?: - \d{1,2}:\d\d ?[AP]\.?M\.?)?)/i.exec(
-      description,
-    )
+  const notice = NOTICE_LABEL.exec(description)
   return {
     meetings,
     // Quote the label. A notice date alone doesn't prove a posting time.
@@ -229,10 +229,10 @@ function attachment(board: Board, itemId: string, link: Element) {
   const id = attr(link, 'unique')
   const url = attr(link, 'href')
   const root = new URL('pfiles/' + id + '/$file/', boards[board].index).href
-  check(/^[A-Z0-9]{12}$/.test(id) && url.startsWith(root) && url.length <= 2048)
+  check(UNIQUE_ID.test(id) && url.startsWith(root) && url.length <= 2048)
   const file = url.slice(root.length)
-  check(/^(?:[\w().,'~-]|%[\da-f]{2})+\.[a-z\d]{2,5}$/i.test(file))
-  check(!/[%/\\?#\p{Cc}]/u.test(decodeURIComponent(file)))
+  check(ATTACH_FILE.test(file))
+  check(!BAD_FILE_CHARS.test(decodeURIComponent(file)))
   return { id, url }
 }
 
@@ -328,11 +328,7 @@ export function readAgendaItem(
         !node.attrs.some((a) => a.name === 'hidden') &&
           attr(node, 'aria-hidden') !== 'true',
       )
-      check(
-        !/(display\s*:\s*none|visibility\s*:\s*hidden)/i.test(
-          attr(node, 'style'),
-        ),
-      )
+      check(!HIDDEN_STYLE.test(attr(node, 'style')))
     }
   }
   return {

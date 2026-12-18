@@ -112,6 +112,11 @@ export const pipelineTables = {
     updatedAt: v.number(),
     allowPaid: v.boolean(),
     automatic: v.boolean(),
+    // Configurable recent window (default 30 days) and explicit opt-ins for
+    // paying to extract undated or older context archives (both off by default).
+    backfillWindowDays: v.optional(v.number()),
+    includeUndatedPaid: v.optional(v.boolean()),
+    includeContextPaid: v.optional(v.boolean()),
     // Used for fair rotation between sources even when one listing has a
     // multi-year archive. The separate stage lanes reserve space for notices.
     cursor: v.number(),
@@ -339,6 +344,7 @@ export const pipelineTables = {
     ...pageData.fields,
   }).index('by_readingId_and_number', ['readingId', 'number']),
   pipelineItems: defineTable({
+    jurisdictionSlug: v.optional(jurisdictionSlug),
     ...itemData.fields,
     generation: v.string(),
     readingId: v.id('pipelineReadings'),
@@ -348,12 +354,18 @@ export const pipelineTables = {
     reason: v.optional(v.string()),
     modelFingerprint: v.optional(v.string()),
   })
+    .searchIndex('search_archive', {
+      searchField: 'itemText',
+      filterFields: ['generation', 'disposition', 'status', 'jurisdictionSlug'],
+    })
     .index('by_readingId_and_disposition', ['readingId', 'disposition'])
     .index('by_readingId_and_ordinal', ['readingId', 'ordinal'])
     .index('by_generation_and_disposition', ['generation', 'disposition'])
     .index('by_generation_and_itemKey', ['generation', 'itemKey']),
 
   pipelineDrafts: defineTable({
+    updateDueAt: v.optional(v.number()),
+    updateIssue: v.optional(v.string()),
     generation: v.string(),
     mode: runMode,
     itemId: v.id('pipelineItems'),
@@ -371,6 +383,8 @@ export const pipelineTables = {
     searchText: v.string(),
   })
     .index('by_itemId', ['itemId'])
+    .index('by_generation_and_updateIssue', ['generation', 'updateIssue'])
+    .index('by_generation_and_updateDueAt', ['generation', 'updateDueAt'])
     .index('by_generation_and_status_and_verifiedAt', [
       'generation',
       'status',

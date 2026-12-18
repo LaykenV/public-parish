@@ -30,19 +30,24 @@ const blocks = new Set([
 ])
 const hiddenStyle =
   /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b/i
+const IMAGE_EVIDENCE_RE =
+  /(?:agenda|vote|table|minutes|ordinance|budget|exhibit|signature|draft|approved)/i
+const ABS_POS_RE = /(?:^|;)\s*position\s*:\s*absolute\b/i
+const SVG_IMAGE_TAGS = new Set(['text', 'foreignObject', 'image'])
+const EMBEDDED_TAGS = new Set(['iframe', 'embed', 'object', 'canvas'])
+const LINKED_EXT_RE = /\.(?:pdf|docx?|xlsx?)(?:[?#]|$)/i
+const HEADING_TAG_RE = /^h[1-6]$/
 
 // Diligent sometimes places a faint, wide stamp over the page. The same
 // template can carry different words, including "Draft". Never interpret
 // its contents from size, style, link text or the presence of signatures.
 export function needsImageReview(attrs: Record<string, string | undefined>) {
-  const evidence =
-    /(?:agenda|vote|table|minutes|ordinance|budget|exhibit|signature|draft|approved)/i
   return (
-    evidence.test(attrs.alt ?? '') ||
-    (!attrs.src?.startsWith('data:') && evidence.test(attrs.src ?? '')) ||
+    IMAGE_EVIDENCE_RE.test(attrs.alt ?? '') ||
+    (!attrs.src?.startsWith('data:') &&
+      IMAGE_EVIDENCE_RE.test(attrs.src ?? '')) ||
     Number(attrs.height) >= 360 ||
-    (Number(attrs.width) >= 450 &&
-      /(?:^|;)\s*position\s*:\s*absolute\b/i.test(attrs.style ?? ''))
+    (Number(attrs.width) >= 450 && ABS_POS_RE.test(attrs.style ?? ''))
   )
 }
 
@@ -52,8 +57,11 @@ export function htmlSections(html: string) {
   // Cap the tree before allocating millions of nodes in a small but
   // deeply packed response. Every such rejection remains an open reading.
   let tags = 0
-  for (const _ of html.matchAll(/<[a-z]/gi)) {
-    if (++tags > 75_000) return { sections: [], issues: ['html_limit'] }
+  for (let i = html.indexOf('<'); i >= 0; i = html.indexOf('<', i + 1)) {
+    const c = html.charCodeAt(i + 1)
+    if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) {
+      if (++tags > 75_000) return { sections: [], issues: ['html_limit'] }
+    }
   }
   const doc = parse(html)
   const sections: string[] = []
@@ -83,9 +91,7 @@ export function htmlSections(html: string) {
     if ('attrs' in node) {
       if (
         tag === 'svg' &&
-        node.childNodes.some((child) =>
-          ['text', 'foreignObject', 'image'].includes(child.nodeName),
-        )
+        node.childNodes.some((child) => SVG_IMAGE_TAGS.has(child.nodeName))
       ) {
         issues.add('image_content')
       }
@@ -97,27 +103,21 @@ export function htmlSections(html: string) {
         )
       )
         return
-      if (['iframe', 'embed', 'object', 'canvas'].includes(tag))
-        issues.add('embedded_content')
+      if (EMBEDDED_TAGS.has(tag)) issues.add('embedded_content')
       if (
         tag === 'a' &&
         node.attrs.some(
-          ({ name, value }) =>
-            name === 'href' && /\.(?:pdf|docx?|xlsx?)(?:[?#]|$)/i.test(value),
+          ({ name, value }) => name === 'href' && LINKED_EXT_RE.test(value),
         )
       )
         issues.add('linked_attachment')
-      if (
-        tag === 'img' &&
-        needsImageReview(
-          Object.fromEntries(
-            node.attrs.map(({ name, value }) => [name, value]),
-          ),
-        )
-      )
-        issues.add('image_content')
+      if (tag === 'img') {
+        const imgAttrs: Record<string, string> = {}
+        for (const { name, value } of node.attrs) imgAttrs[name] = value
+        if (needsImageReview(imgAttrs)) issues.add('image_content')
+      }
     }
-    const heading = /^h[1-6]$/.test(tag)
+    const heading = HEADING_TAG_RE.test(tag)
     if (heading || tag === 'article' || tag === 'section') flush()
     if (blocks.has(tag)) parts.push('\n')
     for (const child of node.childNodes) walk(child, depth + 1)

@@ -7,39 +7,32 @@ import {
   USER_AGENT,
 } from '../../sources/http'
 import type { SourceConfig } from '../../sources/registry'
+import { isId, object } from './shared'
+import type { Report } from './shared'
 import type { BodyCheck, ExtraSource } from './types'
 
 const HOST = 'lpscpubvalence.lpsc.louisiana.gov'
 const PORTAL = `https://${HOST}/portal/PSC`
 const PAGE_SIZE = 100
-const MAX_PAGES = 3
+const MAX_PAGES = 5
 const MAX_LINKS = 500
+const ASP_DATE = /^\/Date\((\d{13})\)\/$/
+const SESSION_MINUTES = /^(?:Executive Minutes|Minutes of B & E)\b/i
+const FILE_ID_RE = /^[A-Za-z0-9+/]{11}=$/
+const PDF_EXT = /\.pdf$/i
+
 const watches = [
   { number: 'U-37882', id: 32728 },
   { number: 'U-37425', id: 32146 },
 ]
 type Docket = (typeof watches)[number]
 type Grid = 'DocketSearch' | 'Docket_Documents' | 'OrderSearch'
-type Report = (problem: string) => void
 
-function isRow(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === 'object' && !Array.isArray(value)
-}
-
-function isId(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
-}
-
-// The PSC sends ASP.NET timestamps. Keep Date Filed as a local document
-// date. Publication, the vote and the effective date can all be different.
 function filedDay(value: unknown): string | undefined {
-  const match =
-    typeof value === 'string' && /^\/Date\((\d{13})\)\/$/.exec(value)
+  const match = typeof value === 'string' && ASP_DATE.exec(value)
   return match ? chicagoDay(Number(match[1])) : undefined
 }
 
-// These are the read-only Kendo grids behind Document Access. The plain HTML
-// of DocketDetails contains empty tables, even on an active docket.
 async function grid(
   source: SourceConfig,
   docket: Docket,
@@ -72,11 +65,11 @@ async function grid(
   )
   if (!response.ok)
     throw new Error(`LPSC ${name} returned HTTP ${response.status}.`)
-  const bytes = await readBoundedBytes(response, url, 1024 * 1024)
-  const text = new TextDecoder().decode(bytes)
-  if (BLOCKED_PAGE.test(text.slice(0, 5_000))) {
+  const text = new TextDecoder().decode(
+    await readBoundedBytes(response, url, 1024 * 1024),
+  )
+  if (BLOCKED_PAGE.test(text.slice(0, 5_000)))
     throw new Error(`LPSC ${name} returned a bot check.`)
-  }
   let data: unknown
   try {
     data = JSON.parse(text)
@@ -84,7 +77,7 @@ async function grid(
     throw new Error(`LPSC ${name} did not return JSON.`)
   }
   if (
-    !isRow(data) ||
+    !object(data) ||
     data.Errors ||
     !Array.isArray(data.Data) ||
     data.Data.length > PAGE_SIZE ||
@@ -95,31 +88,24 @@ async function grid(
   return { rows: data.Data, total: data.Total }
 }
 
-function matches(docket: Docket, row: unknown) {
-  return (
-    isRow(row) &&
-    row.MatterNumber === docket.number &&
-    row.MatterId === docket.id
-  )
-}
+const matches = (docket: Docket, row: unknown) =>
+  object(row) &&
+  row.MatterNumber === docket.number &&
+  row.MatterId === docket.id
 
-function synopsis(
+const synopsis = (
   docket: Docket,
   id: number,
   label: string,
   date?: string,
-): FoundDocument {
-  return {
-    url: `${PORTAL}/DocumentDetails?documentId=${id}`,
-    title: `${docket.number} ${label} ${id} (synopsis)`,
-    officialId: `${docket.number}:${id}`,
-    recordKind: 'other',
-    ...(date && { publishedDate: date }),
-  }
-}
+): FoundDocument => ({
+  url: `${PORTAL}/DocumentDetails?documentId=${id}`,
+  title: `${docket.number} ${label} ${id} (synopsis)`,
+  officialId: `${docket.number}:${id}`,
+  recordKind: 'other',
+  ...(date && { publishedDate: date }),
+})
 
-// Keep the parent entry and file identity even when a filing mentions a
-// different docket. The report of proceedings is a filing, not minutes.
 function* entryLinks(
   docket: Docket,
   id: number,
@@ -140,28 +126,25 @@ function* entryLinks(
     if (
       row.DocumentType === 'Filing' &&
       typeof row.Description === 'string' &&
-      /^(?:Executive Minutes|Minutes of B & E)\b/i.test(row.Description)
+      SESSION_MINUTES.test(row.Description)
     ) {
       yield synopsis(docket, id, 'session entry', date)
     } else report(`${label} has no public file.`)
     return
   }
   for (const file of row.Files) {
-    // The portal's buildViewDocumentLinks encodes FileId once. Ignore any
-    // supplied URLs and restrict the opaque ID to the observed base64 shape.
     if (
-      !isRow(file) ||
+      !object(file) ||
       typeof file.FileId !== 'string' ||
-      !/^[A-Za-z0-9+/]{11}=$/.test(file.FileId) ||
+      !FILE_ID_RE.test(file.FileId) ||
       typeof file.FileName !== 'string' ||
-      !/\.pdf$/i.test(file.FileName)
+      !PDF_EXT.test(file.FileName)
     ) {
       report(`${label} has an unsupported attachment.`)
       continue
     }
     yield {
       url: `${PORTAL}/ViewFile?fileId=${encodeURIComponent(file.FileId)}`,
-      // Avoid inferring a filing date from a date referenced in a filename.
       title: date ? `${label} · ${file.FileName.slice(0, 300)}` : label,
       officialId: `${docket.number}:${id}:${file.FileId}`,
       recordKind: row.DocumentType === 'Order' ? 'order' : 'other',
@@ -202,7 +185,7 @@ async function discoverDocket(
     if (total !== result.total)
       report(`${docket.number} changed during paging.`)
     for (const row of result.rows) {
-      if (!isRow(row) || !isId(row.DocumentId)) {
+      if (!object(row) || !isId(row.DocumentId)) {
         report(`${docket.number} has an unreadable docket entry.`)
         continue
       }
@@ -211,11 +194,10 @@ async function discoverDocket(
       for (const entry of entryLinks(docket, id, row, report)) {
         const existing = found.get(entry.url)
         if (existing) {
-          if (existing.officialId !== entry.officialId) {
+          if (existing.officialId !== entry.officialId)
             report(
               `${docket.number} has a file listed under different document IDs.`,
             )
-          }
           continue
         }
         if (found.size >= MAX_LINKS) {
@@ -228,17 +210,14 @@ async function discoverDocket(
     }
     if (page * PAGE_SIZE >= total || !result.rows.length) break
   }
-  if (!total || documents.size !== total) {
+  if (!total || documents.size !== total)
     report(`${docket.number} docket inventory is incomplete.`)
-  }
 
-  // Check the orders tab independently. If it leads the docket, keep the
-  // official detail page as a lead and flag the missing PDF for another scan.
   const index = await grid(source, docket, 'OrderSearch').catch(() => null)
   const indexed = new Set<number>()
   for (const row of index?.rows ?? []) {
     if (
-      !isRow(row) ||
+      !object(row) ||
       !isId(row.OrderId) ||
       !Array.isArray(row.Dockets) ||
       !row.Dockets.some((d) => matches(docket, d))
@@ -268,8 +247,6 @@ async function discoverDocket(
   return [...found.values()]
 }
 
-// Keep each docket's scan and failures independent. The existing lpsc source
-// owns the meeting agendas, supplements and approved minutes.
 export const sources: ExtraSource[] = watches.map((docket) => ({
   slug: `lpsc-${docket.number.toLowerCase()}`,
   name: `Louisiana Public Service Commission ${docket.number} filings and orders`,

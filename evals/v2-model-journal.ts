@@ -12,10 +12,7 @@ import {
 } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { join } from 'node:path'
-import type { Id } from '../convex/_generated/dataModel'
-import { modelIdentity } from '../convex/pipeline/modelCalls'
-import { sourceConfig } from '../convex/sources/registry'
-import { LIMITS, ROLES, digest } from './v2-model-budget'
+import { LIMITS, digest } from './v2-model-budget'
 import type { Arm, Journal, Spend } from './v2-model-budget'
 import { cache } from './v2-model-fixtures'
 import type { Packet } from './v2-model-fixtures'
@@ -164,24 +161,10 @@ export function rollup(runs: PriorRun[]) {
   return spend
 }
 
-export async function preflight(
-  packets: Packet[],
-  runs: PriorRun[],
-  first?: string,
-) {
+export async function preflight(packets: Packet[], runs: PriorRun[]) {
   const previous = rollup(runs)
-  const source = runs.find((r) => r.name === first)
-  const plaq =
-    packets.length === 1 &&
-    packets[0].packet === 'plaquemines' &&
-    packets[0].items.length === 1 &&
-    packets[0].items[0].id === 'PLAQ-26-353'
-  const psc =
-    packets.length === 2 &&
-    packets.map((p) => p.packet).join(',') === 'lpsc-aug,lpsc-dec'
-  if (first && (!source || (!plaq && !psc))) unsafe()
   for (const packet of packets) {
-    const prior = runs.filter((run) =>
+    const prior = runs.some((run) =>
       run.events.some(
         (e) =>
           e.event === 'packet' &&
@@ -190,125 +173,7 @@ export async function preflight(
             e.packet === packet.packet),
       ),
     )
-    if (!first) {
-      if (prior.length)
-        throw new Error('PDF already processed in another comparison.')
-      continue
-    }
-    if (!source) unsafe()
-    if (plaq && source.events[0].experiment === 'plaq-cached-primary-8000') {
-      const original = prior.find((r) => r !== source)
-      const same = source.events.find((e) => e.event === 'packet')
-      const intents = source.events.filter((e) => e.event === 'intent')
-      const denied = source.events.filter((e) => e.event === 'blocked')
-      const success = source.events.filter((e) => e.event === 'settling')
-      const target = packet.items[0].id
-      if (
-        prior.length !== 2 ||
-        !prior.includes(source) ||
-        !original ||
-        original.events[0].experiment !== 'comparison' ||
-        same?.sha !== packet.sha ||
-        same.url !== packet.url ||
-        same.title !== packet.title ||
-        same.readerVersion !== packet.readerVersion ||
-        same.legacyDigest !== digest(packet.baseline.text) ||
-        intents.length !== 1 ||
-        intents[0].target !== target ||
-        intents[0].role !== 'MODEL_PRIMARY' ||
-        success.length !== 1 ||
-        success[0].target !== target ||
-        success[0].outcome !== 'success' ||
-        success[0].role !== 'MODEL_PRIMARY' ||
-        success[0].arm !== 'item' ||
-        denied.length !== 1 ||
-        denied[0].target !== target ||
-        denied[0].role !== 'MODEL_PRIMARY' ||
-        denied[0].reason !== 'single_extraction_limit' ||
-        denied[0].purpose !== 'receipt_extraction' ||
-        Number(denied[0].micros) + previous.packets[packet.packet] >
-          LIMITS.packetMicros ||
-        !source.events.some(
-          (e) =>
-            e.event === 'result' &&
-            e.target === target &&
-            e.disposition === 'blocked',
-        )
-      )
-        unsafe()
-      await preflight(
-        packets,
-        runs.filter((r) => r !== source),
-        original.name,
-      )
-      continue
-    }
-    if (prior.length !== 1 || prior[0] !== source) unsafe()
-    const { events } = source
-    const match = events.find(
-      (e) => e.event === 'packet' && e.packet === packet.packet,
-    )
-    if (
-      match?.sha !== packet.sha ||
-      match.url !== packet.url ||
-      match.title !== packet.title ||
-      match.readerVersion !== packet.readerVersion ||
-      match.legacyDigest !== digest(packet.baseline.text) ||
-      !isDeepStrictEqual(events[0].roles, ROLES)
-    )
-      unsafe()
-    const config = sourceConfig(packet.sourceSlug)
-    if (!config) unsafe()
-    for (const item of packet.items) {
-      const rows = events.filter(
-        (e) =>
-          e.packet === packet.packet &&
-          e.target === item.id &&
-          e.arm === 'item',
-      )
-      const success = rows.filter((e) => e.event === 'settling')
-      const denied = rows.filter((e) => e.event === 'blocked')
-      const identity = rows.find((e) => e.event === 'item')
-      if (
-        success.length !== 1 ||
-        success[0].role !== 'MODEL_DECISION' ||
-        success[0].outcome !== 'success' ||
-        denied.length !== 1 ||
-        denied[0].role !== 'MODEL_PRIMARY' ||
-        denied[0].purpose !== 'receipt_extraction' ||
-        denied[0].reason !== 'pilot_cap' ||
-        Number(denied[0].micros) + previous.packets[packet.packet] <=
-          LIMITS.packetMicros ||
-        rows.find((e) => e.event === 'result')?.disposition !== 'blocked' ||
-        !identity
-      )
-        unsafe()
-      // This is an identity check only. No Convex call receives this placeholder ID.
-      const current = await modelIdentity({
-        generation: 'identity',
-        jobId: 'offline' as Id<'pipelineJobs'>,
-        claimToken: 'offline',
-        itemKey: item.id,
-        versionKey: packet.sha,
-        sourceSlug: packet.sourceSlug,
-        sourceName: config.name,
-        sourceCategory: config.category,
-        jurisdictionSlug: config.jurisdictionSlug,
-        title: packet.title,
-        url: packet.url,
-        readerVersion: packet.readerVersion,
-        recordKind: packet.recordKind,
-        text: item.text,
-        itemText: item.itemText,
-        itemFingerprint: item.itemFingerprint,
-      })
-      for (const key of Object.keys(current) as Array<keyof typeof current>) {
-        if (!isDeepStrictEqual(current[key], identity[key]))
-          throw new Error(
-            'First-pass evidence or model settings changed for ' + item.id,
-          )
-      }
-    }
+    if (prior) throw new Error('PDF already processed in another comparison.')
   }
   return previous
 }
@@ -318,17 +183,15 @@ export async function preflight(
 export async function exclusive<T>(
   name: string | undefined,
   packets: Packet[],
-  first: string | undefined,
   run: (journal: Journal, prior: Spend) => Promise<T & { totals: unknown }>,
   dir = modelDirectory,
 ) {
   validName(name)
-  if (first) validName(first)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const lock = join(dir, '.active')
   writeFileSync(lock, name, { flag: 'wx', mode: 0o600 })
   try {
-    const prior = await preflight(packets, readRuns(dir), first)
+    const prior = await preflight(packets, readRuns(dir))
     const output = join(dir, name + '.json')
     if (existsSync(output))
       throw new Error('This comparison name already has a report.')

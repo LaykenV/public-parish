@@ -1,18 +1,16 @@
 // @vitest-environment node
 import { afterEach, expect, test, vi } from 'vitest'
+import {
+  stubFetchBody as serve,
+  TEST_DAY as day,
+} from '../../../evals/coverageTestHelpers'
 import { configuration } from '../catalog'
 import { discoverListing } from '../discovery'
 import { authority, officialKey } from '../policy'
 import { listDocuments } from '../../sources/adapters'
 import { combinedMeetingDay, councilItemBody } from './councilAgenda'
 
-const day = '2026-12-17'
 afterEach(() => vi.unstubAllGlobals())
-const serve = (text: string) =>
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => new Response(text)),
-  )
 
 test('archives an explicitly linked cancellation and keeps the scheduled agenda as separate evidence for the same body', async () => {
   const source = configuration('plaquemines-hearings')

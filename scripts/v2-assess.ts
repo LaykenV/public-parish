@@ -1,11 +1,17 @@
-// No network, database or provider access. Pass the output of v2-baseline,
+// No network, database or provider access. Pass a baseline snapshot,
 // the daily v2-manifest directory and, optionally, a focused reread.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { candidateSources, listingInfo } from '../convex/pipeline/catalog'
 import targets from '../evals/parish-sample.json'
-import { evaluate, hash, sampleDigest } from './v2-evidence'
+import {
+  evaluate,
+  hash,
+  isInsideDir,
+  PRIVATE_FILE,
+  sampleDigest,
+} from './v2-evidence'
 
 const { values } = parseArgs({
   options: {
@@ -20,7 +26,7 @@ if (!values.dir || !values.baseline || !values.out)
 if (hash(readFileSync('evals/parish-sample.json')) !== sampleDigest)
   throw new Error('Sample changed.')
 const out = resolve(values.out)
-if (out.startsWith(process.cwd() + '/'))
+if (isInsideDir(out, process.cwd()))
   throw new Error('Keep the per-record assessment outside the checkout.')
 const report = evaluate(
   targets,
@@ -35,10 +41,7 @@ const report = evaluate(
     ),
   ),
 )
-writeFileSync(out, JSON.stringify(report, null, 2) + '\n', {
-  mode: 0o600,
-  flag: 'wx',
-})
+writeFileSync(out, JSON.stringify(report, null, 2) + '\n', PRIVATE_FILE)
 console.log(
   JSON.stringify({
     day: report.day,

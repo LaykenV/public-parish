@@ -10,15 +10,17 @@ import {
   problemCode,
   retainObservation,
   sameListing,
-} from './v2-manifest-index'
+} from './v2-manifest'
 import type { Baseline, Target } from './v2-evidence'
 import {
   baselineFor,
   evaluate,
   hash,
+  packetCounts,
   primaryMatch,
   relation,
   sampleDigest,
+  snapshotName,
   validatePacket,
 } from './v2-evidence'
 
@@ -79,13 +81,7 @@ async function fixture() {
     contentType,
     sourceSlug: slug,
   })
-  const reading =
-    digest +
-    '-' +
-    hash(JSON.stringify([slug, title, contentType])) +
-    '-' +
-    READER_VERSION +
-    '.json'
+  const reading = snapshotName(digest, slug, title, contentType)
   const file = {
     digest,
     bytes: bytes.length,
@@ -95,14 +91,9 @@ async function fixture() {
   }
   const entry: Entry = {
     ...baseEntry(),
-    status: packet.complete ? 'read' : 'partial',
+    ...packetCounts(packet),
     file,
     reading,
-    pages: packet.pages.length,
-    items: packet.items.length,
-    ready: packet.items.filter((i) => i.status === 'ready').length,
-    ocr: 0,
-    blockedPages: 0,
   }
   const listing: Listing = {
     sourceSlug: slug,

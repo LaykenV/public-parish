@@ -2,7 +2,7 @@ import { parse, ValidationError } from 'convex-helpers/validators'
 import type { GenericValidator } from 'convex/values'
 
 import type { ActionCtx } from '../_generated/server'
-import { hasPaymentDetails, PAYMENT_HOLD } from '../pipeline/modelPrivacy'
+import { hasPaymentDetails, PAYMENT_HOLD } from '../pipeline/segmentsSensitive'
 import type { AiCallOutcome, AiRoute, ModelRole } from '../validators'
 import {
   fetchChatCompletion,

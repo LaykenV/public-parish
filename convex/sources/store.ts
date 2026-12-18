@@ -76,6 +76,8 @@ export const publicChecks = query({
       scheduled: v.boolean(),
       failed: v.boolean(),
       partial: v.boolean(),
+      gap: v.optional(v.string()),
+      gapName: v.optional(v.string()),
     }),
   ),
   handler: async (ctx, { place }) => {
@@ -142,6 +144,7 @@ export const dueSources = internalQuery({
   args: { now: v.number() },
   returns: v.array(v.string()),
   handler: async (ctx, args) => {
+    if (await activeGeneration(ctx)) return []
     const due: Array<{ slug: string; staleness: number }> = []
     for (const config of SOURCES) {
       const source = await ctx.db
@@ -183,6 +186,7 @@ export const startRun = internalMutation({
     v.object({ runId: v.id('ingestionRuns'), sourceId: v.id('sources') }),
   ),
   handler: async (ctx, args) => {
+    if (await activeGeneration(ctx)) return null
     const source = await ctx.db
       .query('sources')
       .withIndex('by_slug', (q) => q.eq('slug', args.slug))

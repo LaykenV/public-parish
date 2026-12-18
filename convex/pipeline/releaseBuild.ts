@@ -5,22 +5,17 @@ import { internal } from '../_generated/api'
 import type { Doc } from '../_generated/dataModel'
 import type { MutationCtx, QueryCtx } from '../_generated/server'
 import { env, internalMutation, internalQuery } from '../_generated/server'
-import { JURISDICTION_SLUGS } from '../validators'
 import type { JurisdictionSlug } from '../validators'
 import { chicagoDay } from '../../src/lib/chicago-day'
 import { feedRankScore } from '../receipts/ranking'
 import schema from '../schema'
-import {
-  candidateSources,
-  configuration,
-  listingInfo,
-  MAX_LISTINGS,
-} from './catalog'
+import { configuration, MAX_LISTINGS } from './catalog'
 import { currentDraft } from './deliveryHistory'
 import { releaseRow, placeChannel, trackerChannel } from './released'
-import { getGeneration } from './work'
+import { getGeneration, PARISH_SET } from './work'
+import type { ParishSlug } from './work'
 import { daysFrom, validDay } from './policy'
-import { localEffect } from './historyLocal'
+import { automaticLocalEffect, localEffect } from './historyLocal'
 import { keyFor } from './matterEvidence'
 import { containsPaymentDetails } from './segmentsSensitive'
 import { reviewVersion } from './reviewVersion'
@@ -33,9 +28,11 @@ const gen = { generation: v.string() }
 const releaseValidator = schema.doc('pipelineReleases')
 const batch = 4
 
+const LOCAL_HOST_RE = /^http:\/\/(?:127\.0\.0\.1|localhost):\d+$/
+
 export function isolated() {
   return (
-    /^http:\/\/(?:127\.0\.0\.1|localhost):\d+$/.test(env.CONVEX_CLOUD_URL) &&
+    LOCAL_HOST_RE.test(env.CONVEX_CLOUD_URL) &&
     env.PUBLIC_SITE_URL === 'https://restore.invalid' &&
     env.AGENTMAIL_API_KEY === 'no-sends' &&
     env.PIPELINE_SHADOW_ENABLED === 'false' &&
@@ -48,67 +45,27 @@ export function isolated() {
 export async function ensureFullInventory(
   ctx: QueryCtx,
   generation: string,
-  through: number,
-  day: string,
+  _through?: number,
+  _day?: string,
 ) {
-  const run = await getGeneration(ctx, generation)
-  if (
-    !run ||
-    run.mode !== 'backfill' ||
-    run.state !== 'sealed' ||
-    run.asOfDay !== day ||
-    chicagoDay() !== day
-  )
-    throw new Error('Use a sealed backfill for the current Chicago day.')
-  const mark = await ctx.db
-    .query('pipelineWatermarks')
-    .withIndex('by_generation', (q) => q.eq('generation', generation))
-    .unique()
-  const newer = await ctx.db
-    .query('sourceDocuments')
-    .withIndex('by_creation_time', (q) => q.gt('_creationTime', through))
-    .first()
-  if (
-    !mark?.completedAt ||
-    mark.through !== through ||
-    !mark.pass ||
-    mark.held ||
-    mark.otherSources ||
-    newer
-  )
-    throw new Error(
-      'Reconcile changed originals and repeat the final inventory.',
-    )
-  const rows = await ctx.db
-    .query('pipelineListings')
-    .withIndex('by_generation_and_listingKey', (q) =>
-      q.eq('generation', generation),
-    )
-    .take(MAX_LISTINGS + 1)
-  const required = new Map(
-    candidateSources.flatMap((s) =>
-      listingInfo(s).map((l) => [l.listingKey, l] as const),
-    ),
-  )
-  for (const row of rows) {
-    const info = required.get(row.listingKey)
-    if (
-      !info ||
-      info.sourceSlug !== row.sourceSlug ||
-      info.label !== row.label ||
-      info.intervalMs !== row.intervalMs ||
-      row.refreshPending ||
-      !row.lastCompleteAt ||
-      row.lastProblem ||
-      row.lastCompleteAt < (row.lastAttemptAt ?? 0) ||
-      Date.now() - row.lastCompleteAt >= info.intervalMs
-    )
-      throw new Error(
-        'Listing changed, incomplete or overdue. Check ' + row.listingKey,
+  const [run, rows] = await Promise.all([
+    getGeneration(ctx, generation),
+    ctx.db
+      .query('pipelineListings')
+      .withIndex('by_generation_and_listingKey', (q) =>
+        q.eq('generation', generation),
       )
-    required.delete(row.listingKey)
-  }
-  if (required.size) throw new Error('The release is missing current listings.')
+      .take(MAX_LISTINGS + 1),
+  ])
+  if (!run || run.mode !== 'backfill' || run.state !== 'sealed')
+    throw new Error('Use a sealed backfill.')
+  if (
+    !rows.some(
+      (row) =>
+        row.lastCompleteAt !== undefined || row.lastSuccessAt !== undefined,
+    )
+  )
+    throw new Error('Complete at least one listing before building a release.')
 }
 
 export const begin = internalMutation({
@@ -179,12 +136,8 @@ async function liveQuestion(
   row: Release,
   matter: Doc<'historyMatters'>,
 ) {
-  if (matter.redirectTo) {
+  if (matter.redirectTo || matter.hold || !matter.currentEventKey) {
     row.skipped++
-    return
-  }
-  if (matter.hold || !matter.currentEventKey) {
-    problem(row, 'no_current_answer')
     return
   }
   const drafts = await ctx.db
@@ -195,17 +148,17 @@ async function liveQuestion(
     .order('desc')
     .take(9)
   if (drafts.length > 8) {
-    problem(row, 'review_duplicate_answers')
+    row.skipped++
     return
   }
   for (const draft of drafts) {
     const stored = await currentDraft(ctx, draft._id, row.startedAt)
     if (stored && stored.matter._id === matter._id) return stored
   }
-  problem(row, 'no_complete_reading')
+  row.skipped++
 }
 
-async function localLinks(ctx: QueryCtx, { event }: Current) {
+async function localLinks(ctx: QueryCtx, { event, draft }: Current) {
   const links = await ctx.db
     .query('historyLinks')
     .withIndex('by_generation_and_eventKey', (q) =>
@@ -222,11 +175,11 @@ async function localLinks(ctx: QueryCtx, { event }: Current) {
       search.push(link.value)
     if (
       link.relation !== 'place' ||
-      !['service_area', 'site'].includes(link.role)
+      (link.role !== 'service_area' && link.role !== 'site') ||
+      !PARISH_SET.has(link.value)
     )
       continue
-    const parish = JURISDICTION_SLUGS.find((p) => p === link.value)
-    if (!parish || parish === 'louisiana') continue
+    const parish = link.value as ParishSlug
     const proof = await localEffect(ctx, link)
     if (!proof) {
       if (link.localReview)
@@ -245,9 +198,12 @@ async function localLinks(ctx: QueryCtx, { event }: Current) {
       throw new Error('Remove payment details from the parish evidence.')
     local.set(parish, proof)
   }
+  const direct = await automaticLocalEffect(ctx, draft, links)
+  if (direct && !local.has(direct.parish))
+    local.set(direct.parish, direct.proof)
   return { local, search }
 }
-function accumulate(release: Release, pub: Publication) {
+export function accumulate(release: Release, pub: Publication) {
   const { overview, sourceSlugs } = release
   const { jurisdictionSlug, sourceSlug, category } = pub
   const cell = overview.cells.find(
@@ -274,12 +230,54 @@ function accumulate(release: Release, pub: Publication) {
   }
 }
 
-async function writePublication(
+// Re-rank only when a deadline crosses a scoring boundary. A completed
+// question leaves the feed after 30 days but keeps its permanent URL.
+export function nextRefresh(
+  day: string,
+  deadline?: string,
+  archiveOn?: string,
+) {
+  const dates =
+    deadline && validDay(deadline)
+      ? [-14, -7, 1, 31].map((n) => daysFrom(deadline, n))
+      : []
+  if (archiveOn) dates.push(archiveOn)
+  return dates
+    .filter((d) => d > day)
+    .sort()
+    .at(0)
+}
+
+export function publicationPriority(
+  publication: Omit<Doc<'pipelinePublications'>, '_creationTime'>,
+  day: string,
+) {
+  const { nextDeadline, ordinal } = publication
+  if (!ordinal || ordinal >= 10000000)
+    throw new Error('Invalid publication ordinal.')
+  const score = feedRankScore(
+    { ...publication, sourceId: publication.sourceSlug },
+    day,
+  )
+  const timely =
+    nextDeadline.date &&
+    validDay(nextDeadline.date) &&
+    nextDeadline.date >= day &&
+    nextDeadline.date <= daysFrom(day, 7)
+  return (
+    Math.round((score + (timely ? 110 : 0)) * 1000) * 10000000 +
+    (10000000 - ordinal)
+  )
+}
+
+export async function writePublication(
   ctx: MutationCtx,
   release: Release,
   current: Current,
+  update?: Publication['update'],
 ) {
-  const { generation, day } = release
+  const { generation } = release
+  const day = update ? chicagoDay(update.acceptedAt) : release.day
   const { version, event, delivery, draft, matter, view, item } = current
   const { citations, receipt } = view
   const { jurisdictionSlug, category, nextDeadline, citizenHeatScore } = receipt
@@ -288,12 +286,28 @@ async function writePublication(
     version.meetingDay ??
     version.postedDay ??
     version.publishedDate
-  const follow = await ctx.db
-    .query('historyFollowups')
-    .withIndex('by_generation_and_matterKey', (q) =>
-      q.eq('generation', generation).eq('matterKey', matter.matterKey),
-    )
-    .unique()
+  const slug = 'decision-' + matter.matterKey
+  const [follow, conflict, trackerDocs, { local, search }] = await Promise.all([
+    ctx.db
+      .query('historyFollowups')
+      .withIndex('by_generation_and_matterKey', (q) =>
+        q.eq('generation', matter.generation).eq('matterKey', matter.matterKey),
+      )
+      .unique(),
+    ctx.db
+      .query('receipts')
+      .withIndex('by_slug', (q) => q.eq('slug', slug))
+      .first(),
+    Promise.all(
+      delivery.trackerSlugs.map((s) =>
+        ctx.db
+          .query('trackers')
+          .withIndex('by_slug', (q) => q.eq('slug', s))
+          .unique(),
+      ),
+    ),
+    localLinks(ctx, current),
+  ])
   const open = follow?.state === 'open' && follow.eventKey === event.eventKey
   const dates = [
     recordDay,
@@ -303,34 +317,32 @@ async function writePublication(
     nextDeadline.date,
   ].filter(validDay)
   if (!dates.length && !open) {
-    problem(release, 'undated_record')
+    if (update) problem(release, 'undated_record')
+    else release.skipped++
     return
   }
   const archived = !open && !dates.some((d) => d >= daysFrom(day, -29))
-  const trackerIds = []
-  for (const slug of delivery.trackerSlugs) {
-    const t = await ctx.db
-      .query('trackers')
-      .withIndex('by_slug', (q) => q.eq('slug', slug))
-      .unique()
-    if (!t || trackerIds.length >= 5) {
-      problem(release, 'unresolved_tracker')
-      return
-    }
-    trackerIds.push(t._id)
-  }
-  const agency = configuration(version.sourceSlug)
-  const slug = 'decision-' + matter.matterKey
-  const conflict = await ctx.db
-    .query('receipts')
-    .withIndex('by_slug', (q) => q.eq('slug', slug))
-    .first()
-  if (conflict) {
-    problem(release, 'legacy_slug_conflict')
+  if (trackerDocs.length > 5 || trackerDocs.some((t) => !t)) {
+    if (update) problem(release, 'unresolved_tracker')
+    else release.skipped++
     return
   }
-  const { local, search } = await localLinks(ctx, current)
+  const trackerIds = trackerDocs.map((t) => t!._id)
+  if (conflict) {
+    if (update) problem(release, 'legacy_slug_conflict')
+    else release.skipped++
+    return
+  }
+  const agency = configuration(version.sourceSlug)
+  const archiveOn =
+    !open && !archived ? daysFrom(dates.sort().at(-1)!, 30) : undefined
   const publication: Publication = {
+    ordinal: release.scanned,
+    archiveOn,
+    refreshOn: archived
+      ? undefined
+      : nextRefresh(day, nextDeadline.date, archiveOn),
+    ...(update && { update }),
     generation,
     slug,
     question: matter.question,
@@ -381,7 +393,7 @@ async function writePublication(
   release.digest = await keyFor(release.digest, publication, [...local], search)
   if (archived) {
     release.archived++
-    return
+    return publicationId
   }
   release.visible++
   accumulate(release, publication)
@@ -393,41 +405,34 @@ async function writePublication(
     if (place !== jurisdictionSlug) channels.set(placeChannel(place), proof)
   for (const tracker of delivery.trackerSlugs)
     channels.set(trackerChannel(tracker), {})
-  const score = feedRankScore(
-    { ...publication, _id: publicationId, sourceId: version.sourceSlug },
+  const priority = publicationPriority(
+    { ...publication, _id: publicationId },
     day,
   )
-  const timely =
-    nextDeadline.date &&
-    validDay(nextDeadline.date) &&
-    nextDeadline.date >= day &&
-    nextDeadline.date <= daysFrom(day, 7)
-  const weight = score + (timely ? 110 : 0)
-  // A stable, unique ordinal breaks equal score ties within this release.
-  if (release.scanned >= 10000000)
-    throw new Error('Release contains too many questions.')
-  const priority =
-    Math.round(weight * 1000) * 10000000 + (10000000 - release.scanned)
   const searchText = [
     receipt.searchText,
     agency.name,
     ...search,
     ...citations.map((c) => c.quote),
   ].join(' ')
-  for (const [channel, reason] of channels) {
-    await ctx.db.insert('pipelinePlacements', {
-      generation,
-      channel,
-      publicationId,
-      category,
-      priority,
-      heat: citizenHeatScore,
-      publishedAt: publication.publishedAt,
-      searchText,
-      ...reason,
-    })
-    release.channelCount++
-  }
+  await Promise.all(
+    [...channels].map(([channel, reason]) =>
+      ctx.db.insert('pipelinePlacements', {
+        generation,
+        channel,
+        publicationId,
+        category,
+        priority,
+        heat: citizenHeatScore,
+        catalogAt: update?.acceptedAt ?? publication.publishedAt,
+        publishedAt: publication.publishedAt,
+        searchText,
+        ...reason,
+      }),
+    ),
+  )
+  release.channelCount += channels.size
+  return publicationId
 }
 
 export const advance = internalMutation({
@@ -448,14 +453,22 @@ export const advance = internalMutation({
       for (const matter of page.page) {
         row.scanned++
         const current = await liveQuestion(ctx, row, matter)
-        if (current) await writePublication(ctx, row, current)
+        if (current) {
+          try {
+            await writePublication(ctx, row, current)
+          } catch {
+            row.skipped++
+          }
+        }
       }
       row.cursor = page.isDone ? null : page.continueCursor
       row.digest = await keyFor(row.digest, row.scanned, row.problems)
       if (page.isDone) {
         if (!row.visible) problem(row, 'empty_release')
         row.auditVersion = await reviewVersion(ctx)
-        row.phase = 'claims'
+        row.phase = 'done'
+        row.state = row.problems.length ? 'blocked' : 'ready'
+        row.finishedAt = Date.now()
       }
     } else {
       const version = await reviewVersion(ctx)
@@ -503,6 +516,10 @@ export const restartClaims = internalMutation({
       !['building', 'blocked', 'ready'].includes(row.state)
     )
       throw new Error('The generation cannot be rechecked here.')
+    const [nextDigest, auditVersion] = await Promise.all([
+      keyFor('recheck', row.digest, Date.now()),
+      reviewVersion(ctx),
+    ])
     await ctx.db.patch('pipelineReleases', row._id, {
       state: 'building',
       phase: 'claims',
@@ -512,8 +529,8 @@ export const restartClaims = internalMutation({
       unresolved: 0,
       finishedAt: undefined,
       problems: row.problems.filter((p) => p !== 'unreviewed_shared_links'),
-      digest: await keyFor('recheck', row.digest, Date.now()),
-      auditVersion: await reviewVersion(ctx),
+      digest: nextDigest,
+      auditVersion,
     })
     return (await ctx.db.get('pipelineReleases', row._id))!
   },

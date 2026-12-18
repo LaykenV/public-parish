@@ -11,14 +11,18 @@ import {
 export type Element = DefaultTreeAdapterTypes.Element
 type Node = DefaultTreeAdapterTypes.Node
 
+const SKIP_NODES = new Set(['script', 'style', 'template', 'noscript'])
+const US_DAY = /^(\d{1,2})\/(\d{1,2})\/(20\d{2})$/
+const ZERO_WIDTH = /\u200b/g
+const WHITESPACE = /\s+/g
+
 // Walk only the published markup. A Wix configuration script can contain
-// older versions of the same table, and ASP.NET inputs can contain markup.
+// older versions of the same table.
 function* nodes(root: Node) {
   const stack = [root]
   while (stack.length) {
     const node = stack.pop()!
-    if (['script', 'style', 'template', 'noscript'].includes(node.nodeName))
-      continue
+    if (SKIP_NODES.has(node.nodeName)) continue
     yield node
     if ('childNodes' in node) {
       for (let i = node.childNodes.length - 1; i >= 0; i--)
@@ -42,17 +46,13 @@ export function attr(node: Element, key: string) {
 export function label(root: Node) {
   const parts = []
   for (const node of nodes(root)) if ('value' in node) parts.push(node.value)
-  return parts
-    .join('')
-    .replace(/\u200b/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
+  return parts.join('').replace(ZERO_WIDTH, '').replace(WHITESPACE, ' ').trim()
 }
 
 export function usDay(text: string) {
-  const m = /^(\d{1,2})\/(\d{1,2})\/(20\d{2})$/.exec(text)
+  const m = US_DAY.exec(text)
   if (!m) return
-  const day = [m[3], m[1].padStart(2, '0'), m[2].padStart(2, '0')].join('-')
+  const day = `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`
   return isCalendarDay(day) ? day : undefined
 }
 
@@ -69,8 +69,10 @@ export function windowDays(now: Date) {
 // Only fixed messages from this error are safe to show in a scan report.
 export class IndexStop extends Error {}
 
+const STOP_STATUSES = new Set([401, 403, 429, 503])
+
 // One serial reader per scan. Retry at most one GET that timed out before
-// headers. Never retry a postback, rate limit or access check.
+// headers. Never retry a rate limit or access check.
 export function indexReader(rootUrl: string, maxBytes: number) {
   const root = new URL(rootUrl)
   const deadline = Date.now() + 90_000
@@ -111,7 +113,7 @@ export function indexReader(rootUrl: string, maxBytes: number) {
       await response.body?.cancel()
       const message = 'State listing returned HTTP ' + response.status
       if (
-        [401, 403, 429, 503].includes(response.status) ||
+        STOP_STATUSES.has(response.status) ||
         response.headers.has('retry-after')
       )
         throw new IndexStop(message)

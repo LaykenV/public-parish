@@ -33,6 +33,7 @@ const app = defineApp({
     FIRECRAWL_API_KEY: v.optional(v.string()),
     FIRECRAWL_MONTHLY_CREDIT_CAP: v.optional(v.string()),
     PIPELINE_SHADOW_ENABLED: v.optional(v.string()),
+    PIPELINE_UPDATES_SHA256: v.optional(v.string()),
     PIPELINE_RELEASE_SHA256: v.optional(v.string()),
     PIPELINE_DELIVERY_SHA256: v.optional(v.string()),
     SOURCE_MONITORING_ENABLED: v.optional(v.string()),

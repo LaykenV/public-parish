@@ -26,9 +26,17 @@ import { TRIAGE_QUESTIONS } from '../receipts/triageGate'
 import schema from '../schema'
 import { modules } from '../test.setup'
 import type { ReceiptDraft } from '../validators'
-import { modelIdentity, modelIdentityAtLimit } from './modelCalls'
+import {
+  checkedItemRoute,
+  modelIdentity,
+  modelIdentityAtLimit,
+} from './modelCalls'
 import { bindingDigest } from './modelCharges'
 import type { ModelInput, ModelIntent } from './modelSchema'
+import {
+  chatResponse as chat,
+  decisionResponse as decision,
+} from './testHelpers.fixture'
 
 const generation = 'fixture'
 const text = '[[Page 21]]\n' + TEST_DOCUMENT_TEXT
@@ -42,34 +50,6 @@ type RequestBody = {
 }
 type Call = { url: string; body: RequestBody }
 type Reply = (call: Call) => Response | Promise<Response>
-function decision(
-  lane: 'standard' | 'high_heat' | 'archive_only' = 'standard',
-  cost = true,
-) {
-  return Response.json({
-    answers: {
-      has_consequential_impact: {
-        noul: lane === 'archive_only' ? 0.01 : 0.81,
-        confidence: 0.99,
-      },
-      is_routine_or_ceremonial_only: {
-        noul: lane === 'archive_only' ? 0.99 : 0.01,
-      },
-      lane: { choice: lane, confidence: 0.9 },
-    },
-    ...(cost && { usage: { total_input_tokens: 1000 } }),
-  })
-}
-
-function chat(model: string, reply: unknown) {
-  return Response.json({
-    model,
-    choices: [
-      { finish_reason: 'stop', message: { content: JSON.stringify(reply) } },
-    ],
-    usage: { prompt_tokens: 1000, completion_tokens: 1000 },
-  })
-}
 const extracted =
   (receipts: ReceiptDraft[] = [cleanDraft()]): Reply =>
   ({ body }) =>
@@ -205,7 +185,56 @@ async function setup(
       buckets: await ctx.db.query('pipelineModelSpend').take(32),
       allowance: (await ctx.db.query('aiSpendingAllowances').unique())!,
     }))
-  return { t, run, raw, rows, input, jobId, runId }
+  const patchRun = (fields: Record<string, unknown>) =>
+    t.run((ctx) => ctx.db.patch('pipelineGenerations', runId, fields as never))
+  const patchJob = (fields: Record<string, unknown>) =>
+    t.run((ctx) => ctx.db.patch('pipelineJobs', jobId, fields as never))
+  const cloneRun = (
+    target: string,
+    opts?: { mode?: 'replay'; allowPaid?: boolean; cloneScan?: boolean },
+  ) =>
+    t.run(async (ctx) => {
+      const [source, original] = await Promise.all([
+        ctx.db.get('pipelineGenerations', runId),
+        ctx.db.get('pipelineJobs', jobId),
+      ])
+      if (!source || !original) throw new Error('Missing fixture')
+      const { _id: _r, _creationTime: _rt, ...runFields } = source
+      const { _id: _j, _creationTime: _jt, ...jobFields } = original
+      await ctx.db.insert('pipelineGenerations', {
+        ...runFields,
+        generation: target,
+        ...(opts?.mode ? { mode: opts.mode } : {}),
+        ...(opts?.allowPaid !== undefined ? { allowPaid: opts.allowPaid } : {}),
+      })
+      let scanId = jobFields.scanId
+      if (opts?.cloneScan) {
+        const scan = await ctx.db.get('pipelineScans', original.scanId)
+        if (!scan) throw new Error('Missing scan')
+        const { _id: _s, _creationTime: _st, ...scanFields } = scan
+        scanId = await ctx.db.insert('pipelineScans', {
+          ...scanFields,
+          generation: target,
+        })
+      }
+      return ctx.db.insert('pipelineJobs', {
+        ...jobFields,
+        generation: target,
+        scanId,
+      })
+    })
+  return {
+    t,
+    run,
+    raw,
+    rows,
+    input,
+    jobId,
+    runId,
+    patchRun,
+    patchJob,
+    cloneRun,
+  }
 }
 
 beforeEach(() => {
@@ -386,6 +415,121 @@ describe('shadow item processing', () => {
     expect(calls.length).toBeGreaterThan(4)
   })
 
+  test('procedural boilerplate archives for $0 and routine approvals do not bypass archive_only', async () => {
+    const calls = stub({ triage: () => decision('archive_only') })
+    const { run } = await setup()
+    const minutes =
+      '[[Page 1]]\n3. Approval of Minutes — Motion to approve the previous minutes. Motion carried 5-0.'
+    const archivedMinutes = await run({ text: minutes })
+    expect(archivedMinutes).toMatchObject({
+      disposition: 'archived',
+      reason: expect.stringContaining('Procedural boilerplate'),
+    })
+    expect(calls).toHaveLength(0)
+
+    const minorApproval =
+      '[[Page 2]]\nItem 4: Minor picnic permit approved by council vote (5-0, $250).'
+    const archivedMinor = await run({ text: minorApproval })
+    expect(archivedMinor.disposition).toBe('archived')
+    // Called triage once, did not force extraction or review.
+    expect(calls).toHaveLength(1)
+
+    // Substantive items that start with housekeeping headings must NEVER be
+    // dropped by the $0 boilerplate filter (must at least reach triage).
+    for (const [idx, substantive] of [
+      '[[Page 1]]\nRoll call vote: The board voted 5-2 to close North Elementary.',
+      '[[Page 1]]\nAnnouncements: Public hearings on higher water rates are scheduled for Friday.',
+      '[[Page 1]]\nApproval of agenda as amended to cancel the December 28 public meeting.',
+    ].entries()) {
+      const before = calls.length
+      await run({ text: substantive, itemFingerprint: `sub-${idx}` })
+      expect(calls.length).toBeGreaterThan(before)
+    }
+
+    // Hearing notices, written comment deadlines, and cancellations/reschedulings
+    // still override archive_only.
+    for (const [idx, notice] of [
+      '[[Page 2]]\nNotice of hearing on December 22 at 6:00 p.m.',
+      '[[Page 2]]\nThe board voted 5-2 to close North Elementary.',
+      '[[Page 2]]\nMotion to approve $450,000 drainage contract. Passed 5-0.',
+      '[[Page 2]]\nDeadline for written comments: Friday at 5:00 p.m.',
+      '[[Page 2]]\nMeeting cancelled.',
+      '[[Page 2]]\nMeeting cancellation.',
+      '[[Page 2]]\nMeeting is hereby cancelled.',
+      '[[Page 2]]\nMeeting is rescheduled for Friday.',
+      '[[Page 2]]\nThe hearing has been canceled.',
+    ].entries()) {
+      const before = calls.length
+      await run({ text: notice, itemFingerprint: `notice-${idx}` })
+      // Triage + extraction (forced past archive_only).
+      expect(calls.length).toBeGreaterThanOrEqual(before + 2)
+    }
+  })
+
+  test('a formal decision without a dollar amount still reaches extraction', async () => {
+    const calls = stub({ triage: () => decision('archive_only') })
+    const { run } = await setup()
+    for (const outcome of [
+      '[[Page 2]]\nThe following Ordinance offered and adopted: ORDINANCE NO. 158 OF 2026. Camera access agreements with businesses.',
+      '[[Page 3]]\nResolution 25-10\nYEAS: Smith\nNAYS: Jones',
+      '[[Page 4]]\nThe council denied the rezoning request.',
+    ]) {
+      const start = calls.length
+      await run({ text: outcome })
+      expect(calls[start + 1]?.url).toBe(GEMINI_CHAT_URL)
+    }
+    const archived = await run({
+      text: '[[Page 5]]\nThe clerk read the title of Ordinance 20.',
+    })
+    expect(archived.disposition).toBe('archived')
+  })
+
+  test('item routing accepts only finite scores in the Gemini 0–4 range', () => {
+    const route = (score?: number) =>
+      checkedItemRoute({
+        has_consequential_impact: { noul: 0.78 },
+        is_routine_or_ceremonial_only: { noul: 0.05 },
+        lane: { choice: 'high_heat' },
+        ...(score === undefined ? {} : { resident_impact: { score } }),
+      }).lane
+    for (const score of [0, 0.99, 2.999]) expect(route(score)).toBe('standard')
+    for (const score of [undefined, 3, 3.45, 4])
+      expect(route(score)).toBe('high_heat')
+    for (const score of [-0.01, 4.01, 5, NaN, Infinity])
+      expect(() => route(score)).toThrow(/invalid probabilities/)
+  })
+
+  test.each([
+    [0.99, 'gemini-4-hydrogen'],
+    [3.4509013466436267, 'gemini-4-neon'],
+  ] as const)(
+    'a cached score of %s preserves extraction on %s',
+    async (score, extractionModel) => {
+      const calls = stub({
+        triage: () =>
+          Response.json({
+            answers: {
+              has_consequential_impact: { noul: 0.92 },
+              is_routine_or_ceremonial_only: { noul: 0.01 },
+              lane: { choice: 'high_heat' },
+              resident_impact: { score },
+            },
+            usage: { total_input_tokens: 1000 },
+          }),
+      })
+      const { run } = await setup()
+      const first = await run()
+      expect(first).toMatchObject({
+        disposition: 'verified',
+        verified: [{ extractionModel }],
+      })
+      expect(calls).toHaveLength(3)
+      const cached = await run({ allowPaid: false })
+      expect(cached).toEqual(first)
+      expect(calls).toHaveLength(3)
+    },
+  )
+
   test('primary extraction repairs once, then independent review still checks the corrected draft', async () => {
     const invalid = cleanDraft({
       citations: [{ quote: 'There is no such quote here.' }],
@@ -499,7 +643,9 @@ describe('shadow item processing', () => {
 describe('reservation and recovery', () => {
   test('the call, generation, allowance, private budget and current worker must all approve', async () => {
     const calls = stub()
-    const { run, t, rows, jobId, runId } = await setup({ authorize: false })
+    const { run, t, rows, patchRun, patchJob } = await setup({
+      authorize: false,
+    })
     expect(await run()).toMatchObject({
       disposition: 'blocked',
       reason: expect.stringContaining('No model budget'),
@@ -509,27 +655,14 @@ describe('reservation and recovery', () => {
     expect((await run({ claimToken: 'old-worker' })).disposition).toBe(
       'blocked',
     )
-    await t.run(async (ctx) =>
-      ctx.db.patch('pipelineGenerations', runId, { allowPaid: false }),
-    )
+    await patchRun({ allowPaid: false })
     expect((await run()).disposition).toBe('blocked')
-    await t.run(async (ctx) =>
-      ctx.db.patch('pipelineGenerations', runId, {
-        allowPaid: true,
-        state: 'paused',
-      }),
-    )
+    await patchRun({ allowPaid: true, state: 'paused' })
     expect((await run()).disposition).toBe('blocked')
-    await t.run(async (ctx) =>
-      ctx.db.patch('pipelineGenerations', runId, { state: 'running' }),
-    )
-    await t.run(async (ctx) =>
-      ctx.db.patch('pipelineJobs', jobId, { expiresAt: Date.now() - 1 }),
-    )
+    await patchRun({ state: 'running' })
+    await patchJob({ expiresAt: Date.now() - 1 })
     expect((await run()).disposition).toBe('blocked')
-    await t.run(async (ctx) =>
-      ctx.db.patch('pipelineJobs', jobId, { expiresAt: Date.now() + 60_000 }),
-    )
+    await patchJob({ expiresAt: Date.now() + 60_000 })
     vi.stubEnv('AI_SPENDING_GUARD_ENABLED', 'false')
     expect((await run()).disposition).toBe('blocked')
     expect(calls).toHaveLength(0)
@@ -542,6 +675,39 @@ describe('reservation and recovery', () => {
     })
   })
 
+  test('a running monitor has explicit funding and preserves previous charges', async () => {
+    const { t, run, rows } = await setup()
+    stub()
+    await run()
+    const before = await rows()
+    const limits = {
+      generation,
+      mode: 'monitor' as const,
+      enabled: true,
+      expiresAt: Date.now() + 28 * 86_400_000,
+      totalMicros: 18_000_000,
+      packetMicros: 500_000,
+      parishMicros: 3_000_000,
+      liveReserveMicros: 1_000_000,
+    }
+    for (const invalid of [
+      { totalMicros: 100_000_001 },
+      { expiresAt: Date.now() + 91 * 86_400_000 },
+      { parishMicros: undefined },
+      { mode: 'backfill' as const },
+    ])
+      await expect(
+        t.mutation(ledger.authorize, { ...limits, ...invalid }),
+      ).rejects.toThrow()
+    await t.mutation(ledger.authorize, limits)
+    const after = await rows()
+    expect(after.budget).toMatchObject({
+      ...limits,
+      chargedMicros: before.budget?.chargedMicros,
+    })
+    expect(after.allowance).toEqual(before.allowance)
+  })
+
   test('replays cannot be authorized, larger runs need an explicit, bounded, expiring allowance', async () => {
     const replay = await setup({ authorize: false, mode: 'replay' })
     await expect(
@@ -549,34 +715,16 @@ describe('reservation and recovery', () => {
     ).rejects.toThrow(/unsealed shadow or backfill/)
     expect((await replay.run()).disposition).toBe('blocked')
     const { t, run, rows } = await setup({ mode: 'backfill' })
-    await expect(
-      t.mutation(ledger.authorize, {
-        generation,
-        enabled: true,
-        totalMicros: 5_000_001,
-      }),
-    ).rejects.toThrow(/budget/)
-    await expect(
-      t.mutation(ledger.authorize, {
-        generation,
-        enabled: true,
-        packetMicros: 500_001,
-      }),
-    ).rejects.toThrow(/budget/)
-    await expect(
-      t.mutation(ledger.authorize, {
-        generation,
-        enabled: true,
-        mode: 'backfill',
-      }),
-    ).rejects.toThrow(/explicit limits/)
-    await expect(
-      t.mutation(ledger.authorize, {
-        generation,
-        enabled: true,
-        expiresAt: Date.now() - 1,
-      }),
-    ).rejects.toThrow(/expiration/)
+    for (const [extra, err] of [
+      [{ totalMicros: 5_000_001 }, /budget/],
+      [{ packetMicros: 500_001 }, /budget/],
+      [{ mode: 'backfill' as const }, /explicit limits/],
+      [{ expiresAt: Date.now() - 1 }, /expiration/],
+    ] as const) {
+      await expect(
+        t.mutation(ledger.authorize, { generation, enabled: true, ...extra }),
+      ).rejects.toThrow(err)
+    }
     stub()
     await run()
     const before = await rows()
@@ -920,33 +1068,18 @@ describe('reservation and recovery', () => {
 })
 
 test('binds an offline comparison to settled replies, records reuse once and never borrows a later revision', async () => {
-  const { t, run, runId, jobId, input } = await setup()
+  const { t, run, input, patchRun, cloneRun } = await setup()
   const calls = stub()
   const baseline = await run()
   const target = 'frozen'
-  const replay = await t.run(async (ctx) => {
-    const source = await ctx.db.get('pipelineGenerations', runId)
-    const original = await ctx.db.get('pipelineJobs', jobId)
-    if (!source || !original) throw new Error('Missing fixture')
-    const { _id: _run, _creationTime: _time, ...fields } = source
-    const { _id: _job, _creationTime: _jobTime, ...job } = original
-    await ctx.db.insert('pipelineGenerations', {
-      ...fields,
-      generation: target,
-      mode: 'replay',
-      allowPaid: false,
-    })
-    return await ctx.db.insert('pipelineJobs', { ...job, generation: target })
-  })
+  const replay = await cloneRun(target, { mode: 'replay', allowPaid: false })
   const bind = () =>
     t.mutation(ledger.bindReplay, {
       generation: target,
       sourceGeneration: generation,
     })
   await expect(bind()).rejects.toThrow(/paused or sealed/)
-  await t.run(async (ctx) =>
-    ctx.db.patch('pipelineGenerations', runId, { state: 'paused' }),
-  )
+  await patchRun({ state: 'paused' })
   const cutoff = await bind()
   expect(await bind()).toBe(cutoff)
   const frozen = () =>
@@ -971,9 +1104,7 @@ test('binds an offline comparison to settled replies, records reuse once and nev
     ['triage', 0, 1, 0],
   ])
   expect(calls).toHaveLength(3)
-  await t.run(async (ctx) =>
-    ctx.db.patch('pipelineGenerations', runId, { state: 'running' }),
-  )
+  await patchRun({ state: 'running' })
   const changed = input.text + '\nNew context.'
   expect((await run({ text: changed })).disposition).toBe('verified')
   expect(
@@ -1036,46 +1167,39 @@ test('stops a changed extraction role before spending and holds even an allowed 
 })
 
 test('bound jobs reject missing links, a stale reader, mismatched metadata, unsealed evidence and a lost lease on cache reuse', async () => {
-  const { t, raw: run, input, jobId, rows } = await setup()
+  const { t, raw: run, input, rows, patchJob } = await setup()
   const { url } = input
   const calls = stub()
-  await t.run(async (ctx) =>
-    ctx.db.patch('pipelineJobs', jobId, {
-      versionId: undefined,
-      itemId: undefined,
-      targetId: undefined,
-    }),
-  )
+  await patchJob({
+    versionId: undefined,
+    itemId: undefined,
+    targetId: undefined,
+  })
   expect((await run()).disposition).toBe('blocked')
   const { readingId: reading } = await linkArchive(t, input)
-  await t.run(async (ctx) =>
-    ctx.db.patch('pipelineReadings', reading, { sealedAt: undefined }),
-  )
+  const patchReading = (sealedAt: number | undefined) =>
+    t.run((ctx) => ctx.db.patch('pipelineReadings', reading, { sealedAt }))
+  await patchReading(undefined)
   expect((await run()).disposition).toBe('blocked')
-  await t.run(async (ctx) =>
-    ctx.db.patch('pipelineReadings', reading, { sealedAt: Date.now() }),
-  )
-  expect((await run({ readerVersion: 'stale' })).disposition).toBe('blocked')
-  expect((await run({ title: 'Other title' })).disposition).toBe('blocked')
-  expect((await run({ itemFingerprint: 'other' })).disposition).toBe('blocked')
-  expect((await run({ recordKind: 'order' })).disposition).toBe('blocked')
-  expect((await run({ forceExtract: true })).disposition).toBe('blocked')
-  expect((await run({ url: url + '?different-packet' })).disposition).toBe(
-    'blocked',
-  )
+  await patchReading(Date.now())
+  for (const update of [
+    { readerVersion: 'stale' },
+    { title: 'Other title' },
+    { itemFingerprint: 'other' },
+    { recordKind: 'order' as const },
+    { forceExtract: true },
+    { url: url + '?different-packet' },
+  ])
+    expect((await run(update)).disposition).toBe('blocked')
   expect((await rows()).allowance.chargedMicros).toBe(0)
   expect(calls).toHaveLength(0)
   expect((await run()).disposition).toBe('verified')
-  await t.run(async (ctx) =>
-    ctx.db.patch('pipelineJobs', jobId, { claimToken: 'another-lease' }),
-  )
+  await patchJob({ claimToken: 'another-lease' })
   expect((await run()).disposition).toBe('blocked')
   expect((await run({ claimToken: 'another-lease' })).disposition).toBe(
     'verified',
   )
-  await t.run(async (ctx) =>
-    ctx.db.patch('pipelineReadings', reading, { sealedAt: undefined }),
-  )
+  await patchReading(undefined)
   expect((await run({ claimToken: 'another-lease' })).disposition).toBe(
     'blocked',
   )
@@ -1115,7 +1239,7 @@ test('a dedicated withdrawal heading can support a pending proposal status but n
 })
 
 test('an unresolved charge cannot be bypassed by a second funded generation', async () => {
-  const { t, run, runId, jobId, rows } = await setup()
+  const { t, run, rows, cloneRun } = await setup()
   const first = stub({
     triage: () => {
       throw new Error('Lost request')
@@ -1127,29 +1251,7 @@ test('an unresolved charge cannot be bypassed by a second funded generation', as
   expect(first).toHaveLength(1)
 
   const another = 'retry-generation'
-  const next = await t.run(async (ctx) => {
-    const original = await ctx.db.get('pipelineGenerations', runId)
-    const job = await ctx.db.get('pipelineJobs', jobId)
-    if (!original || !job) throw new Error('Missing job')
-    const scan = await ctx.db.get('pipelineScans', job.scanId)
-    if (!scan) throw new Error('Missing scan')
-    const { _id: _r, _creationTime: _rt, ...runFields } = original
-    const { _id: _j, _creationTime: _jt, ...jobFields } = job
-    const { _id: _s, _creationTime: _st, ...scanFields } = scan
-    await ctx.db.insert('pipelineGenerations', {
-      ...runFields,
-      generation: another,
-    })
-    const scanId = await ctx.db.insert('pipelineScans', {
-      ...scanFields,
-      generation: another,
-    })
-    return ctx.db.insert('pipelineJobs', {
-      ...jobFields,
-      generation: another,
-      scanId,
-    })
-  })
+  const next = await cloneRun(another, { cloneScan: true })
   await t.mutation(ledger.authorize, { generation: another, enabled: true })
   const second = stub()
   const resume = () =>
@@ -1326,4 +1428,368 @@ test('an archived attachment cannot be charged after its current version or read
   expect((await raw()).disposition).toBe('blocked')
   expect(calls).toHaveLength(0)
   expect((await rows()).usage).toHaveLength(0)
+})
+
+async function pairedShadows() {
+  const fixture = await setup()
+  const { t, cloneRun, patchRun, input } = fixture
+  const monitor = 'paired-monitor'
+  const book = 'active-release'
+  const releaseApproval = 'a'.repeat(64)
+  const now = Date.now()
+  await patchRun({ automatic: true })
+  const jobId = await cloneRun(monitor, { cloneScan: true })
+  const peer = {
+    ...input,
+    generation: monitor,
+    jobId,
+    itemKey: 'monitor-local-id',
+  }
+  await linkArchive(t, peer)
+  await t.mutation(ledger.authorize, { generation: monitor, enabled: true })
+  const { senderHash } = await import('./liveDelivery')
+  const { updateHash } = await import('./updatePermit')
+  const { reviewVersion } = await import('./reviewVersion')
+  const sender = { generation: book, shadow: monitor, liveFrom: now, epoch: 1 }
+  const approval = await senderHash(sender, releaseApproval)
+  const grant = { publisher: generation, since: now, through: now, pass: 1 }
+  const grantState = await t.run(async (ctx) => {
+    for (const name of [generation, monitor])
+      await ctx.db.insert('pipelineWatermarks', {
+        generation: name,
+        pass: 1,
+        through: now,
+        cursor: null,
+        startedAt: now,
+        completedAt: now,
+        scanned: 0,
+        held: 0,
+        matched: 0,
+        queued: 0,
+        undated: 0,
+        outside: 0,
+        otherSources: 0,
+        missingOriginal: 0,
+      })
+    await ctx.db.insert('pipelineGenerations', {
+      generation: book,
+      mode: 'backfill',
+      state: 'sealed',
+      sourceSlugs: [input.sourceSlug],
+      asOfDay: '2026-12-17',
+      startedAt: now,
+      updatedAt: now,
+      allowPaid: false,
+      automatic: false,
+      cursor: 0,
+    })
+    const id = await ctx.db.insert('pipelineReleases', {
+      generation: book,
+      state: 'active',
+      rehearsal: false,
+      phase: 'done',
+      day: '2026-12-17',
+      startedAt: now,
+      finishedAt: now,
+      activatedAt: now,
+      cursor: null,
+      problems: [],
+      through: now,
+      channelCount: 1,
+      assessed: 1,
+      claims: 1,
+      unresolved: 0,
+      scanned: 1,
+      visible: 1,
+      archived: 0,
+      skipped: 0,
+      digest: releaseApproval,
+      sourceSlugs: [input.sourceSlug],
+      overview: {
+        sources: 1,
+        places: [],
+        trackers: [],
+        cells: [],
+        capped: false,
+      },
+      auditVersion: await reviewVersion(ctx),
+      approvalHash: releaseApproval,
+      commit: 'd'.repeat(40),
+    })
+    const updateApproval = await updateHash(
+      (await ctx.db.get('pipelineReleases', id))!,
+      grant,
+    )
+    await ctx.db.patch('pipelineReleases', id, {
+      updates: { ...grant, approval: updateApproval },
+    })
+    await ctx.db.insert('pipelineSwitch', {
+      key: 'read',
+      generation: book,
+      epoch: 2,
+      sender: 'released',
+      changedAt: now,
+    })
+    await ctx.db.insert('pipelineSwitchHistory', {
+      epoch: 2,
+      action: 'resume',
+      sender: 'released',
+      at: now,
+      from: book,
+      to: book,
+      reason: 'Synthetic paired monitor',
+      reviewHash: approval,
+    })
+    await ctx.db.insert('pipelineDeliveryPermits', {
+      ...sender,
+      epoch: 2,
+      authorizedAt: now,
+      approval,
+      releaseApproval,
+      shadowThrough: now,
+      shadowPass: 1,
+    })
+    return { id, updateApproval }
+  })
+  vi.stubEnv('PIPELINE_SHADOW_ENABLED', 'true')
+  vi.stubEnv('CONVEX_CLOUD_URL', 'https://befitting-flamingo-587.convex.cloud')
+  vi.stubEnv('CONVEX_SITE_URL', 'https://befitting-flamingo-587.convex.site')
+  vi.stubEnv('PUBLIC_SITE_URL', 'https://www.publicparish.com')
+  vi.stubEnv('AGENTMAIL_API_KEY', 'mock')
+  vi.stubEnv('AGENTMAIL_UPDATES_INBOX_ID', 'mock@example.invalid')
+  vi.stubEnv('AGENTMAIL_WEBHOOK_SECRET', 'mock')
+  vi.stubEnv('EMAIL_ADDRESS_HMAC_KEY', 'mock')
+  vi.stubEnv('EMAIL_ENCRYPTION_KEY', 'mock')
+  return { ...fixture, peer, id: grantState.id }
+}
+
+test.each([true, false])(
+  'paired shadows share one settled call chain, publisher first %s',
+  async (publisherFirst) => {
+    const { t, raw, input, peer, id } = await pairedShadows()
+    const [first, second] = publisherFirst ? [input, peer] : [peer, input]
+    let concurrent
+    const calls = stub({
+      triage: async () => {
+        concurrent = await raw(second)
+        return decision()
+      },
+    })
+    const original = await raw(first)
+    expect(original.disposition).toBe('verified')
+    expect(concurrent).toMatchObject({
+      disposition: 'retry',
+      retryAfterMs: 105_000,
+    })
+    await t.run(async (ctx) => {
+      const job = await ctx.db.get('pipelineJobs', first.jobId)
+      await ctx.db.patch('pipelineItems', job!.itemId!, {
+        disposition: 'verified',
+      })
+      await ctx.db.patch('pipelineJobs', first.jobId, {
+        state: 'done',
+        claimToken: undefined,
+        expiresAt: undefined,
+      })
+    })
+    expect(await raw(second)).toEqual(original)
+    expect(await raw(second)).toEqual(original)
+    expect(calls).toHaveLength(3)
+    const summary = await t.query(ledger.status, {
+      generation: second.generation,
+      state: 'cached',
+    })
+    expect(summary.budget?.chargedMicros).toBe(0)
+    expect(summary.stages.map((s) => s.cacheReuses)).toEqual([1, 1, 1])
+    const attempts = await t.run((ctx) =>
+      ctx.db.query('pipelineModelAttempts').take(4),
+    )
+    expect(attempts).toHaveLength(3)
+    expect(attempts.every((a) => a.generation === first.generation)).toBe(true)
+    const offline = { ...second, allowPaid: false }
+    expect((await raw({ ...offline, claimToken: 'expired' })).disposition).toBe(
+      'blocked',
+    )
+    expect((await raw({ ...offline, versionKey: 'another' })).disposition).toBe(
+      'blocked',
+    )
+    await t.run((ctx) =>
+      ctx.db.patch('pipelineReleases', id, { rehearsal: true }),
+    )
+    expect((await raw(offline)).disposition).toBe('blocked')
+    await t.run((ctx) =>
+      ctx.db.patch('pipelineReleases', id, { rehearsal: false }),
+    )
+    vi.stubEnv('AGENTMAIL_API_KEY', 'no-sends')
+    expect((await raw(offline)).disposition).toBe('blocked')
+    expect((await raw(second)).disposition).toBe('blocked')
+    expect(calls).toHaveLength(3)
+  },
+)
+
+test('an uncertain charge in the other active shadow cannot be spent again', async () => {
+  const { raw, peer } = await pairedShadows()
+  const calls = stub({
+    triage: () => {
+      throw new Error('Lost acknowledgement')
+    },
+  })
+  expect((await raw()).disposition).toBe('blocked')
+  expect((await raw(peer)).disposition).toBe('blocked')
+  expect(calls).toHaveLength(1)
+})
+
+test('a peer settlement between lookup and reservation prevents a second debit', async () => {
+  const { t, raw, peer } = await pairedShadows()
+  stub()
+  expect((await raw()).disposition).toBe('verified')
+  const source = await t.run((ctx) =>
+    ctx.db.query('pipelineModelAttempts').first(),
+  )
+  if (!source) throw new Error('Missing provider attempt.')
+  const intent: ModelIntent = {
+    generation: peer.generation,
+    jobId: peer.jobId,
+    itemKey: peer.itemKey,
+    claimToken: peer.claimToken,
+    versionKey: peer.versionKey,
+    sourceSlug: peer.sourceSlug,
+    readerVersion: peer.readerVersion,
+    jurisdictionSlug: peer.jurisdictionSlug,
+    packetKey: source.packetKey,
+    bindingDigest: source.bindingDigest,
+    fingerprint: source.fingerprint,
+    evidenceDigest: source.evidenceDigest,
+    promptDigest: source.promptDigest,
+    wireDigest: source.wireDigest,
+    wireModel: source.wireModel,
+    callKey: source.callKey,
+    stage: source.stage,
+  }
+  await expect(
+    t.mutation(internal.ai.spendingLedger.reserve, {
+      scope: 'sources',
+      role: source.role,
+      purpose: 'document_triage',
+      route: source.route,
+      requestedModel: source.requestedModel,
+      micros: source.reservedMicros,
+      pipeline: intent,
+    }),
+  ).rejects.toThrow(/paired monitor/)
+  expect(
+    await t.run((ctx) => ctx.db.query('aiUsageLogs').take(4)),
+  ).toHaveLength(3)
+  await t.run((ctx) =>
+    ctx.db.patch('pipelineModelAttempts', source._id, {
+      responseDigest: 'corrupt',
+    }),
+  )
+  expect((await raw(peer)).disposition).toBe('blocked')
+})
+
+test('a single continuous shadow worker serving as both publisher and monitor does not self-block in peerAttempt', async () => {
+  const { t, raw, patchRun, input } = await setup()
+  const book = 'active-release'
+  const releaseApproval = 'a'.repeat(64)
+  const now = Date.now()
+  await patchRun({ automatic: true })
+  const { senderHash } = await import('./liveDelivery')
+  const sender = {
+    generation: book,
+    shadow: generation,
+    liveFrom: now,
+    epoch: 1,
+  }
+  const approval = await senderHash(sender, releaseApproval)
+  await t.run(async (ctx) => {
+    await ctx.db.insert('pipelineGenerations', {
+      generation: book,
+      mode: 'backfill',
+      state: 'sealed',
+      sourceSlugs: [input.sourceSlug],
+      asOfDay: '2026-12-17',
+      startedAt: now,
+      updatedAt: now,
+      allowPaid: false,
+      automatic: false,
+      cursor: 0,
+    })
+    await ctx.db.insert('pipelineReleases', {
+      generation: book,
+      state: 'active',
+      rehearsal: false,
+      phase: 'done',
+      day: '2026-12-17',
+      startedAt: now,
+      finishedAt: now,
+      activatedAt: now,
+      cursor: null,
+      problems: [],
+      through: now,
+      channelCount: 1,
+      assessed: 0,
+      claims: 0,
+      unresolved: 0,
+      scanned: 1,
+      visible: 1,
+      archived: 0,
+      skipped: 0,
+      digest: releaseApproval,
+      sourceSlugs: [input.sourceSlug],
+      overview: {
+        sources: 1,
+        places: [],
+        trackers: [],
+        cells: [],
+        capped: false,
+      },
+      updates: {
+        publisher: generation,
+        approval: 'enabled',
+        since: now,
+        pass: 0,
+        through: 0,
+      },
+    })
+    await ctx.db.insert('pipelineSwitch', {
+      key: 'read',
+      generation: book,
+      epoch: 2,
+      sender: 'released',
+      changedAt: now,
+    })
+    await ctx.db.insert('pipelineSwitchHistory', {
+      epoch: 2,
+      action: 'resume',
+      sender: 'released',
+      at: now,
+      from: book,
+      to: book,
+      reason: 'Single continuous shadow worker',
+      reviewHash: approval,
+    })
+    await ctx.db.insert('pipelineDeliveryPermits', {
+      ...sender,
+      epoch: 2,
+      authorizedAt: now,
+      approval,
+      releaseApproval,
+      shadowThrough: 0,
+      shadowPass: 0,
+    })
+  })
+  vi.stubEnv('PIPELINE_SHADOW_ENABLED', 'true')
+  vi.stubEnv('CONVEX_CLOUD_URL', 'https://befitting-flamingo-587.convex.cloud')
+  vi.stubEnv('CONVEX_SITE_URL', 'https://befitting-flamingo-587.convex.site')
+  vi.stubEnv('PUBLIC_SITE_URL', 'https://www.publicparish.com')
+  vi.stubEnv('AGENTMAIL_API_KEY', 'mock')
+  vi.stubEnv('AGENTMAIL_UPDATES_INBOX_ID', 'mock@example.invalid')
+  vi.stubEnv('AGENTMAIL_WEBHOOK_SECRET', 'mock')
+  vi.stubEnv('EMAIL_ADDRESS_HMAC_KEY', 'mock')
+  vi.stubEnv('EMAIL_ENCRYPTION_KEY', 'mock')
+  const calls = stub()
+  const result = await raw()
+  expect(result.disposition).toBe('verified')
+  expect(calls).toHaveLength(3)
 })
