@@ -711,6 +711,39 @@ test('strict negative checks: attached unit mismatch (45mph vs 45 MW), anchored/
     ).hold,
   ).toBeUndefined()
 
+  // Single-word payee regression on moneyImpact.items: reject uncited single-word
+  // payees ("Entergy", "Entergy Louisiana", "SWEPCO") while accepting exact quote controls
+  const clecoQuote = 'Approved $500,000 contract with Cleco Power for road work.'
+  const clecoPrimary = '[[Page 4]]\n' + clecoQuote
+  const clecoCits = [{ url, pageOrSection: 'Page 4', quote: clecoQuote }]
+  const clecoItem = (label: string) =>
+    reviewedProjection(
+      {
+        ...draft,
+        jurisdictionSlug: 'rapides-parish',
+        headline: 'Board approves $500,000 Cleco Power road work contract',
+        plainEnglishSummary:
+          'Board approved a $500,000 contract with Cleco Power for road work.',
+        tldrBullets: ['Approved $500,000 contract with Cleco Power.'],
+        moneyImpact: {
+          summary: '$500,000 contract with Cleco Power for road work.',
+          items: [{ label, amount: '$500,000', citationIndex: 0 }],
+        },
+        citations: clecoCits,
+      },
+      clecoCits,
+      clecoPrimary,
+    ).hold
+  for (const wrongLabel of [
+    'Entergy road work',
+    'Entergy Louisiana road work',
+    'SWEPCO road work',
+  ]) {
+    expect(clecoItem(wrongLabel)).toBe('unsupported_money')
+  }
+  expect(clecoItem('Cleco Power road work')).toBeUndefined()
+  expect(clecoItem('Road work')).toBeUndefined()
+
   // Calcasieu four properties with five structures: reject "four structures" verbatim
   // and reject unstated "five structures", while accepting "five structures" when explicitly stated
   const calcPrimary =

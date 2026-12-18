@@ -348,6 +348,7 @@ function namesSupported(
   venue: string[],
   primaryJoined = '',
   headerNonRoster = '',
+  strictSingle = false,
 ) {
   const place = new Set(jurisdiction.replace(/-parish$/, '').split('-'))
   const body = foldForMatch(text).replace(/'s\b/g, ' , ')
@@ -368,7 +369,8 @@ function namesSupported(
     const name = words.filter(
       (w) => !office.test(w) && !place.has(w.toLowerCase()) && w !== 'Louisiana',
     )
-    if (!name.length || (name.length === 1 && !titled && !actor)) continue
+    if (!name.length || (!strictSingle && name.length === 1 && !titled && !actor))
+      continue
     const rawPhrase = lower(words.join(' '))
     const edgeWords = trimCivicEdges(words, place)
     const edgePhrase = edgeWords.length ? lower(edgeWords.join(' ')) : ''
@@ -616,7 +618,16 @@ export function reviewedProjection(
           [],
           new Set<string>(),
         ) ||
-        !namesSupported(detail, cited, receipt.jurisdictionSlug, [], [])
+        !namesSupported(
+          detail,
+          cited,
+          receipt.jurisdictionSlug,
+          [],
+          [],
+          '',
+          '',
+          true,
+        )
       )
         return 'unsupported_money'
     }
