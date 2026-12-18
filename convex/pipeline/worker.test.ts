@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { fixtures } from '../../scripts/v2-read-fixtures'
 import { convexTest } from 'convex-test'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { chicagoDay } from '../../src/lib/chicago-day'
 import { internal } from '../_generated/api'
 import {
   GEMINI_CHAT_URL,
@@ -25,12 +26,14 @@ import {
   LARGE_HISTORY_PDF_BYTES,
   LARGE_HISTORY_PDF_TIMEOUT_REASON,
 } from './queue'
+import { READER_VERSION } from './segments'
 import { configuration } from './catalog'
 import {
   archiveOnlyReason,
   authority,
   isPaidExtractionSelection,
   officialKey,
+  paidEligibilityHold,
   sameListingContext,
   selectForBackfill,
   shouldForceExtract,
@@ -1179,10 +1182,12 @@ describe('tightened backfill scope and archive-only defaults', () => {
       allowPaid: true,
     })
 
-    // Stage an old minutes packet (2026-12-05) marked unresolved and routed via followup lane
+    // Stage an old minutes packet (2026-12-05) marked unresolved and routed via followup lane,
+    // and an eligible new minutes packet dated today (>= paidSinceDay and <= today).
+    const todayDay = chicagoDay(Date.now())
     const origin = new URL(url).origin
     const oldUrl = origin + '/minutes-2026-12-05.txt'
-    const newUrl = origin + '/minutes-2026-12-19.txt'
+    const newUrl = origin + `/minutes-${todayDay}.txt`
     const oldScanId = await run.t.mutation(pipe.archive.stage, {
       generation: gen,
       listingKey,
@@ -1201,10 +1206,10 @@ describe('tightened backfill scope and archive-only defaults', () => {
       listingKey,
       document: {
         url: newUrl,
-        title: 'Police Jury Minutes December 19, 2026',
-        publishedDate: '2026-12-19',
-        meetingDay: '2026-12-19',
-        postedDay: '2026-12-19',
+        title: `Police Jury Minutes ${todayDay}`,
+        publishedDate: todayDay,
+        meetingDay: todayDay,
+        postedDay: todayDay,
         recordKind: 'minutes',
       },
     })
@@ -2553,5 +2558,880 @@ describe('tightened backfill scope and archive-only defaults', () => {
       )
       expect(queuedReads, `expected ${neg.gen} to queue read`).toHaveLength(1)
     }
+  })
+
+  test('future-dated minutes cannot qualify as upcoming across archive, followup (304, same bytes, changed bytes, unresolved promotion), or spend boundary, while legitimate changed followups still process', async () => {
+    const run = setup()
+    const todayDay = chicagoDay(Date.now())
+    const gen = 'live-future-minutes-guard'
+
+    // 1. Direct policy unit checks
+    expect(
+      selectForBackfill(
+        {
+          url: 'https://portmanchac.com/wp-content/uploads/2026/11/MINUTES-OCTOBER142026.pdf',
+          title: 'October 14, 2027 (MINUTES-OCTOBER142026.pdf)',
+          recordKind: 'minutes',
+          publishedDate: '2027-10-14',
+        },
+        todayDay,
+      ),
+    ).toBe('undated')
+    expect(
+      paidEligibilityHold(
+        {
+          recordKind: 'minutes',
+          publishedDate: '2027-10-14',
+          selection: 'upcoming',
+        },
+        { paidSinceDay: todayDay },
+        { unresolved: true, isFollowup: true, asOfDay: todayDay },
+      ),
+    ).toBe('undated_archive_only')
+    expect(
+      paidEligibilityHold(
+        {
+          recordKind: 'minutes',
+          publishedDate: '2027-10-14',
+          selection: 'upcoming',
+        },
+        { paidUpcomingOnly: true },
+        { asOfDay: todayDay },
+      ),
+    ).toBe('upcoming_only_archive')
+    expect(
+      paidEligibilityHold(
+        {
+          recordKind: 'minutes',
+          publishedDate: '2027-10-14',
+          selection: 'upcoming',
+        },
+        { paidSinceDay: todayDay },
+        { unresolved: true, isFollowup: true },
+      ),
+    ).toBe('undated_archive_only')
+    // Positive controls: current minutes dated today & upcoming agendas remain eligible
+    expect(
+      paidEligibilityHold(
+        {
+          recordKind: 'minutes',
+          meetingDay: todayDay,
+          publishedDate: todayDay,
+          selection: 'current',
+        },
+        { paidSinceDay: todayDay },
+        { isFollowup: true, asOfDay: todayDay },
+      ),
+    ).toBeNull()
+    expect(
+      paidEligibilityHold(
+        {
+          recordKind: 'agenda',
+          meetingDay: '2027-01-25',
+          publishedDate: '2027-01-25',
+          selection: 'upcoming',
+        },
+        { paidSinceDay: todayDay },
+        { asOfDay: todayDay },
+      ),
+    ).toBeNull()
+
+    // 2. End-to-end production reproduction: already-stored upcoming future-dated minutes,
+    // already-queued model jobs, AND a queued followup fetch for the same minutes.
+    await run.t.mutation(pipe.queue.start, {
+      generation: gen,
+      sourceSlugs: ['port-manchac'],
+      mode: 'shadow',
+      asOfDay: todayDay,
+      backfillWindowDays: 3,
+      paidSinceDay: todayDay,
+    })
+    await run.t.run(async (ctx) => {
+      await ctx.db.insert('aiSpendingAllowances', {
+        scope: 'sources',
+        enabled: true,
+        chargedMicros: 0,
+        allowanceMicros: 30_000_000,
+        expiresAt: Date.now() + 30 * 86_400_000,
+        updatedAt: Date.now(),
+      })
+    })
+    await run.t.mutation(pipe.modelLedger.authorize, {
+      generation: gen,
+      enabled: true,
+      mode: 'monitor',
+      expiresAt: Date.now() + 30 * 86_400_000,
+      totalMicros: 3_500_000,
+      packetMicros: 1_000_000,
+      parishMicros: 1_500_000,
+      liveReserveMicros: 100_000,
+    })
+    await run.t.mutation(pipe.queue.setState, {
+      generation: gen,
+      state: 'running',
+      allowPaid: true,
+    })
+
+    const { createHash } = await import('node:crypto')
+    const sha256Hex = (data: Uint8Array) =>
+      createHash('sha256').update(data).digest('hex')
+    const pmUrl =
+      'https://portmanchac.com/wp-content/uploads/2026/11/MINUTES-OCTOBER142026.pdf'
+    const rawV1 = new TextEncoder().encode(TEST_DOCUMENT_TEXT)
+    const digestV1 = sha256Hex(rawV1)
+    const rawV2 = new TextEncoder().encode(
+      TEST_DOCUMENT_TEXT + '\nUpdated addendum line.',
+    )
+    const digestV2 = sha256Hex(rawV2)
+
+    const seeded = await run.t.run(async (ctx) => {
+      const ts = Date.now()
+      const storageV1 = await ctx.storage.store(
+        new Blob([rawV1], { type: 'text/plain' }),
+      )
+      const storageV2 = await ctx.storage.store(
+        new Blob([rawV2], { type: 'text/plain' }),
+      )
+      const scanId = await ctx.db.insert('pipelineScans', {
+        generation: gen,
+        sourceSlug: 'port-manchac',
+        listingKey: 'port-manchac:1',
+        startedAt: ts,
+        checkedAt: ts,
+        found: 1,
+        excluded: 0,
+        unchanged: 0,
+        versions: 1,
+        pages: 1,
+        items: 1,
+        pending: 1,
+        archived: 0,
+        verified: 0,
+        held: 0,
+        failed: 0,
+      })
+      const targetId = await ctx.db.insert('pipelineTargets', {
+        generation: gen,
+        sourceSlug: 'port-manchac',
+        recordKey: 'pm-oct-2026',
+        bodyKey: 'port-manchac',
+        url: pmUrl,
+        etag: '"pm-v1"',
+        unresolved: true,
+        firstSeenAt: ts,
+        lastSeenAt: ts,
+      })
+      const versionId = await ctx.db.insert('pipelineVersions', {
+        generation: gen,
+        sourceSlug: 'port-manchac',
+        targetId,
+        versionKey: 'pm-ver-1',
+        url: pmUrl,
+        finalUrl: pmUrl,
+        title: 'October 14, 2027 (MINUTES-OCTOBER142026.pdf)',
+        recordKind: 'minutes',
+        publishedDate: '2027-10-14',
+        selection: 'upcoming',
+        digest: digestV1,
+        storageId: storageV1,
+        contentType: 'text/plain',
+        bytes: rawV1.byteLength,
+        fetchedAt: ts,
+      })
+      const readingId = await ctx.db.insert('pipelineReadings', {
+        generation: gen,
+        versionId,
+        readerVersion: READER_VERSION,
+        startedAt: ts,
+        complete: true,
+        totalPages: 1,
+        pages: 1,
+        totalItems: 1,
+        items: 1,
+        queuedThrough: 1,
+        issues: [],
+        sealedAt: ts,
+      })
+      const itemId = await ctx.db.insert('pipelineItems', {
+        generation: gen,
+        readingId,
+        ordinal: 1,
+        label: 'Item 1',
+        kind: 'item',
+        itemKey: 'pm-item-1',
+        fingerprint: 'pm-fp-1',
+        status: 'ready',
+        disposition: 'pending',
+        evidence: TEST_DOCUMENT_TEXT,
+        itemText: TEST_DOCUMENT_TEXT,
+        digest: sha256Hex(new TextEncoder().encode(TEST_DOCUMENT_TEXT)),
+        spans: [
+          {
+            page: 1,
+            start: 0,
+            end: TEST_DOCUMENT_TEXT.length,
+            role: 'item',
+          },
+        ],
+        issues: [],
+      })
+      await ctx.db.patch('pipelineTargets', targetId, {
+        currentVersionId: versionId,
+        currentReadingId: readingId,
+      })
+      const modelJobId = await ctx.db.insert('pipelineJobs', {
+        generation: gen,
+        sourceSlug: 'port-manchac',
+        scanId,
+        stage: 'model',
+        lane: 'notice',
+        state: 'queued',
+        targetId,
+        versionId,
+        itemId,
+        attempts: 0,
+        dueAt: ts,
+        createdAt: ts,
+        updatedAt: ts,
+      })
+      return {
+        scanId,
+        targetId,
+        versionId,
+        readingId,
+        itemId,
+        modelJobId,
+        storageV1,
+        storageV2,
+      }
+    })
+
+    // 2a. archiveQueuedNonUpcoming archives the queued model job at $0
+    const arch = await run.t.mutation(pipe.queue.archiveQueuedNonUpcoming, {
+      generation: gen,
+    })
+    expect(arch.archived).toBe(1)
+    const afterArch = await run.t.run(async (ctx) => ({
+      job: await ctx.db.get('pipelineJobs', seeded.modelJobId),
+      item: await ctx.db.get('pipelineItems', seeded.itemId),
+    }))
+    expect(afterArch.job?.state).toBe('done')
+    expect(afterArch.job?.reason).toBe('undated_archive_only')
+    expect(afterArch.item?.disposition).toBe('archived')
+    expect(afterArch.item?.status).toBe('ready')
+
+    // Helper to stage a queued followup fetch for the same pre-fix upcoming observation
+    const enqueueFollowupFetch = async () =>
+      await run.t.run(async (ctx) => {
+        const ts = Date.now()
+        const fScanId = await ctx.db.insert('pipelineScans', {
+          generation: gen,
+          sourceSlug: 'port-manchac',
+          listingKey: 'port-manchac:1',
+          startedAt: ts,
+          checkedAt: ts,
+          found: 1,
+          excluded: 0,
+          unchanged: 0,
+          versions: 0,
+          pages: 0,
+          items: 0,
+          pending: 1,
+          archived: 0,
+          verified: 0,
+          held: 0,
+          failed: 0,
+        })
+        const obsId = await ctx.db.insert('pipelineObservations', {
+          generation: gen,
+          sourceSlug: 'port-manchac',
+          scanId: fScanId,
+          targetId: seeded.targetId,
+          url: pmUrl,
+          urlHash: sha256Hex(new TextEncoder().encode(pmUrl)),
+          title: 'October 14, 2027 (MINUTES-OCTOBER142026.pdf)',
+          recordKind: 'minutes',
+          publishedDate: '2027-10-14',
+          selection: 'upcoming',
+          status: 'queued',
+          observedAt: ts,
+        })
+        await ctx.db.insert('pipelineJobs', {
+          generation: gen,
+          sourceSlug: 'port-manchac',
+          scanId: fScanId,
+          stage: 'fetch',
+          lane: 'followup',
+          state: 'queued',
+          targetId: seeded.targetId,
+          observationId: obsId,
+          attempts: 0,
+          dueAt: ts,
+          createdAt: ts,
+          updatedAt: ts,
+        })
+        return fScanId
+      })
+
+    // 2b. Queued followup fetch returning HTTP 304 (unchanged) with target.unresolved=true:
+    // must NOT promote version or reopen archived items or enqueue any model jobs
+    await enqueueFollowupFetch()
+    const t304 = await run.t.mutation(pipe.queue.claimNext, { generation: gen })
+    expect(
+      await run.t.mutation(pipe.archive.acceptFetch, {
+        ...t304!,
+        expectedVersion: seeded.versionId,
+      }),
+    ).toEqual({ accepted: true, stored: false })
+    const after304 = await run.t.run(async (ctx) => ({
+      item: await ctx.db.get('pipelineItems', seeded.itemId),
+      version: await ctx.db.get('pipelineVersions', seeded.versionId),
+      modelJobs: (await ctx.db.query('pipelineJobs').collect()).filter(
+        (j) =>
+          j.generation === gen &&
+          j.stage === 'model' &&
+          j.state === 'queued',
+      ),
+    }))
+    expect(after304.item?.disposition).toBe('archived')
+    expect(after304.version?.selection).toBe('upcoming') // NOT promoted to 'unresolved'
+    expect(after304.modelJobs).toHaveLength(0)
+
+    // 2c. Queued followup fetch returning same bytes with target.unresolved=true:
+    // must NOT promote or enqueue any model jobs
+    await enqueueFollowupFetch()
+    const tSame = await run.t.mutation(pipe.queue.claimNext, { generation: gen })
+    expect(
+      await run.t.mutation(pipe.archive.acceptFetch, {
+        ...tSame!,
+        expectedVersion: seeded.versionId,
+        raw: {
+          storageId: seeded.storageV1,
+          contentType: 'text/plain',
+          finalUrl: pmUrl,
+          bytes: rawV1.byteLength,
+          digest: digestV1,
+        },
+        etag: '"pm-v1"',
+      }),
+    ).toEqual({ accepted: true, stored: false })
+    const afterSame = await run.t.run(async (ctx) =>
+      (await ctx.db.query('pipelineJobs').collect()).filter(
+        (j) =>
+          j.generation === gen &&
+          j.stage === 'model' &&
+          j.state === 'queued',
+      ),
+    )
+    expect(afterSame).toHaveLength(0)
+
+    // 2d. Queued followup fetch returning changed bytes on the pre-fix stale observation:
+    // creates non-'upcoming' version, reads & archives items at $0, queues ZERO model jobs
+    await enqueueFollowupFetch()
+    const tChanged = await run.t.mutation(pipe.queue.claimNext, {
+      generation: gen,
+    })
+    expect(
+      await run.t.mutation(pipe.archive.acceptFetch, {
+        ...tChanged!,
+        expectedVersion: seeded.versionId,
+        raw: {
+          storageId: seeded.storageV2,
+          contentType: 'text/plain',
+          finalUrl: pmUrl,
+          bytes: rawV2.byteLength,
+          digest: digestV2,
+        },
+        etag: '"pm-v2"',
+      }),
+    ).toEqual({ accepted: true, stored: true })
+    // Process the queued read job for the changed bytes
+    const readTicket = await run.t.mutation(pipe.queue.claimNext, {
+      generation: gen,
+    })
+    expect(await run.t.action(pipe.worker.process, readTicket!)).toBe(true)
+    const afterChanged = await run.t.run(async (ctx) => {
+      const target = await ctx.db.get('pipelineTargets', seeded.targetId)
+      const latestVersion = target?.currentVersionId
+        ? await ctx.db.get('pipelineVersions', target.currentVersionId)
+        : null
+      const jobs = (await ctx.db.query('pipelineJobs').collect()).filter(
+        (j) => j.generation === gen && j.stage === 'model' && j.state === 'queued',
+      )
+      return { latestVersion, jobs }
+    })
+    expect(afterChanged.latestVersion?.selection).not.toBe('upcoming')
+    expect(afterChanged.jobs).toHaveLength(0)
+
+    // 2e. Positive control: legitimate followup fetch with changed bytes on current minutes (todayDay)
+    // DOES enqueue model jobs normally
+    const legitUrl =
+      'https://portmanchac.com/wp-content/uploads/2026/12/MINUTES-LEGIT-TODAY.txt'
+    const legitScanId = await run.t.mutation(pipe.archive.stage, {
+      generation: gen,
+      listingKey: 'port-manchac:1',
+      document: {
+        url: legitUrl,
+        title: `Minutes ${todayDay}`,
+        publishedDate: todayDay,
+        meetingDay: todayDay,
+        postedDay: todayDay,
+        recordKind: 'minutes',
+      },
+    })
+    await run.t.run(async (ctx) => {
+      const jobs = await ctx.db
+        .query('pipelineJobs')
+        .withIndex('by_scanId_and_state', (q) => q.eq('scanId', legitScanId))
+        .collect()
+      for (const j of jobs) {
+        await ctx.db.patch('pipelineJobs', j._id, { lane: 'followup' })
+      }
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (targetUrl: string) => {
+        if (targetUrl === legitUrl) {
+          return new Response(TEST_DOCUMENT_TEXT, {
+            status: 200,
+            headers: { 'content-type': 'text/plain' },
+          })
+        }
+        throw new Error('Unexpected fetch: ' + targetUrl)
+      }),
+    )
+    // Run fetch + read for the legitimate changed followup
+    expect(await run.t.action(pipe.worker.step, { generation: gen })).toBe(true)
+    expect(await run.t.action(pipe.worker.step, { generation: gen })).toBe(true)
+    const legitQueuedModels = await run.t.run(async (ctx) =>
+      (await ctx.db.query('pipelineJobs').collect()).filter(
+        (j) =>
+          j.generation === gen &&
+          j.scanId === legitScanId &&
+          j.stage === 'model' &&
+          j.state === 'queued',
+      ),
+    )
+    expect(legitQueuedModels.length).toBeGreaterThan(0)
+
+    // 2f. Spend boundary (aiSpendingLedger.reserve / liveClaim) rejects a direct claim
+    // on the future-dated minutes version even if a job is forced to 'running'
+    const forced = await run.t.run(async (ctx) => {
+      const ts = Date.now()
+      const claimToken = 'direct-future-minutes-claim'
+      await ctx.db.patch('pipelineItems', seeded.itemId, {
+        disposition: 'pending',
+        reason: undefined,
+      })
+      await ctx.db.patch('pipelineTargets', seeded.targetId, {
+        currentVersionId: seeded.versionId,
+        currentReadingId: seeded.readingId,
+      })
+      const forcedJobId = await ctx.db.insert('pipelineJobs', {
+        generation: gen,
+        sourceSlug: 'port-manchac',
+        scanId: seeded.scanId,
+        stage: 'model',
+        lane: 'followup',
+        state: 'running',
+        targetId: seeded.targetId,
+        versionId: seeded.versionId,
+        itemId: seeded.itemId,
+        attempts: 1,
+        dueAt: ts,
+        createdAt: ts,
+        updatedAt: ts,
+        claimToken,
+        expiresAt: ts + LEASE_MS,
+      })
+      return { forcedJobId, claimToken }
+    })
+    const { sha256HexOfText } = await import('../lib/hashing')
+    const bindHash = await bindingDigest({
+      title: 'October 14, 2027 (MINUTES-OCTOBER142026.pdf)',
+      url: pmUrl,
+      publishedDate: '2027-10-14',
+      recordKind: 'minutes',
+      itemText: TEST_DOCUMENT_TEXT,
+      itemFingerprint: 'pm-fp-1',
+      forceExtract: true,
+      text: TEST_DOCUMENT_TEXT,
+    })
+    await expect(
+      run.t.mutation(internal.ai.spendingLedger.reserve, {
+        scope: 'sources',
+        role: 'MODEL_DECISION',
+        purpose: 'document_triage',
+        route: 'direct_gemini',
+        requestedModel: 'google/gemini-2.5-flash',
+        micros: 1_000,
+        pipeline: {
+          generation: gen,
+          jobId: forced.forcedJobId,
+          claimToken: forced.claimToken,
+          itemKey: 'pm-item-1',
+          versionKey: 'pm-ver-1',
+          sourceSlug: 'port-manchac',
+          jurisdictionSlug: 'tangipahoa-parish',
+          readerVersion: READER_VERSION,
+          packetKey: await sha256HexOfText(
+            JSON.stringify(['port-manchac', pmUrl]),
+          ),
+          evidenceDigest: sha256Hex(new TextEncoder().encode(TEST_DOCUMENT_TEXT)),
+          bindingDigest: bindHash,
+          promptDigest: 'c'.repeat(64),
+          fingerprint: 'pm-fp-1',
+          callKey: 'e'.repeat(64),
+          wireDigest: 'f'.repeat(64),
+          wireModel: 'gemini-2.5-flash',
+          stage: 'extraction',
+        },
+      }),
+    ).rejects.toThrow(/Paid processing is off|lost its claim/)
+  })
+
+  test('correctRecordDay fixes future-dated minutes in active release while preserving URL, evidence, and ranking', async () => {
+    const run = setup()
+    const todayDay = chicagoDay(Date.now())
+    const gen = 'prod-dec1-v3'
+    const slug =
+      'decision-0440ffa4be8c8aa9d7d0dea032de13a0c2d30d2255d645f58a6010b180c2f662'
+
+    const { openPubId, closedPubId } = await run.t.run(async (ctx) => {
+      const ts = Date.now()
+      const targetId = await ctx.db.insert('pipelineTargets', {
+        generation: gen,
+        sourceSlug: 'port-manchac',
+        recordKey: 'pm-rec',
+        bodyKey: 'port-manchac',
+        url: 'https://portmanchac.com/wp-content/uploads/2026/11/MINUTES-OCTOBER142026.pdf',
+        firstSeenAt: ts,
+        lastSeenAt: ts,
+      })
+      const storageId = await ctx.storage.store(
+        new Blob(['test'], { type: 'text/plain' }),
+      )
+      const versionId = await ctx.db.insert('pipelineVersions', {
+        generation: gen,
+        sourceSlug: 'port-manchac',
+        targetId,
+        versionKey: 'pm-v',
+        url: 'https://portmanchac.com/wp-content/uploads/2026/11/MINUTES-OCTOBER142026.pdf',
+        finalUrl:
+          'https://portmanchac.com/wp-content/uploads/2026/11/MINUTES-OCTOBER142026.pdf',
+        title: 'October 14, 2027 (MINUTES-OCTOBER142026.pdf)',
+        recordKind: 'minutes',
+        publishedDate: '2027-10-14',
+        selection: 'upcoming',
+        digest: 'digest-pm',
+        storageId,
+        contentType: 'application/pdf',
+        bytes: 4,
+        fetchedAt: ts,
+      })
+      const readingId = await ctx.db.insert('pipelineReadings', {
+        generation: gen,
+        versionId,
+        readerVersion: READER_VERSION,
+        startedAt: ts,
+        complete: true,
+        totalPages: 1,
+        pages: 1,
+        totalItems: 1,
+        items: 1,
+        queuedThrough: 1,
+        issues: [],
+        sealedAt: ts,
+      })
+      const itemId = await ctx.db.insert('pipelineItems', {
+        generation: gen,
+        readingId,
+        ordinal: 1,
+        label: 'Item 1',
+        kind: 'item',
+        itemKey: 'item-1',
+        fingerprint: 'fp-1',
+        status: 'ready',
+        disposition: 'verified',
+        evidence: 'REGULAR MEETING WEDNESDAY, OCTOBER 14, 2026 9:00AM',
+        itemText: 'REGULAR MEETING WEDNESDAY, OCTOBER 14, 2026 9:00AM',
+        digest: 'ev-digest',
+        spans: [
+          {
+            page: 1,
+            start: 0,
+            end: 48,
+            role: 'item',
+          },
+        ],
+        issues: [],
+      })
+      const draftId = await ctx.db.insert('pipelineDrafts', {
+        generation: gen,
+        mode: 'backfill',
+        itemId,
+        versionId,
+        matterKey: '0440ffa4be8c8aa9d7d0dea032de13a0c2d30d2255d645f58a6010b180c2f662',
+        eventKey: 'bd146287d2a31f19f8d05a0ce35d508dca14c7ff74e6dfb5344987de14f8020c',
+        jurisdictionSlug: 'tangipahoa-parish',
+        status: 'verified',
+        verifiedAt: ts,
+        searchText: 'Port drainage and paving hit 60% design',
+        receipt: {
+          jurisdictionSlug: 'tangipahoa-parish',
+          category: 'coastal_infra',
+          headline: 'Port drainage and paving hit 60% design',
+          plainEnglishSummary:
+            'On October 14, 2026, GIS Engineering updated the port.',
+          tldrBullets: ['60% design complete'],
+          moneyImpact: { summary: 'No dollar amount stated.' },
+          whoIsAffected: 'Port commission and tenant.',
+          status: 'ongoing',
+          nextDeadline: { action: 'Cost estimate due at next meeting' },
+          citizenHeatScore: 58,
+          heatSignals: ['infrastructure_project'],
+          heatReason: 'Drainage and fire suppression project.',
+          heatModelScore: 58,
+          heatModelSignals: ['infrastructure_project'],
+          videoBrief: { hook: 'Port drainage update', beats: [] },
+          reviewState: 'verified',
+          extractionModel: 'test',
+          reviewModel: 'test',
+          reviewNotes: 'ok',
+          promptVersions: { extraction: 'v1', review: 'v1' },
+          searchText: 'Port drainage and paving hit 60% design',
+          citations: [
+            {
+              url: 'https://portmanchac.com/wp-content/uploads/2026/11/MINUTES-OCTOBER142026.pdf',
+              pageOrSection: 'Page 2',
+              quote: '60% design',
+            },
+          ],
+        },
+      })
+      await ctx.db.insert('pipelineSwitch', {
+        key: 'read',
+        epoch: 1,
+        generation: gen,
+        sender: 'paused',
+        changedAt: ts,
+      })
+      await ctx.db.insert('pipelineReleases', {
+        generation: gen,
+        state: 'active',
+        rehearsal: false,
+        phase: 'done',
+        assessed: 2,
+        claims: 0,
+        unresolved: 0,
+        day: todayDay,
+        startedAt: ts,
+        finishedAt: ts,
+        activatedAt: ts,
+        cursor: null,
+        problems: [],
+        through: ts,
+        scanned: 2,
+        visible: 2,
+        archived: 0,
+        skipped: 0,
+        digest: 'rel-digest',
+        sourceSlugs: ['port-manchac'],
+        channelCount: 4,
+        overview: {
+          capped: false,
+          sources: 1,
+          cells: [
+            {
+              jurisdictionSlug: 'tangipahoa-parish',
+              category: 'coastal_infra',
+              receipts: 2,
+              dollars: 0,
+            },
+          ],
+          places: [{ jurisdictionSlug: 'tangipahoa-parish', sources: 1 }],
+          trackers: [],
+        },
+      })
+      const basePub = {
+        generation: gen,
+        sourceSlug: 'port-manchac',
+        sourceName: 'South Tangipahoa Parish Port Commission',
+        draftId,
+        recordText: 'REGULAR MEETING WEDNESDAY, OCTOBER 14, 2026 9:00AM',
+        documentUrl:
+          'https://portmanchac.com/wp-content/uploads/2026/11/MINUTES-OCTOBER142026.pdf',
+        originalDigest: 'digest-pm',
+        trackerSlugs: [],
+        trackerIds: [],
+        jurisdictionSlug: 'tangipahoa-parish' as const,
+        category: 'coastal_infra' as const,
+        headline: 'Port drainage and paving hit 60% design',
+        plainEnglishSummary:
+          'On October 14, 2026, GIS Engineering updated the port.',
+        tldrBullets: ['60% design complete'],
+        moneyImpact: { summary: 'No dollar amount stated.' },
+        whoIsAffected: 'Port commission and tenant.',
+        status: 'ongoing' as const,
+        nextDeadline: { action: 'Cost estimate due at next meeting' },
+        citizenHeatScore: 58,
+        heatSignals: ['infrastructure_project' as const],
+        citations: [
+          {
+            url: 'https://portmanchac.com/wp-content/uploads/2026/11/MINUTES-OCTOBER142026.pdf',
+            pageOrSection: 'Page 2',
+            quote: '60% design',
+          },
+        ],
+        publishedAt: ts,
+      }
+      // Open matter (like Port Manchac in prod): stays visible, priority unchanged
+      const openId = await ctx.db.insert('pipelinePublications', {
+        ...basePub,
+        ordinal: 7,
+        slug,
+        question: 'Port drainage and paving hit 60% design',
+        matterKey: '0440ffa4be8c8aa9d7d0dea032de13a0c2d30d2255d645f58a6010b180c2f662',
+        eventKey: 'bd146287d2a31f19f8d05a0ce35d508dca14c7ff74e6dfb5344987de14f8020c',
+        decision: {
+          question: 'Port drainage and paving hit 60% design',
+          asOfDay: todayDay,
+          matterKey: '0440ffa4be8c8aa9d7d0dea032de13a0c2d30d2255d645f58a6010b180c2f662',
+          eventKey: 'bd146287d2a31f19f8d05a0ce35d508dca14c7ff74e6dfb5344987de14f8020c',
+          recordDay: '2027-10-14',
+          recordKind: 'minutes',
+          updatedAt: ts,
+          archived: false,
+          nextCheck: { expected: 'next_action', dueAt: ts },
+        },
+      })
+      for (const channel of ['all', 'place:tangipahoa-parish']) {
+        await ctx.db.insert('pipelinePlacements', {
+          generation: gen,
+          channel,
+          category: 'coastal_infra',
+          publicationId: openId,
+          priority: 580009999993,
+          heat: 58,
+          publishedAt: ts,
+          searchText: 'Port drainage',
+        })
+      }
+      // Closed old minutes (no nextCheck): archives cleanly from feed while preserving URL & evidence
+      const closedId = await ctx.db.insert('pipelinePublications', {
+        ...basePub,
+        ordinal: 8,
+        slug: 'decision-closed-old-minutes',
+        question: 'Closed old minutes item',
+        matterKey: 'closed-old-minutes',
+        eventKey: 'closed-old-event',
+        archiveOn: '2027-11-13',
+        refreshOn: '2027-11-13',
+        decision: {
+          question: 'Closed old minutes item',
+          asOfDay: todayDay,
+          matterKey: 'closed-old-minutes',
+          eventKey: 'closed-old-event',
+          recordDay: '2027-10-14',
+          recordKind: 'minutes',
+          updatedAt: ts,
+          archived: false,
+        },
+      })
+      for (const channel of ['all', 'place:tangipahoa-parish']) {
+        await ctx.db.insert('pipelinePlacements', {
+          generation: gen,
+          channel,
+          category: 'coastal_infra',
+          publicationId: closedId,
+          priority: 580009999992,
+          heat: 58,
+          publishedAt: ts,
+          searchText: 'Closed old minutes',
+        })
+      }
+      return { openPubId: openId, closedPubId: closedId }
+    })
+
+    // Reject future corrected recordDay
+    await expect(
+      run.t.mutation(internal.pipeline.revertUpdate.correctRecordDay, {
+        generation: gen,
+        slug,
+        recordDay: '2027-10-14',
+        reviewer: 'operator',
+        reason: 'Bad future date',
+      }),
+    ).rejects.toThrow('non-future')
+
+    // Correct open Port Manchac publication: recordDay -> 2026-10-14, stays visible, priority unchanged, URL + evidence intact
+    const resOpen = await run.t.mutation(
+      internal.pipeline.revertUpdate.correctRecordDay,
+      {
+        generation: gen,
+        slug,
+        recordDay: '2026-10-14',
+        reviewer: 'operator',
+        reason: 'Page 1 minutes header states Wednesday, October 14, 2026',
+      },
+    )
+    expect(resOpen).toMatchObject({
+      publicationId: openPubId,
+      previousRecordDay: '2027-10-14',
+      recordDay: '2026-10-14',
+      archived: false,
+      placementsUpdated: 0,
+    })
+    const openPub = await run.t.run((ctx) =>
+      ctx.db.get('pipelinePublications', openPubId),
+    )
+    expect(openPub?.slug).toBe(slug)
+    expect(openPub?.decision.recordDay).toBe('2026-10-14')
+    expect(openPub?.citations).toHaveLength(1)
+    expect(openPub?.recordText).toContain('OCTOBER 14, 2026')
+
+    // Reject second call once recordDay is no longer future-dated
+    await expect(
+      run.t.mutation(internal.pipeline.revertUpdate.correctRecordDay, {
+        generation: gen,
+        slug,
+        recordDay: '2026-10-14',
+        reviewer: 'operator',
+        reason: 'Duplicate correction',
+      }),
+    ).rejects.toThrow('future-dated minutes')
+
+    // Correct closed old minutes publication: transitions to archived, retains URL & evidence
+    const resClosed = await run.t.mutation(
+      internal.pipeline.revertUpdate.correctRecordDay,
+      {
+        generation: gen,
+        slug: 'decision-closed-old-minutes',
+        recordDay: '2026-10-14',
+        reviewer: 'operator',
+        reason: 'Page 1 minutes header states October 14, 2026',
+      },
+    )
+    expect(resClosed).toMatchObject({
+      publicationId: closedPubId,
+      previousRecordDay: '2027-10-14',
+      recordDay: '2026-10-14',
+      archived: true,
+      placementsUpdated: 2,
+    })
+    const afterClosed = await run.t.run(async (ctx) => ({
+      pub: await ctx.db.get('pipelinePublications', closedPubId),
+      rel: await ctx.db
+        .query('pipelineReleases')
+        .withIndex('by_generation', (q) => q.eq('generation', gen))
+        .unique(),
+    }))
+    expect(afterClosed.pub?.slug).toBe('decision-closed-old-minutes')
+    expect(afterClosed.pub?.generation).toBe(gen)
+    expect(afterClosed.pub?.decision.recordDay).toBe('2026-10-14')
+    expect(afterClosed.pub?.decision.archived).toBe(true)
+    expect(afterClosed.rel?.visible).toBe(1)
+    expect(afterClosed.rel?.archived).toBe(1)
+    expect(afterClosed.rel?.channelCount).toBe(2)
   })
 })

@@ -71,6 +71,11 @@ async function liveClaim(ctx: MutationCtx, intent: ModelIntent, now: number) {
       ctx.db.get('pipelineVersions', job.versionId),
       job.targetId ? ctx.db.get('pipelineTargets', job.targetId) : null,
     ])
+    const today = chicagoDay(now)
+    const asOfDay =
+      generation.mode === 'shadow' || today > generation.asOfDay
+        ? today
+        : generation.asOfDay
     if (
       !version ||
       paidEligibilityHold(
@@ -84,6 +89,7 @@ async function liveClaim(ctx: MutationCtx, intent: ModelIntent, now: number) {
         {
           unresolved: target?.unresolved,
           isFollowup: job.lane === 'followup',
+          asOfDay,
         },
       ) !== null
     )

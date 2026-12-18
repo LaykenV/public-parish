@@ -406,6 +406,9 @@ export const finish = internalMutation({
         now,
       )
     }
+    const today = chicagoDay(now)
+    const asOfDay =
+      run.mode === 'shadow' || today > run.asOfDay ? today : run.asOfDay
     const skipReason =
       run.mode === 'replay'
         ? null
@@ -420,6 +423,7 @@ export const finish = internalMutation({
             {
               unresolved: target?.unresolved,
               isFollowup: job.lane === 'followup',
+              asOfDay,
             },
           )
     if (

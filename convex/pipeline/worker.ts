@@ -304,6 +304,9 @@ async function review(
       paidSinceDay: run.paidSinceDay,
     },
   )
+  const today = chicagoDay(Date.now())
+  const asOfDay =
+    run.mode === 'shadow' || today > run.asOfDay ? today : run.asOfDay
   const archiveReason =
     target?.currentVersionId !== version._id ||
     target.currentReadingId !== reading._id
@@ -321,6 +324,7 @@ async function review(
             {
               unresolved: target.unresolved,
               isFollowup: job.lane === 'followup',
+              asOfDay,
             },
           )
   if (archiveReason) {

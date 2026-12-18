@@ -317,6 +317,9 @@ export const archiveQueuedNonUpcoming = internalMutation({
         q.eq('generation', args.generation).eq('state', 'queued'),
       )
       .paginate({ numItems, cursor: args.cursor ?? null })
+    const today = chicagoDay(now)
+    const asOfDay =
+      run.mode === 'shadow' || today > run.asOfDay ? today : run.asOfDay
     let archived = 0
     for (const job of page.page) {
       if (job.stage !== 'model' || !job.versionId || !job.itemId) continue
@@ -337,6 +340,7 @@ export const archiveQueuedNonUpcoming = internalMutation({
         {
           unresolved: target?.unresolved,
           isFollowup: job.lane === 'followup',
+          asOfDay,
         },
       )
       if (!hold) continue
@@ -417,6 +421,7 @@ async function isEligibleLargeHistoryPdfVersion(
   run: Generation,
   versionId: Id<'pipelineVersions'>,
   target: Doc<'pipelineTargets'> | null,
+  now: number,
 ): Promise<Doc<'pipelineVersions'> | null> {
   const [version, reading] = await Promise.all([
     ctx.db.get('pipelineVersions', versionId),
@@ -440,6 +445,7 @@ async function isEligibleLargeHistoryPdfVersion(
     target?.unresolved
   )
     return null
+  const asOfDay = run.mode === 'shadow' ? chicagoDay(now) : run.asOfDay
   if (
     paidEligibilityHold(
       version,
@@ -449,7 +455,7 @@ async function isEligibleLargeHistoryPdfVersion(
         paidUpcomingOnly: run.paidUpcomingOnly,
         paidSinceDay: run.paidSinceDay,
       },
-      { unresolved: target?.unresolved, isFollowup: false },
+      { unresolved: target?.unresolved, isFollowup: false, asOfDay },
     ) === null
   )
     return null
@@ -460,6 +466,7 @@ async function shouldHoldTimedOutLargeHistoryPdfRead(
   ctx: QueryCtx,
   run: Generation,
   job: Job,
+  now: number,
 ): Promise<boolean> {
   if (
     (run.mode !== 'backfill' && run.mode !== 'shadow') ||
@@ -477,6 +484,7 @@ async function shouldHoldTimedOutLargeHistoryPdfRead(
     run,
     job.versionId,
     target,
+    now,
   )
   if (!version) return false
   if (run.mode === 'shadow') {
@@ -491,6 +499,7 @@ export async function shouldPreserveLargeHistoryPdfTimeoutHold(
   target: Doc<'pipelineTargets'>,
   versionId: Id<'pipelineVersions'>,
   lane: Job['lane'],
+  now: number,
 ): Promise<boolean> {
   if (
     (run.mode !== 'backfill' && run.mode !== 'shadow') ||
@@ -504,6 +513,7 @@ export async function shouldPreserveLargeHistoryPdfTimeoutHold(
     run,
     versionId,
     target,
+    now,
   )
   if (!version) return false
   if (run.mode === 'shadow') {
@@ -547,7 +557,7 @@ async function holdPreviouslyExpiredLargeHistoryPdfs(
   let held = 0
   for (const job of queuedExpired) {
     if (job.attempts < 1) continue
-    if (!(await shouldHoldTimedOutLargeHistoryPdfRead(ctx, run, job))) continue
+    if (!(await shouldHoldTimedOutLargeHistoryPdfRead(ctx, run, job, now))) continue
     const attempts = await ctx.db
       .query('pipelineAttempts')
       .withIndex('by_jobId_and_claimToken', (q) => q.eq('jobId', job._id))
@@ -575,7 +585,7 @@ async function sweepExpired(ctx: MutationCtx, run: Generation, now: number) {
     )
     .take(PARALLELISM)
   for (const job of expired) {
-    if (await shouldHoldTimedOutLargeHistoryPdfRead(ctx, run, job)) {
+    if (await shouldHoldTimedOutLargeHistoryPdfRead(ctx, run, job, now)) {
       await settle(ctx, job, 'held', now, LARGE_HISTORY_PDF_TIMEOUT_REASON)
       continue
     }
@@ -800,7 +810,7 @@ export const fail = internalMutation({
     const holdLargeHistoryTimeout =
       args.outcome === 'retry' &&
       args.reason === 'read_timeout' &&
-      (await shouldHoldTimedOutLargeHistoryPdfRead(ctx, active.run, active.job))
+      (await shouldHoldTimedOutLargeHistoryPdfRead(ctx, active.run, active.job, now))
     await settle(
       ctx,
       active.job,

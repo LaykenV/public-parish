@@ -67,19 +67,32 @@ export function selectForBackfill(
   doc: Discovery,
   asOfDay: string,
   unresolved = false,
-  options?: Pick<BackfillPolicy, 'windowDays' | 'contextDays'>,
+  options?: Pick<BackfillPolicy, 'windowDays' | 'contextDays'> & {
+    today?: string
+  },
 ): Infer<typeof selection> {
   const windowDays = normalizeBackfillWindowDays(options?.windowDays)
   const contextDays = options?.contextDays ?? DEFAULT_CONTEXT_WINDOW_DAYS
   const start = daysFrom(asOfDay, -(windowDays - 1))
   const previousCycle = daysFrom(start, -contextDays)
-  const dates = [
+  const rawDates = [
     doc.postedDay,
     doc.revisedDay,
     doc.meetingDay,
     doc.publishedDate,
   ].filter(validDay)
-  if (dates.some((day) => day > asOfDay)) return 'upcoming'
+  // Meeting minutes document past sessions and must never become 'upcoming'
+  // due to a future-dated listing typo. On a backfill running past midnight,
+  // minutes dated through the real current day still count as 'current'.
+  const isMinutes = doc.recordKind === 'minutes'
+  const minutesMaxDay =
+    options?.today && validDay(options.today) && options.today > asOfDay
+      ? options.today
+      : asOfDay
+  const dates = isMinutes
+    ? rawDates.filter((day) => day <= minutesMaxDay)
+    : rawDates
+  if (!isMinutes && dates.some((day) => day > asOfDay)) return 'upcoming'
   if (dates.some((day) => day >= start)) return 'current'
   if (unresolved) return 'unresolved'
   if (!dates.length) return 'undated'
@@ -113,25 +126,46 @@ export function archiveOnlyReason(
 export function paidEligibilityHold(
   version: Pick<
     Discovery,
-    'publishedDate' | 'meetingDay' | 'postedDay' | 'revisedDay'
+    'publishedDate' | 'meetingDay' | 'postedDay' | 'revisedDay' | 'recordKind'
   > & { selection: Infer<typeof selection> },
   policy?: Pick<
     BackfillPolicy,
     'includeUndated' | 'includeContext' | 'paidUpcomingOnly' | 'paidSinceDay'
   >,
-  options?: { unresolved?: boolean; isFollowup?: boolean },
+  options?: {
+    unresolved?: boolean
+    isFollowup?: boolean
+    asOfDay?: string
+  },
 ): string | null {
+  const isMinutes = version.recordKind === 'minutes'
+  const referenceDay =
+    options?.asOfDay && validDay(options.asOfDay) ? options.asOfDay : undefined
+  // Meeting minutes can never qualify as 'upcoming'. If an existing version was
+  // stored with selection='upcoming' from a future typo date, treat it as
+  // undated unless it carries a verified non-future date >= paidSinceDay.
+  const effectiveSelection =
+    isMinutes && version.selection === 'upcoming'
+      ? 'undated'
+      : version.selection
   if (policy?.paidUpcomingOnly) {
-    return version.selection === 'upcoming' ? null : 'upcoming_only_archive'
+    return effectiveSelection === 'upcoming' ? null : 'upcoming_only_archive'
   }
   if (policy?.paidSinceDay && validDay(policy.paidSinceDay)) {
-    if (version.selection === 'upcoming') return null
-    const dates = [
+    if (effectiveSelection === 'upcoming') return null
+    if (isMinutes && version.selection === 'upcoming' && !referenceDay) {
+      return policy.includeUndated ? null : 'undated_archive_only'
+    }
+    const rawDates = [
       version.postedDay,
       version.revisedDay,
       version.meetingDay,
       version.publishedDate,
     ].filter(validDay)
+    const dates =
+      isMinutes && referenceDay
+        ? rawDates.filter((day) => day <= referenceDay)
+        : rawDates
     if (!dates.length) {
       return policy.includeUndated ? null : 'undated_archive_only'
     }
@@ -139,30 +173,31 @@ export function paidEligibilityHold(
       return 'pre_cutover_archive_only'
     }
     if (
-      version.selection === 'current' ||
-      version.selection === 'unresolved' ||
+      effectiveSelection === 'current' ||
+      effectiveSelection === 'unresolved' ||
       options?.unresolved ||
       options?.isFollowup
     ) {
       return null
     }
-    return archiveOnlyReason(version.selection, policy)
+    return archiveOnlyReason(effectiveSelection, policy)
   }
   if (options?.unresolved || options?.isFollowup) return null
-  return archiveOnlyReason(version.selection, policy)
+  return archiveOnlyReason(effectiveSelection, policy)
 }
 
 export function archiveOnlyForVersion(
   version: Pick<
     Discovery,
-    'publishedDate' | 'meetingDay' | 'postedDay' | 'revisedDay'
+    'publishedDate' | 'meetingDay' | 'postedDay' | 'revisedDay' | 'recordKind'
   > & { selection: Infer<typeof selection> },
   policy?: Pick<
     BackfillPolicy,
     'includeUndated' | 'includeContext' | 'paidUpcomingOnly' | 'paidSinceDay'
   >,
+  options?: { asOfDay?: string },
 ): string | null {
-  return paidEligibilityHold(version, policy)
+  return paidEligibilityHold(version, policy, options)
 }
 
 const HIGH_PRIORITY_TOPIC_RE =

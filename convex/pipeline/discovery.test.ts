@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { listDocuments } from '../sources/adapters'
 import { sourceConfig } from '../sources/registry'
+import { configuration } from './catalog'
 import { discoverListing } from './discovery'
 import { authority, officialKey, selectForBackfill } from './policy'
 
@@ -336,5 +337,42 @@ describe('meeting dates and date hints', () => {
     ])
     expect(documents[1]).not.toHaveProperty('postedDay')
     expect(documents[2]).not.toHaveProperty('postedDay')
+  })
+
+  test('strips impossible future publishedDate on conflicting Port Manchac minutes while keeping upcoming notices', async () => {
+    pages(`<ul>
+      <li><a href="/wp-content/uploads/2026/11/MINUTES-OCTOBER142026.pdf">October 14, 2027</a></li>
+      <li><a href="/wp-content/uploads/2026/12/MINUTES-DECEMBER102026.pdf">December 10, 2026</a></li>
+    </ul>`)
+    const { documents: minutesDocs } = await discoverListing(
+      configuration('port-manchac'),
+      1,
+      '2026-12-18',
+    )
+    expect(minutesDocs).toHaveLength(2)
+    expect(minutesDocs[0]).toMatchObject({
+      recordKind: 'minutes',
+      url: 'https://portmanchac.com/wp-content/uploads/2026/11/MINUTES-OCTOBER142026.pdf',
+    })
+    expect(minutesDocs[0].meetingDay).toBeUndefined()
+    expect(minutesDocs[0].publishedDate).toBeUndefined()
+    expect(selectForBackfill(minutesDocs[0], '2026-12-18')).toBe('undated')
+    expect(minutesDocs[1]).toMatchObject({
+      recordKind: 'minutes',
+      meetingDay: '2026-12-10',
+    })
+    expect(selectForBackfill(minutesDocs[1], '2026-12-18')).toBe('current')
+
+    pages(`<ul>
+      <li><a href="/wp-content/uploads/2026/12/MEETINGNOTICE-JANUARY142027.pdf">January 14, 2027</a></li>
+    </ul>`)
+    const { documents: noticeDocs } = await discoverListing(
+      configuration('port-manchac'),
+      0,
+      '2026-12-18',
+    )
+    expect(noticeDocs).toHaveLength(1)
+    expect(noticeDocs[0].meetingDay).toBe('2027-01-14')
+    expect(selectForBackfill(noticeDocs[0], '2026-12-18')).toBe('upcoming')
   })
 })
