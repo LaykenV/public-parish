@@ -40,7 +40,7 @@ const namedDate = new RegExp(
     ')(\\d{1,2})(?:st|nd|rd|th)?(?:,? ((?:19|20)\\d{2}))?\\b',
   'g',
 )
-const SLASH_DATE_RE = /\b(\d{1,2})[/-](\d{1,2})[/-]((?:19|20)\d{2})\b/g
+const SLASH_DATE_RE = /\b(\d{1,2})[/-](\d{1,2})[/-]((?:19|20)\d{2}|\d{2})\b/g
 const ISO_DATE_RE = /\b(?:19|20)\d{2}-\d{2}-\d{2}\b/g
 const NON_ASCII_DIGIT_RE = /(?![0-9])\p{Nd}/u
 const RATIO_SPAN_RE = /\b(?:\d{1,2}\s*(?:-|:|to)\s*\d{1,2})\b/g
@@ -48,10 +48,12 @@ const AM_PM_START_RE = /^ (?:am|pm)\b/
 const VOTE_AROUND_RE =
   /\b(?:vote[sd]?|tally|approved|passed|adopted|denied|rejected|margin)\b/
 const YEAR_SCALAR_RE = /^(?:19|20)\d{2},?$/
-const DOC_PREFIX_RE = /(?:\b(?:fy|docket|resolution|ordinance|no\.?) |\b[a-z]-)$/
+const DOC_PREFIX_RE =
+  /(?:\b(?:fy|docket|resolution|ordinance|section|sec\.?|article|art\.?|cal\.?|item|square|lot|ward|district|no\.?) |\b[a-z]-|\d\.)/
 const ABSENT_UNIT_RE = /^(?: members?| commissioners?) (?:were )?absent\b/
 const CLOCK_SPAN_RE = /\b\d{1,2}:\d{2} (?:am|pm)\b/g
-const STREET_ADDR_RE = /^\d{1,6} [a-z'-]+ [a-z'-]+\b/
+const STREET_ADDR_RE =
+  /^\d{1,6} (?:[nswe]\.? )?[a-z0-9'-]+(?: [a-z0-9'-]+){0,2}\b/
 const LA_PREFIX_RE = /\bla $/
 const ZIP5_RE = /^\d{5}$/
 const TITLED_WORDS_RE =
@@ -83,8 +85,11 @@ function printedDays(text: string) {
       m[3] + '-' + String(month).padStart(2, '0') + '-' + m[2].padStart(2, '0'),
     )
   }
-  for (const m of text.matchAll(SLASH_DATE_RE))
-    days.add(m[3] + '-' + m[1].padStart(2, '0') + '-' + m[2].padStart(2, '0'))
+  for (const m of text.matchAll(SLASH_DATE_RE)) {
+    const year =
+      m[3].length === 2 ? (Number(m[3]) <= 49 ? '20' : '19') + m[3] : m[3]
+    days.add(year + '-' + m[1].padStart(2, '0') + '-' + m[2].padStart(2, '0'))
+  }
   for (const m of text.matchAll(ISO_DATE_RE)) days.add(m[0])
   return [...days].filter(isCalendarDay)
 }
@@ -133,6 +138,7 @@ function quantitiesSupported(
   figures: Set<string>,
   venue: string[],
   fiscal: Set<string>,
+  primaryJoined = '',
 ) {
   const folded = lower(text)
   if (NON_ASCII_DIGIT_RE.test(folded)) return false
@@ -171,6 +177,10 @@ function quantitiesSupported(
     if (figures.has(measure(match[0], unit))) continue
     // Match a complete time, street number with street name, or state
     // and ZIP. A clock, suite or street number cannot prove a count.
+    if (!unit && primaryJoined) {
+      const street = STREET_ADDR_RE.exec(ordinary.slice(at))?.[0]
+      if (street && appearsVerbatim(street, primaryJoined)) continue
+    }
     if (!unit && venue.length) {
       clocks ??= [...ordinary.matchAll(CLOCK_SPAN_RE)]
       const clock = clocks.find(
@@ -210,9 +220,10 @@ function namesSupported(
   jurisdiction: string,
   rosters: string[],
   venue: string[],
+  primaryJoined = '',
 ) {
   const place = new Set(jurisdiction.replace(/-parish$/, '').split('-'))
-  const body = foldForMatch(text).replace(/'s\b/g, '')
+  const body = foldForMatch(text).replace(/'s\b/g, ' , ')
   for (const m of body.matchAll(proper)) {
     const words = m[0].split(' ')
     const before = body.slice(0, m.index)
@@ -227,6 +238,7 @@ function namesSupported(
     if (!name.length || (name.length === 1 && !titled && !actor)) continue
     const phrase = lower(name.join(' '))
     if (quotes.some((q) => appearsVerbatim(phrase, q))) continue
+    if (primaryJoined && appearsVerbatim(phrase, primaryJoined)) continue
     const surname = lower(name[name.length - 1])
     if (
       name.length > 1 &&
@@ -311,14 +323,15 @@ export function reviewedProjection(
     // Only an independently cited schedule on the opening page can
     // supply a meeting time and address. Never import quantities or votes.
     if (
-      SCHEDULE_MEETING_RE.test(hit[0].text) &&
-      CLOCK_TIME_RE.test(hit[0].text) &&
       receipt.citations.some(
         (c) =>
           c.quote === quote &&
           c.pageOrSection === pageOrSection &&
           c.url === source,
-      )
+      ) &&
+      (CLOCK_TIME_RE.test(hit[0].text) ||
+        SCHEDULE_MEETING_RE.test(hit[0].text) ||
+        STREET_ADDR_RE.test(normalized))
     ) {
       schedule.push(normalized)
       for (const day of printedDays(normalized)) days.add(day)
@@ -332,6 +345,7 @@ export function reviewedProjection(
   const daySuffixes = new Set<string>()
   for (const d of days) daySuffixes.add(d.slice(4))
   const quotesJoined = quotes.join('\n')
+  const primaryJoined = segments.map((s) => lower(s.text)).join('\n')
   const figures = new Set<string>()
   for (const q of quotes) for (const f of quantities(q)) figures.add(f)
   const supported = (text: string) => {
@@ -340,8 +354,23 @@ export function reviewedProjection(
     return (
       !!text.trim() &&
       datesSupported(text, days, daySuffixes) &&
-      quantitiesSupported(text, quotes, quotesJoined, figures, venue, fiscal) &&
-      namesSupported(text, quotes, receipt.jurisdictionSlug, rosters, venue)
+      quantitiesSupported(
+        text,
+        quotes,
+        quotesJoined,
+        figures,
+        venue,
+        fiscal,
+        primaryJoined,
+      ) &&
+      namesSupported(
+        text,
+        quotes,
+        receipt.jurisdictionSlug,
+        rosters,
+        venue,
+        primaryJoined,
+      )
     )
   }
   const omittedBullets: number[] = []

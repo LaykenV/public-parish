@@ -287,3 +287,88 @@ test('accepts a printed date in the primary item while ignoring adjacent unrelat
       .omittedBullets,
   ).toEqual([1])
 })
+
+test('supports 2-digit slash dates, possessive proper nouns, dotted section numbers, street addresses, and split page-1 schedule citations', () => {
+  const nolaPrimary =
+    '[[Page 15]]\n11. ZONING DOCKET NO. 95/26 - S Z & S, LLC\n' +
+    '4901 Downman Road in Pine Village, adding Section 21.6.N.2.a and deleting Section 21.6.N.4.\n' +
+    'DEFERRED TO THE MEETING OF 12/17/26. (This matter was introduced on 9/21/23).\n' +
+    '(Cm. Green, Cn. Deadline 1/4/27).'
+  const nolaCitations = [
+    {
+      url,
+      pageOrSection: 'Page 15',
+      quote: 'DEFERRED TO THE MEETING OF 12/17/26.',
+    },
+    {
+      url,
+      pageOrSection: 'Page 15',
+      quote: '(This matter was introduced on 9/21/23).',
+    },
+    {
+      url,
+      pageOrSection: 'Page 15',
+      quote: '(Cm. Green, Cn. Deadline 1/4/27).',
+    },
+  ]
+  const nola = reviewedProjection(
+    {
+      ...draft,
+      jurisdictionSlug: 'orleans-parish',
+      headline: 'Downman Road permit deferred to Dec. 17',
+      plainEnglishSummary:
+        'Deferred for 4901 Downman Road (Section 21.6.N.2.a and Section 21.6.N.4). Introduced September 21, 2023; deferred to December 17, 2026 ahead of a January 4, 2027 deadline.',
+      tldrBullets: ['Deferred to December 17, 2026.'],
+      citations: nolaCitations,
+    },
+    nolaCitations,
+    nolaPrimary,
+  )
+  expect(nola.hold).toBeUndefined()
+
+  const lpscPrimary =
+    '[[Page 3]]\nDiscussion and possible vote to ratify votes cast by Commissioner\n' +
+    'Francis as representative on the Regional State Committee of the Southwest Power Pool.'
+  const lpscEvidence =
+    '[[Page 1]]\nDECEMBER 16, 2026, 9:00 AM\n400 CADDO ST, ROOM "B", SHREVEPORT, LA 71101\n\n' +
+    lpscPrimary
+  const lpscCitations = [
+    { url, pageOrSection: 'Page 1', quote: 'DECEMBER 16, 2026, 9:00 AM' },
+    {
+      url,
+      pageOrSection: 'Page 1',
+      quote: '400 CADDO ST, ROOM "B", SHREVEPORT, LA 71101',
+    },
+    {
+      url,
+      pageOrSection: 'Page 3',
+      quote: 'Discussion and possible vote to ratify votes cast by Commissioner',
+    },
+    {
+      url,
+      pageOrSection: 'Page 3',
+      quote: 'Committee of the Southwest Power Pool.',
+    },
+  ]
+  const lpsc = reviewedProjection(
+    {
+      ...draft,
+      jurisdictionSlug: 'louisiana',
+      headline:
+        "LPSC could ratify Commissioner Francis's Southwest Power Pool votes Dec. 16",
+      plainEnglishSummary:
+        'Commissioners could ratify votes cast by Commissioner Francis on December 16, 2026.',
+      tldrBullets: ['Possible vote on December 16, 2026.'],
+      nextDeadline: {
+        date: '2026-12-16',
+        action:
+          'Discussion and possible vote at 9:00 AM at 400 Caddo St, Room "B", Shreveport, LA 71101.',
+      },
+      citations: lpscCitations,
+    },
+    lpscCitations,
+    lpscPrimary,
+    lpscEvidence,
+  )
+  expect(lpsc.hold).toBeUndefined()
+})
