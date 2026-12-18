@@ -242,7 +242,7 @@ function quantitiesSupported(
 // an unrelated first name elsewhere cannot prove a full name. A civic
 // title alone says nothing about which individual held that office.
 const office =
-  /^(?:the|a|an|who|when|how|where|why|on|in|at|by|to|for|with|under|and|of|from|this|that|after|before|starting|effective|new|city|parish|commission|commissioners?|council|councilmembers?|members?|service|public|police|jury|school|board|government|consolidated|councilman|councilwoman|chairman|chairwoman|chair|mayor|president|director|superintendent|judge|sheriff|captain|chief|senator|representative|attorney|mr|mrs|ms|dr|no|resolution|ordinance|motion|district|agenda|docket|january|february|march|april|may|june|july|august|september|october|november|december)$/i
+  /^(?:the|a|an|who|when|how|where|why|on|in|at|by|to|for|with|under|and|of|from|this|that|after|before|starting|effective|new|city|parish|metro|state|local|full|joint|regular|special|executive|finance|budget|planning|zoning|utilities|works|commission|commissioners?|committee|subcommittee|panel|authority|agency|department|office|division|council|councilmembers?|members?|service|public|police|jury|school|board|government|consolidated|councilman|councilwoman|chairman|chairwoman|chair|mayor|president|director|superintendent|judge|sheriff|captain|chief|senator|representative|attorney|mr|mrs|ms|dr|no|resolution|ordinance|motion|district|agenda|docket|january|february|march|april|may|june|july|august|september|october|november|december)$/i
 const proper = /(?<![\p{L}\p{N}])\p{Lu}[\p{L}'-]*(?:\s+\p{Lu}[\p{L}'-]*)*/gu
 function namesSupported(
   text: string,
@@ -251,6 +251,7 @@ function namesSupported(
   rosters: string[],
   venue: string[],
   primaryJoined = '',
+  headerNonRoster = '',
 ) {
   const place = new Set(jurisdiction.replace(/-parish$/, '').split('-'))
   const body = foldForMatch(text).replace(/'s\b/g, ' , ')
@@ -283,6 +284,13 @@ function namesSupported(
           boundaryMatches(r, surname).length === 1,
       ) &&
       quotes.some((q) => VOTE_ROLE_RE.test(q) && appearsVerbatim(surname, q))
+    )
+      continue
+    if (
+      !actor &&
+      !titled &&
+      headerNonRoster &&
+      appearsVerbatim(phrase, headerNonRoster)
     )
       continue
     if (
@@ -380,6 +388,14 @@ export function reviewedProjection(
   for (const d of days) daySuffixes.add(d.slice(4))
   const quotesJoined = quotes.join('\n')
   const primaryJoined = segments.map((s) => lower(s.text)).join('\n')
+  const headerNonRoster =
+    opening?.locator === 'Page 1'
+      ? opening.text
+          .split('\n')
+          .map((line) => lower(line))
+          .filter((line) => line && !ROSTER_LINE_RE.test(line))
+          .join('\n')
+      : ''
   const figures = new Set<string>()
   for (const q of quotes) for (const f of quantities(q)) figures.add(f)
   const supported = (text: string) => {
@@ -404,6 +420,7 @@ export function reviewedProjection(
         rosters,
         venue,
         primaryJoined,
+        headerNonRoster,
       )
     )
   }
