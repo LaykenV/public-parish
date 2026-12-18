@@ -87,6 +87,8 @@ const ACTOR_AFTER_RE =
   /^\s+(?:voted|voting|moved|seconded|spoke|said|testified|objected|requested|proposed|asked|abstained|opposed|supported|was absent|was awarded|received|won)\b/i
 const VOTE_ROLE_RE = /\b(?:commissioner|chairman|nays|yeas|ayes)\b/
 const ROOM_QUOTED_RE = /\broom "([a-z0-9]+)"/g
+const ROOM_PREFIX_RE = /\broom $/
+const ROOM_NUM_RE = /^\d{1,5}$/
 const FY_AMENDMENTS_RE =
   /^fy (?:20)?\d{2}\/(?:20)?\d{2} general amendments and separate amendments \(final adoption\)$/
 const FINAL_ADOPT_RE = /^\d{2}-\d{2}-20\d{2} final adoption$/
@@ -277,9 +279,20 @@ function quantitiesSupported(
         LA_PREFIX_RE.test(before) &&
         ZIP5_RE.test(match[0]) &&
         'la ' + match[0]
+      const room =
+        ROOM_PREFIX_RE.test(before) &&
+        ROOM_NUM_RE.test(match[0]) &&
+        'room ' + match[0]
       if (
         clock &&
         venue.some((q) => appearsVerbatim(normClock(clock), normClock(q)))
+      )
+        continue
+      if (
+        room &&
+        venue.some((q) =>
+          appearsVerbatim(room, q.replace(ROOM_QUOTED_RE, 'room $1')),
+        )
       )
         continue
       const location = street || zip
