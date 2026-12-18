@@ -368,13 +368,57 @@ export const LARGE_HISTORY_PDF_TIMEOUT_REASON = 'large_history_pdf_timeout'
 const PDF_MIME_RE = /application\/pdf/i
 const PDF_EXT_RE = /\.pdf(?:$|[?#])/i
 
+async function hasSealedLargePdfTimeoutHold(
+  ctx: QueryCtx,
+  run: Generation,
+  version: Doc<'pipelineVersions'>,
+): Promise<boolean> {
+  if (!run.reuseFromGeneration || run.reuseFromGeneration === run.generation)
+    return false
+  const sourceRun = await getGeneration(ctx, run.reuseFromGeneration)
+  if (!sourceRun || sourceRun.state !== 'sealed' || sourceRun.mode === 'replay')
+    return false
+  const matches = await ctx.db
+    .query('pipelineVersions')
+    .withIndex('by_generation_and_digest', (q) =>
+      q.eq('generation', sourceRun.generation).eq('digest', version.digest),
+    )
+    .take(8)
+  for (const matched of matches) {
+    if (
+      matched.sourceSlug !== version.sourceSlug ||
+      matched.bytes !== version.bytes
+    )
+      continue
+    const heldJobs = await ctx.db
+      .query('pipelineJobs')
+      .withIndex('by_targetId_and_state', (q) =>
+        q.eq('targetId', matched.targetId).eq('state', 'held'),
+      )
+      .take(8)
+    if (
+      heldJobs.some(
+        (h) =>
+          h.generation === sourceRun.generation &&
+          h.stage === 'read' &&
+          h.lane === 'history' &&
+          h.ocrStorageId === undefined &&
+          h.versionId === matched._id &&
+          h.reason === LARGE_HISTORY_PDF_TIMEOUT_REASON,
+      )
+    )
+      return true
+  }
+  return false
+}
+
 async function shouldHoldTimedOutLargeHistoryPdfRead(
   ctx: QueryCtx,
   run: Generation,
   job: Job,
 ): Promise<boolean> {
   if (
-    run.mode !== 'backfill' ||
+    (run.mode !== 'backfill' && run.mode !== 'shadow') ||
     job.stage !== 'read' ||
     job.lane !== 'history' ||
     !job.versionId ||
@@ -404,7 +448,7 @@ async function shouldHoldTimedOutLargeHistoryPdfRead(
     target?.unresolved
   )
     return false
-  return (
+  if (
     paidEligibilityHold(
       version,
       {
@@ -414,8 +458,13 @@ async function shouldHoldTimedOutLargeHistoryPdfRead(
         paidSinceDay: run.paidSinceDay,
       },
       { unresolved: target?.unresolved, isFollowup: false },
-    ) !== null
+    ) === null
   )
+    return false
+  if (run.mode === 'shadow') {
+    return await hasSealedLargePdfTimeoutHold(ctx, run, version)
+  }
+  return true
 }
 
 async function holdPreviouslyExpiredLargeHistoryPdfs(
@@ -423,7 +472,8 @@ async function holdPreviouslyExpiredLargeHistoryPdfs(
   run: Generation,
   now: number,
 ) {
-  if (run.mode !== 'backfill') return 0
+  if (run.mode !== 'backfill' && run.mode !== 'shadow') return 0
+  if (run.mode === 'shadow' && !run.reuseFromGeneration) return 0
   const queuedExpired = await ctx.db
     .query('pipelineJobs')
     .withIndex('by_generation_and_state_and_reason', (q) =>
