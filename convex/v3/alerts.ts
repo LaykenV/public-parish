@@ -42,6 +42,10 @@ import { refreshStatus, suppress } from '../pipeline/liveDeliveryConsent'
 import type { MatterChange } from '../validators'
 import { ALL_JURISDICTIONS_KEY } from '../validators'
 import { addDaysIso, chicagoTodayFromMs } from './time'
+import {
+  MIN_INSTANT_ALERT_PRIORITY_SCORE,
+  MIN_WEEKLY_ALERT_PRIORITY_SCORE,
+} from './validators'
 
 const MAX_FOLLOWS_PER_TARGET = 500
 const MAX_MATTERS_PER_EMAIL = 10
@@ -132,15 +136,25 @@ function isEligibleMatter(
   ) {
     return false
   }
+  const minPriorityScore =
+    cadence === 'instant'
+      ? MIN_INSTANT_ALERT_PRIORITY_SCORE
+      : MIN_WEEKLY_ALERT_PRIORITY_SCORE
+  if (matter.priorityScore < minPriorityScore) {
+    return false
+  }
   if (matter.state === 'upcoming') {
     if (matter.scheduledDay === undefined || matter.scheduledDay < today) {
       return false
     }
+    if (cadence === 'instant') {
+      return matter.alertEligible
+    }
     return matter.scheduledDay <= horizonDay || matter.alertEligible
   }
   // Weekly roundups include verified public outcomes (outcome_verified,
-  // deferred, withdrawn) published within the 7-day window even when
-  // alertRecommended was false (instant alerts stay gated on alertEligible).
+  // deferred, withdrawn) meeting the quality floor even when alertEligible is
+  // false; instant alerts always require both alertEligible and >= 80 priorityScore.
   if (cadence === 'weekly') {
     return true
   }
@@ -588,7 +602,7 @@ export const planV3Alerts = internalQuery({
           .lte('scheduledDay', horizonDay),
       )
       .order('asc')
-      .take(50)
+      .take(200)
 
     for (const matter of upcomingSoon) {
       if (isEligibleMatter(matter, args.today, horizonDay, args.cadence)) {
@@ -596,16 +610,23 @@ export const planV3Alerts = internalQuery({
       }
     }
 
+    const minPriorityScore =
+      args.cadence === 'instant'
+        ? MIN_INSTANT_ALERT_PRIORITY_SCORE
+        : MIN_WEEKLY_ALERT_PRIORITY_SCORE
+
     for (const state of PUBLIC_ALERT_STATES) {
       const [byRecency, byScore] = await Promise.all([
         ctx.db
           .query('v3Matters')
           .withIndex('by_state_and_latestEventDay', (q) => q.eq('state', state))
           .order('desc')
-          .take(50),
+          .take(200),
         ctx.db
           .query('v3Matters')
-          .withIndex('by_state_and_priorityScore', (q) => q.eq('state', state))
+          .withIndex('by_state_and_priorityScore', (q) =>
+            q.eq('state', state).gte('priorityScore', minPriorityScore),
+          )
           .order('desc')
           .take(50),
       ])

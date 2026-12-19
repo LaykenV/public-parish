@@ -7,6 +7,7 @@ import { query } from './_generated/server'
 import schema from './schema'
 import { activeGeneration, releasedTracker } from './pipeline/released'
 import { listRecentV3Matters } from './v3/public'
+import { MIN_FEED_PRIORITY_SCORE } from './v3/validators'
 
 // Old rows can hold a mixed dollar sum, an expired vote label and a
 // milestone without a machine-readable day. Pages use dated receipts.
@@ -32,6 +33,7 @@ function buildLatestV3MatterByTracker(
 ): Map<string, Doc<'v3Matters'>> {
   const latestByTracker = new Map<string, Doc<'v3Matters'>>()
   for (const matter of matters) {
+    if (matter.priorityScore < MIN_FEED_PRIORITY_SCORE) continue
     for (const slug of matter.trackerSlugs) {
       if (!latestByTracker.has(slug)) {
         latestByTracker.set(slug, matter)
@@ -60,8 +62,10 @@ async function withCover(
     const latestV3 =
       v3Context?.latestByTracker !== undefined
         ? v3Context.latestByTracker.get(view.slug)
-        : (await listRecentV3Matters(ctx)).find((matter) =>
-            matter.trackerSlugs.includes(view.slug),
+        : (await listRecentV3Matters(ctx)).find(
+            (matter) =>
+              matter.priorityScore >= MIN_FEED_PRIORITY_SCORE &&
+              matter.trackerSlugs.includes(view.slug),
           )
     // Never surface a stale V2 rollup when no V3 matter is linked yet.
     view.summaryPlainEnglish =

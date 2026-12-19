@@ -28,6 +28,7 @@ async function insertMatter(
     state?: V3MatterState
     scheduledDay?: string
     latestEventDay?: string
+    priorityScore?: number
     trackerSlugs?: string[]
     updatedAt?: number
   },
@@ -49,7 +50,7 @@ async function insertMatter(
         : { scheduledDay: overrides.scheduledDay }),
       latestEventDay: overrides.latestEventDay ?? '2026-12-15',
       sourceBasis: 'official_record',
-      priorityScore: 80,
+      priorityScore: overrides.priorityScore ?? 80,
       priorityRationale: 'Test matter',
       alertEligible: true,
       checkedSources: [],
@@ -569,5 +570,59 @@ describe('trackers.ts V2 and V3 readerMode behavior', () => {
       'Newest V3 summary from signed minutes.',
       'No verified update is available for this tracker yet.',
     ])
+  })
+
+  test('V3 tracker summaries and listMattersByTracker both enforce the >=65 priority floor', async () => {
+    const t = setup()
+    await t.mutation(internal.v3.public.setCutoverConfigInternal, {
+      readerMode: 'v3',
+      alertsMode: 'paused',
+    })
+    await insertTracker(t, {
+      slug: 'routine-only-tracker',
+      title: 'Routine tracker',
+      summaryPlainEnglish: 'Stale V2 summary.',
+      featuredRank: 1,
+    })
+    await insertTracker(t, {
+      slug: 'qualifying-tracker',
+      title: 'Qualifying tracker',
+      summaryPlainEnglish: 'Stale V2 summary.',
+      featuredRank: 2,
+    })
+    await insertMatter(t, {
+      matterKey: 'ebr:low-score-tracker-item',
+      slug: 'low-score-tracker-item',
+      title: 'Low-score routine item',
+      plainSummary: 'Should never supply tracker summary.',
+      latestEventDay: '2026-12-18',
+      priorityScore: 55,
+      trackerSlugs: ['routine-only-tracker'],
+    })
+    await insertMatter(t, {
+      matterKey: 'ebr:qualifying-tracker-item',
+      slug: 'qualifying-tracker-item',
+      title: 'Qualifying drainage bond',
+      plainSummary: 'Qualifying V3 summary.',
+      latestEventDay: '2026-12-18',
+      priorityScore: 82,
+      trackerSlugs: ['qualifying-tracker'],
+    })
+
+    const listed = await t.query(api.v3.public.listMattersByTracker, {
+      trackerSlug: 'routine-only-tracker',
+    })
+    expect(listed).toEqual([])
+
+    const bySlug = await t.query(api.trackers.bySlug, {
+      slug: 'routine-only-tracker',
+    })
+    expect(bySlug?.summaryPlainEnglish).toBe(
+      'No verified update is available for this tracker yet.',
+    )
+
+    const featured = await t.query(api.trackers.featured, {})
+    expect(featured.map((item) => item.slug)).toEqual(['qualifying-tracker'])
+    expect(featured[0].summaryPlainEnglish).toBe('Qualifying V3 summary.')
   })
 })

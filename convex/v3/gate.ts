@@ -46,7 +46,11 @@ import type {
   V3SourceBasis,
   V3VisualBlock,
 } from './validators'
-import { v3CandidatePayload, v3ReviewVerdict } from './validators'
+import {
+  MIN_INSTANT_ALERT_PRIORITY_SCORE,
+  v3CandidatePayload,
+  v3ReviewVerdict,
+} from './validators'
 import {
   isAllowedDocumentUrl,
   isValidHttpsUrl,
@@ -2570,8 +2574,10 @@ export const submitCandidate = internalMutation({
 
     const alertEligible =
       candidate.alertRecommended &&
+      candidate.priorityScore >= MIN_INSTANT_ALERT_PRIORITY_SCORE &&
       candidate.proposedState !== 'awaiting_record' &&
-      candidate.proposedState !== 'record_missing'
+      candidate.proposedState !== 'record_missing' &&
+      candidate.proposedState !== 'in_committee'
 
     const searchText = buildSearchText(candidate)
 

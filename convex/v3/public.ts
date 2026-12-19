@@ -21,6 +21,7 @@ import {
 import { isValidIsoDay } from './time'
 import type { V3AnyDocumentId, V3QueueStatus } from './validators'
 import {
+  MIN_FEED_PRIORITY_SCORE,
   V3_MATTER_STATES,
   V3_QUEUE_STATUSES,
   v3AlertsMode,
@@ -287,6 +288,7 @@ export function computeFeedRankScore(
 ): number {
   if (
     matter.state === 'upcoming' &&
+    matter.priorityScore >= MIN_FEED_PRIORITY_SCORE &&
     matter.scheduledDay !== undefined &&
     isValidIsoDay(matter.scheduledDay) &&
     isValidIsoDay(today)
@@ -471,6 +473,7 @@ export const listFeed = query({
   handler: async (ctx, args) => {
     const limit = clampLimit(args.limit, 25, 50)
     const bucketTake = Math.min(limit * 2, 60)
+    const unfilteredScanTake = Math.max(bucketTake * 3, 200)
     const byId = new Map<string, Doc<'v3Matters'>>()
     const selectedCategories = [
       ...new Set([
@@ -504,7 +507,7 @@ export const listFeed = query({
                       .gte('scheduledDay', args.today),
                 )
                 .order('asc')
-                .take(bucketTake)
+                .take(unfilteredScanTake)
             : await ctx.db
                 .query('v3Matters')
                 .withIndex('by_state_and_category_and_scheduledDay', (q) =>
@@ -514,10 +517,14 @@ export const listFeed = query({
                     .gte('scheduledDay', args.today),
                 )
                 .order('asc')
-                .take(bucketTake)
+                .take(unfilteredScanTake)
 
         for (const row of upcomingSoon) {
-          if (row.scheduledDay !== undefined && row.scheduledDay >= args.today) {
+          if (
+            row.priorityScore >= MIN_FEED_PRIORITY_SCORE &&
+            row.scheduledDay !== undefined &&
+            row.scheduledDay >= args.today
+          ) {
             byId.set(row._id, row)
           }
         }
@@ -533,14 +540,18 @@ export const listFeed = query({
                       q
                         .eq('state', state)
                         .eq('jurisdictionSlug', args.jurisdictionSlug!)
-                        .eq('category', cat),
+                        .eq('category', cat)
+                        .gte('priorityScore', MIN_FEED_PRIORITY_SCORE),
                   )
                   .order('desc')
                   .take(bucketTake)
               : await ctx.db
                   .query('v3Matters')
                   .withIndex('by_state_and_category_and_priorityScore', (q) =>
-                    q.eq('state', state).eq('category', cat),
+                    q
+                      .eq('state', state)
+                      .eq('category', cat)
+                      .gte('priorityScore', MIN_FEED_PRIORITY_SCORE),
                   )
                   .order('desc')
                   .take(bucketTake)
@@ -570,17 +581,21 @@ export const listFeed = query({
                   .gte('scheduledDay', args.today),
               )
               .order('asc')
-              .take(bucketTake)
+              .take(unfilteredScanTake)
           : await ctx.db
               .query('v3Matters')
               .withIndex('by_state_and_scheduledDay', (q) =>
                 q.eq('state', 'upcoming').gte('scheduledDay', args.today),
               )
               .order('asc')
-              .take(bucketTake)
+              .take(unfilteredScanTake)
 
       for (const row of upcomingSoon) {
-        if (row.scheduledDay !== undefined && row.scheduledDay >= args.today) {
+        if (
+          row.priorityScore >= MIN_FEED_PRIORITY_SCORE &&
+          row.scheduledDay !== undefined &&
+          row.scheduledDay >= args.today
+        ) {
           byId.set(row._id, row)
         }
       }
@@ -596,14 +611,17 @@ export const listFeed = query({
                   (q) =>
                     q
                       .eq('state', state)
-                      .eq('jurisdictionSlug', args.jurisdictionSlug!),
+                      .eq('jurisdictionSlug', args.jurisdictionSlug!)
+                      .gte('priorityScore', MIN_FEED_PRIORITY_SCORE),
                 )
                 .order('desc')
                 .take(bucketTake)
             : await ctx.db
                 .query('v3Matters')
                 .withIndex('by_state_and_priorityScore', (q) =>
-                  q.eq('state', state),
+                  q
+                    .eq('state', state)
+                    .gte('priorityScore', MIN_FEED_PRIORITY_SCORE),
                 )
                 .order('desc')
                 .take(bucketTake)
@@ -632,16 +650,17 @@ export const listFeed = query({
                         .eq('jurisdictionSlug', args.jurisdictionSlug!),
                   )
                   .order('desc')
-                  .take(bucketTake)
+                  .take(unfilteredScanTake)
               : await ctx.db
                   .query('v3Matters')
                   .withIndex('by_state_and_latestEventDay', (q) =>
                     q.eq('state', state),
                   )
                   .order('desc')
-                  .take(bucketTake)
+                  .take(unfilteredScanTake)
 
           for (const row of byRecencyRows) {
+            if (row.priorityScore < MIN_FEED_PRIORITY_SCORE) continue
             byId.set(row._id, row)
           }
         }
@@ -649,6 +668,7 @@ export const listFeed = query({
     }
 
     return [...byId.values()]
+      .filter((doc) => doc.priorityScore >= MIN_FEED_PRIORITY_SCORE)
       .map((doc) => ({
         ...projectMatter(doc),
         effectiveRankScore: computeFeedRankScore(doc, args.today),
@@ -683,14 +703,17 @@ export const listAwaitingResults = query({
               (q) =>
                 q
                   .eq('state', 'awaiting_record')
-                  .eq('jurisdictionSlug', args.jurisdictionSlug!),
+                  .eq('jurisdictionSlug', args.jurisdictionSlug!)
+                  .gte('priorityScore', MIN_FEED_PRIORITY_SCORE),
             )
             .order('desc')
             .take(limit)
         : await ctx.db
             .query('v3Matters')
             .withIndex('by_state_and_priorityScore', (q) =>
-              q.eq('state', 'awaiting_record'),
+              q
+                .eq('state', 'awaiting_record')
+                .gte('priorityScore', MIN_FEED_PRIORITY_SCORE),
             )
             .order('desc')
             .take(limit)
@@ -890,7 +913,11 @@ export const listMattersByTracker = query({
     const perStateScan = Math.min(Math.max(limit * 2, 100), 150)
     const recent = await listRecentV3Matters(ctx, perStateScan)
     return recent
-      .filter((matter) => matter.trackerSlugs.includes(args.trackerSlug))
+      .filter(
+        (matter) =>
+          matter.priorityScore >= MIN_FEED_PRIORITY_SCORE &&
+          matter.trackerSlugs.includes(args.trackerSlug),
+      )
       .slice(0, limit)
       .map(projectMatter)
   },

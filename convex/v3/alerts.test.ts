@@ -1093,7 +1093,7 @@ describe('V3 alerts pipeline', () => {
         slug: `lafayette-cap-${i}`,
         title: `Capped item ${i}`,
         state: 'outcome_verified',
-        priorityScore: 50 + i,
+        priorityScore: 80 + i,
         trackerSlugs: ['big-tracker'],
       })
     }
@@ -1836,5 +1836,125 @@ describe('V3 alerts pipeline', () => {
         (d) => d.timing === 'weekly' && d.weekKey === '2026-12-21',
       ),
     ).toBe(true)
+  })
+
+  test('17. Alert priority floors gate instant emails at >=80 and weekly roundups at >=65 (including upcoming hearings)', async () => {
+    const sent = stubAgentMail()
+    const t = setupHarness()
+    await setCutover(t, 'v3', 'v3_live')
+
+    await addSubscriber(t, 'instant-floor@example.com', {
+      follows: [
+        {
+          targetType: 'jurisdiction',
+          targetKey: 'lafayette-parish',
+          cadence: 'instant',
+        },
+      ],
+    })
+    await addSubscriber(t, 'weekly-floor@example.com', {
+      follows: [
+        {
+          targetType: 'jurisdiction',
+          targetKey: 'lafayette-parish',
+          cadence: 'weekly',
+        },
+      ],
+    })
+
+    // Below 65: excluded from BOTH instant and weekly (even if upcoming tomorrow or alertEligible=true)
+    await addV3MatterWithEvent(t, {
+      matterKey: 'lafayette-parish:floor-low-upcoming',
+      slug: 'lafayette-floor-low-upcoming',
+      title: 'Low-priority single-lot variance tomorrow',
+      state: 'upcoming',
+      scheduledDay: '2026-12-22',
+      priorityScore: 55,
+      alertEligible: true,
+    })
+    await addV3MatterWithEvent(t, {
+      matterKey: 'lafayette-parish:floor-low-outcome',
+      slug: 'lafayette-floor-low-outcome',
+      title: 'Low-priority routine fleet buy approved',
+      state: 'outcome_verified',
+      priorityScore: 60,
+      alertEligible: true,
+    })
+
+    // 65..79: included in weekly roundup, excluded from instant alerts
+    await addV3MatterWithEvent(t, {
+      matterKey: 'lafayette-parish:floor-mid-upcoming',
+      slug: 'lafayette-floor-mid-upcoming',
+      title: 'Mid-priority ordinance hearing tomorrow',
+      state: 'upcoming',
+      scheduledDay: '2026-12-22',
+      priorityScore: 72,
+      alertEligible: false,
+    })
+    await addV3MatterWithEvent(t, {
+      matterKey: 'lafayette-parish:floor-mid-outcome',
+      slug: 'lafayette-floor-mid-outcome',
+      title: 'Mid-priority public service contract approved',
+      state: 'outcome_verified',
+      priorityScore: 74,
+      alertEligible: true,
+    })
+
+    // >= 80 but alertEligible=false upcoming hearing tomorrow: excluded from instant, included in weekly
+    await addV3MatterWithEvent(t, {
+      matterKey: 'lafayette-parish:floor-high-ineligible-upcoming',
+      slug: 'lafayette-floor-high-ineligible-upcoming',
+      title: 'High-score upcoming hearing with alertEligible false',
+      state: 'upcoming',
+      scheduledDay: '2026-12-22',
+      priorityScore: 84,
+      alertEligible: false,
+    })
+
+    // >= 80 with alertEligible=true: included in BOTH instant and weekly
+    await addV3MatterWithEvent(t, {
+      matterKey: 'lafayette-parish:floor-high-outcome',
+      slug: 'lafayette-floor-high-outcome',
+      title: 'Major parish millage vote passed',
+      state: 'outcome_verified',
+      priorityScore: 86,
+      alertEligible: true,
+    })
+
+    const instantRes = await t.action(internal.v3.alerts.dispatchV3Alerts, {
+      now: NOW,
+      today: TODAY,
+      cadence: 'instant',
+    })
+    expect(instantRes.queued).toBe(1)
+    await flush(t)
+
+    const instantMail = sent.find((m) => m.to === 'instant-floor@example.com')
+    expect(instantMail).toBeDefined()
+    expect(instantMail!.text).toContain('Major parish millage vote passed')
+    expect(instantMail!.text).not.toContain('Low-priority')
+    expect(instantMail!.text).not.toContain('Mid-priority')
+    expect(instantMail!.text).not.toContain(
+      'High-score upcoming hearing with alertEligible false',
+    )
+
+    const weeklyRes = await t.action(internal.v3.alerts.dispatchV3Alerts, {
+      now: NOW + 10_000,
+      today: TODAY,
+      cadence: 'weekly',
+      weekKey: '2026-12-21',
+    })
+    expect(weeklyRes.queued).toBe(1)
+    await flush(t)
+
+    const weeklyMail = sent.find((m) => m.to === 'weekly-floor@example.com')
+    expect(weeklyMail).toBeDefined()
+    expect(weeklyMail!.text).toContain('Major parish millage vote passed')
+    expect(weeklyMail!.text).toContain(
+      'High-score upcoming hearing with alertEligible false',
+    )
+    expect(weeklyMail!.text).toContain('Mid-priority public service contract approved')
+    expect(weeklyMail!.text).toContain('Mid-priority ordinance hearing tomorrow')
+    expect(weeklyMail!.text).not.toContain('Low-priority')
   })
 })

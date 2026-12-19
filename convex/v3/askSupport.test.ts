@@ -769,4 +769,84 @@ describe('v3 askSupport convex-test retrieval', () => {
     expect(tracker.found).toBe(true)
     expect(tracker.matters.map((m) => m.slug)).toEqual(['ebr-road-repairs-2026'])
   })
+
+  test('retrieves archive-only server-verified V3 documents (status fetched) in Ask even with zero v3Matters rows, while skipping unverified worker docs', async () => {
+    const t = setup()
+    await setReaderMode(t, 'v3')
+
+    const { sourceId } = await t.run(async (ctx) => {
+      const id = await ctx.db.insert('sources', {
+        slug: 'ouachita-west-monroe',
+        name: 'City of West Monroe Board of Aldermen',
+        jurisdictionSlug: 'ouachita-parish',
+        category: 'parish',
+        rootUrl: 'https://www.westmonroe.com/agendas',
+        allowedHosts: ['www.westmonroe.com'],
+        adapterType: 'html',
+        cadenceHours: 24,
+        status: 'active',
+      })
+      return { sourceId: id }
+    })
+
+    // Seed an archive-only V3 server-verified document (status: 'fetched', no v3Matters)
+    await t.run(async (ctx) => {
+      const verifiedDocId = await ctx.db.insert('sourceDocuments', {
+        sourceId,
+        url: 'https://www.westmonroe.com/files/agenda-2026-09-15.pdf',
+        title: 'West Monroe Board of Aldermen Agenda - Sept. 15, 2026',
+        contentHash: 'hash-grapple-verified',
+        extractedText:
+          '[[Page 1]]\nOrdinance authorizing agreement with the state for $225,000 under Act 961 for a replacement grapple truck for Public Works.',
+        extractedTextTruncated: false,
+        publishedDate: '2026-09-15',
+        fetchedAt: Date.now(),
+        status: 'fetched',
+      })
+      await ctx.db.insert('v3DocumentMeta', {
+        sourceDocumentId: verifiedDocId,
+        bodySlug: 'ouachita-west-monroe',
+        jurisdictionSlug: 'ouachita-parish',
+        docKind: 'agenda',
+        provenance: 'server_verified',
+        url: 'https://www.westmonroe.com/files/agenda-2026-09-15.pdf',
+        archivedAt: Date.now(),
+      })
+
+      // Seed an unverified worker-supplied fetched doc that MUST NOT leak into Ask
+      const unverifiedDocId = await ctx.db.insert('sourceDocuments', {
+        sourceId,
+        url: 'https://www.westmonroe.com/files/unverified-grapple.pdf',
+        title: 'Unverified Grapple Note',
+        contentHash: 'hash-grapple-unverified',
+        extractedText:
+          '[[Page 1]]\nUnverified claim about a $999,000 grapple truck.',
+        extractedTextTruncated: false,
+        publishedDate: '2026-09-15',
+        fetchedAt: Date.now(),
+        status: 'fetched',
+      })
+      await ctx.db.insert('v3DocumentMeta', {
+        sourceDocumentId: unverifiedDocId,
+        bodySlug: 'ouachita-west-monroe',
+        jurisdictionSlug: 'ouachita-parish',
+        docKind: 'agenda',
+        provenance: 'worker_supplied',
+        url: 'https://www.westmonroe.com/files/unverified-grapple.pdf',
+        archivedAt: Date.now(),
+      })
+    })
+
+    const res = await t.query(internal.ask.v3Retrieve, {
+      question: 'What did West Monroe propose for a grapple truck?',
+      jurisdictionSlug: 'ouachita-parish',
+    })
+    expect(res.active).toBe(true)
+    expect(res.matters).toEqual([])
+    expect(res.archivedDocs).toHaveLength(1)
+    expect(res.archivedDocs[0].title).toBe(
+      'West Monroe Board of Aldermen Agenda - Sept. 15, 2026',
+    )
+    expect(res.archivedDocs[0].excerpt).toContain('grapple truck')
+  })
 })

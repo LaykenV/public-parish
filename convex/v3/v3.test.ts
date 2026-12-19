@@ -1214,7 +1214,7 @@ describe('public queries, feed filtering, legacy redirects, Studio status, and H
       now: NOW,
     })
 
-    // Upcoming hearing tomorrow (raw score 55 -> boosted >= 95 in feed!)
+    // Upcoming hearing tomorrow (raw score 68 -> boosted >= 95 in feed!)
     const hearingTomorrow = makeBaseCandidate(doc.sourceDocumentId, doc.contentHash, {
       matterKey: 'lafayette-parish:hearing-tomorrow',
       slug: 'lafayette-hearing-tomorrow',
@@ -1227,7 +1227,7 @@ describe('public queries, feed filtering, legacy redirects, Studio status, and H
       scheduledDay: '2026-12-19',
       anchorType: 'docket',
       anchorValue: 'HRG-19',
-      priorityScore: 55,
+      priorityScore: 68,
       legacyReceiptSlugs: [],
       citations: [
         {
@@ -3192,4 +3192,143 @@ test('a table needs a verified scale on the same page and keeps its magnitude', 
     if (!example.accept)
       expect(result.reasons.join(' ')).toMatch(/Dollar figure/)
   }
+})
+
+test('priority score floors hide routine items (<65) from feed and awaiting while preserving direct access and gating alertEligible at >=80', async () => {
+  const t = setup()
+  const doc = await seedSourceDoc(t, { extractedText: SAMPLE_MINUTES_TEXT })
+
+  // 1. Low-priority upcoming hearing tomorrow (< 65): must stay out of listFeed and never boost to 95
+  const lowUpcoming = makeBaseCandidate(doc.sourceDocumentId, doc.contentHash, {
+    matterKey: 'lafayette-parish:routine-variance-tomorrow',
+    slug: 'lafayette-routine-variance-tomorrow',
+    title: 'Single-parcel setback variance hearing on $1,250,000 drainage street',
+    plainSummary:
+      'Routine variance scheduled tomorrow alongside the $1,250,000 drainage docket.',
+    proposedState: 'upcoming',
+    eventKind: 'hearing_scheduled',
+    eventDay: TODAY,
+    scheduledDay: '2026-12-19',
+    priorityScore: 55,
+    alertRecommended: true,
+    legacyReceiptSlugs: [],
+    visualBlocks: [],
+  })
+  await attestCandidate(t, lowUpcoming)
+  const lowUpcomingRes = await t.mutation(internal.v3.gate.submitCandidate, {
+    candidate: lowUpcoming,
+    today: TODAY,
+    now: NOW,
+  })
+  expect(lowUpcomingRes.accepted).toBe(true)
+
+  // 2. Low-priority awaiting record (< 65): must stay out of listAwaitingResults
+  const lowAwaiting = makeBaseCandidate(doc.sourceDocumentId, doc.contentHash, {
+    matterKey: 'lafayette-parish:routine-equipment-awaiting',
+    slug: 'lafayette-routine-equipment-awaiting',
+    title: 'Routine truck purchase awaiting record ($1,250,000 context)',
+    plainSummary: 'Routine item referencing $1,250,000 in the packet.',
+    proposedState: 'awaiting_record',
+    eventKind: 'notice',
+    eventDay: TODAY,
+    priorityScore: 62,
+    alertRecommended: false,
+    legacyReceiptSlugs: [],
+    visualBlocks: [],
+  })
+  await attestCandidate(t, lowAwaiting)
+  const lowAwaitingRes = await t.mutation(internal.v3.gate.submitCandidate, {
+    candidate: lowAwaiting,
+    today: TODAY,
+    now: NOW,
+  })
+  expect(lowAwaitingRes.accepted).toBe(true)
+
+  // 3. Mid-priority verified outcome (72, alertRecommended=true): visible in feed, NOT alertEligible (< 80)
+  const midOutcome = makeBaseCandidate(doc.sourceDocumentId, doc.contentHash, {
+    matterKey: 'lafayette-parish:mid-priority-outcome',
+    slug: 'lafayette-mid-priority-outcome',
+    priorityScore: 72,
+    alertRecommended: true,
+    legacyReceiptSlugs: [],
+  })
+  await attestCandidate(t, midOutcome)
+  const midOutcomeRes = await t.mutation(internal.v3.gate.submitCandidate, {
+    candidate: midOutcome,
+    today: TODAY,
+    now: NOW,
+  })
+  expect(midOutcomeRes.accepted).toBe(true)
+
+  // 4. High-priority verified outcome (85, alertRecommended=true): visible in feed AND alertEligible
+  const highOutcome = makeBaseCandidate(doc.sourceDocumentId, doc.contentHash, {
+    matterKey: 'lafayette-parish:high-priority-outcome',
+    slug: 'lafayette-high-priority-outcome',
+    priorityScore: 85,
+    alertRecommended: true,
+    legacyReceiptSlugs: [],
+  })
+  await attestCandidate(t, highOutcome)
+  const highOutcomeRes = await t.mutation(internal.v3.gate.submitCandidate, {
+    candidate: highOutcome,
+    today: TODAY,
+    now: NOW,
+  })
+  expect(highOutcomeRes.accepted).toBe(true)
+
+  // 5. High-priority awaiting record (78): visible in listAwaitingResults
+  const highAwaiting = makeBaseCandidate(doc.sourceDocumentId, doc.contentHash, {
+    matterKey: 'lafayette-parish:major-project-awaiting',
+    slug: 'lafayette-major-project-awaiting',
+    title: 'Major $1,250,000 drainage award awaiting minutes',
+    plainSummary: 'Major drainage item for $1,250,000 awaiting minutes.',
+    proposedState: 'awaiting_record',
+    eventKind: 'notice',
+    eventDay: TODAY,
+    priorityScore: 78,
+    alertRecommended: false,
+    legacyReceiptSlugs: [],
+    visualBlocks: [],
+  })
+  await attestCandidate(t, highAwaiting)
+  await t.mutation(internal.v3.gate.submitCandidate, {
+    candidate: highAwaiting,
+    today: TODAY,
+    now: NOW,
+  })
+
+  const feed = await t.query(api.v3.public.listFeed, { today: TODAY, limit: 20 })
+  expect(feed.map((m) => m.slug)).toEqual([
+    'lafayette-high-priority-outcome',
+    'lafayette-mid-priority-outcome',
+  ])
+
+  const filteredFeed = await t.query(api.v3.public.listFeed, {
+    today: TODAY,
+    categories: ['contracts_spending'],
+    limit: 20,
+  })
+  expect(filteredFeed.map((m) => m.slug)).toEqual([
+    'lafayette-high-priority-outcome',
+    'lafayette-mid-priority-outcome',
+  ])
+
+  const awaiting = await t.query(api.v3.public.listAwaitingResults, { limit: 20 })
+  expect(awaiting.map((m) => m.slug)).toEqual(['lafayette-major-project-awaiting'])
+
+  // Direct matter URL still resolves for <65 items, and alertEligible requires >=80
+  const lowDetail = await t.query(api.v3.public.getMatterBySlug, {
+    slug: 'lafayette-routine-variance-tomorrow',
+  })
+  expect(lowDetail?.matter.alertEligible).toBe(false)
+
+  const midDetail = await t.query(api.v3.public.getMatterBySlug, {
+    slug: 'lafayette-mid-priority-outcome',
+  })
+  expect(midDetail?.matter.alertEligible).toBe(false)
+
+  const highDetail = await t.query(api.v3.public.getMatterBySlug, {
+    slug: 'lafayette-high-priority-outcome',
+  })
+  expect(highDetail?.matter.alertEligible).toBe(true)
 })

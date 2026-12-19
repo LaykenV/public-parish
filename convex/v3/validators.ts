@@ -4,6 +4,10 @@ import { v } from 'convex/values'
 
 import { jurisdictionSlug, receiptCategory } from '../validators'
 
+export const MIN_FEED_PRIORITY_SCORE = 65
+export const MIN_WEEKLY_ALERT_PRIORITY_SCORE = 65
+export const MIN_INSTANT_ALERT_PRIORITY_SCORE = 80
+
 export const V3_MATTER_STATES = [
   'upcoming',
   'awaiting_record',

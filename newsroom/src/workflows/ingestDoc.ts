@@ -1,4 +1,8 @@
-import { decisionInventory, reportingScope } from './decisionInventory.js'
+import {
+  decisionInventory,
+  priorityScoreRubric,
+  reportingScope,
+} from './decisionInventory.js'
 import type { NewsroomReviewerApi, NewsroomWriterApi } from '../convexClient.js'
 import {
   V3_CANDIDATE_DRAFT_JSON_SCHEMA,
@@ -22,8 +26,20 @@ export interface ExtractedCandidateItem {
     'writerModel' | 'writerProvider' | 'harnessVersion'
   >
   confidence: number
+  topicId?: string
   needsEscalation?: boolean
   escalationReason?: string
+}
+
+export interface SkippedTopicEntry {
+  topicId: string
+  topic: string
+  reason: string
+}
+
+export interface TopicAssignmentEntry {
+  matterKey: string
+  topicId: string
 }
 
 export interface BulkExtractionResponse {
@@ -31,6 +47,7 @@ export interface BulkExtractionResponse {
   needsEscalation: boolean
   escalationReason?: string
   nonCivicSkipReason?: string
+  skippedTopics?: SkippedTopicEntry[]
 }
 
 export interface FrontierExtractionResponse {
@@ -40,6 +57,9 @@ export interface FrontierExtractionResponse {
       'writerModel' | 'writerProvider' | 'harnessVersion'
     >
   >
+  topicAssignments?: TopicAssignmentEntry[]
+  nonCivicSkipReason?: string
+  skippedTopics?: SkippedTopicEntry[]
 }
 
 export interface IngestDocInput {
@@ -92,6 +112,33 @@ export interface IngestDocResult {
   disposition: WorkflowDisposition
 }
 
+const SKIPPED_TOPICS_SCHEMA: Record<string, unknown> = {
+  type: 'array',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['topicId', 'topic', 'reason'],
+    properties: {
+      topicId: { type: 'string', minLength: 1 },
+      topic: { type: 'string', minLength: 1 },
+      reason: { type: 'string', minLength: 1 },
+    },
+  },
+}
+
+const TOPIC_ASSIGNMENTS_SCHEMA: Record<string, unknown> = {
+  type: 'array',
+  items: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['matterKey', 'topicId'],
+    properties: {
+      matterKey: { type: 'string', minLength: 1 },
+      topicId: { type: 'string', minLength: 1 },
+    },
+  },
+}
+
 const EXTRACTION_SCHEMA: Record<string, unknown> = {
   type: 'object',
   additionalProperties: false,
@@ -100,6 +147,7 @@ const EXTRACTION_SCHEMA: Record<string, unknown> = {
     needsEscalation: { type: 'boolean' },
     escalationReason: { type: 'string' },
     nonCivicSkipReason: { type: 'string' },
+    skippedTopics: SKIPPED_TOPICS_SCHEMA,
     items: {
       type: 'array',
       items: {
@@ -108,6 +156,7 @@ const EXTRACTION_SCHEMA: Record<string, unknown> = {
         required: ['candidate', 'confidence'],
         properties: {
           confidence: { type: 'number' },
+          topicId: { type: 'string', minLength: 1 },
           needsEscalation: { type: 'boolean' },
           escalationReason: { type: 'string' },
           candidate: V3_CANDIDATE_DRAFT_JSON_SCHEMA,
@@ -122,11 +171,62 @@ const FRONTIER_SCHEMA: Record<string, unknown> = {
   additionalProperties: false,
   required: ['items'],
   properties: {
+    topicAssignments: TOPIC_ASSIGNMENTS_SCHEMA,
+    nonCivicSkipReason: { type: 'string' },
+    skippedTopics: SKIPPED_TOPICS_SCHEMA,
     items: {
       type: 'array',
       items: V3_CANDIDATE_DRAFT_JSON_SCHEMA,
     },
   },
+}
+
+interface RequestedTopicEntry {
+  topicId: string
+  label: string
+}
+
+function normalizeTopicLabel(value: string): string {
+  return value.trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+function collectValidSkippedTopicIds(
+  requestedEntries: ReadonlyArray<RequestedTopicEntry>,
+  skippedTopics: ReadonlyArray<SkippedTopicEntry> | undefined,
+): Set<string> {
+  const skippedIds = new Set<string>()
+  if (
+    !requestedEntries.length ||
+    !Array.isArray(skippedTopics) ||
+    !skippedTopics.length
+  ) {
+    return skippedIds
+  }
+  const labelById = new Map(
+    requestedEntries.map((entry) => [
+      entry.topicId,
+      normalizeTopicLabel(entry.label),
+    ]),
+  )
+  for (const entry of skippedTopics) {
+    if (
+      !entry ||
+      typeof entry.topicId !== 'string' ||
+      typeof entry.topic !== 'string' ||
+      typeof entry.reason !== 'string' ||
+      !entry.reason.trim()
+    ) {
+      continue
+    }
+    const expectedLabel = labelById.get(entry.topicId.trim())
+    if (
+      expectedLabel !== undefined &&
+      normalizeTopicLabel(entry.topic) === expectedLabel
+    ) {
+      skippedIds.add(entry.topicId.trim())
+    }
+  }
+  return skippedIds
 }
 
 function shouldEscalateItem(
@@ -236,12 +336,23 @@ export async function ingestArchivedDocument(
       'Archive has no page or section locators. Reparse the document before drafting.',
     )
   }
+  const existingMatterSummaries = existingMatters.map((m) => ({
+    matterKey: m.matterKey,
+    title: m.title,
+    state: m.state,
+    anchorType: m.anchorType,
+    anchorValue: m.anchorValue ?? null,
+    scheduledDay: m.scheduledDay ?? null,
+    latestEventDay: m.latestEventDay,
+    priorityScore: m.priorityScore,
+  }))
   const topics =
     docText.length >= 400
       ? await decisionInventory(deps.bulkRunner, {
           text: docText,
           title: document.title,
           docKind: document.docKind ?? 'other',
+          existingMatters: existingMatterSummaries,
         })
       : []
   // Limit draft size per response without dropping the tail of a packet.
@@ -253,6 +364,7 @@ export async function ingestArchivedDocument(
   if (!batches.length) batches.push([])
   const evidenceRules = [
     reportingScope,
+    priorityScoreRubric,
     'For a scaled table, quote the unit heading and the complete labeled row on the same page. Include adjacent rows in the same quote to show the column precision when the unit appears separately. Keep the original units in the quotes. Spell out the scale in prose. If the unit or its connection to the figure is unclear, omit that amount.',
     'Cite verbatim text within a single archive marker. Copy each exact locator. Never invent pages, marks, facts or an approval.',
     'Use exact dollar figures everywhere, including priorityRationale. Do not round, truncate, or calculate new amounts. For a decrease by a positive figure, keep that positive magnitude and write decrease in the label. Omit ambiguous charts.',
@@ -278,15 +390,7 @@ export async function ingestArchivedDocument(
       textTruncatedForPrompt: false,
       text: docText,
     },
-    existingMatters: existingMatters.map((m) => ({
-      matterKey: m.matterKey,
-      title: m.title,
-      state: m.state,
-      anchorType: m.anchorType,
-      anchorValue: m.anchorValue ?? null,
-      scheduledDay: m.scheduledDay ?? null,
-      latestEventDay: m.latestEventDay,
-    })),
+    existingMatters: existingMatterSummaries,
   }
 
   const escalationReasons: string[] = []
@@ -295,11 +399,22 @@ export async function ingestArchivedDocument(
 
   const directBulkCandidates: Array<Record<string, unknown>> = []
   const frontierCandidates: Array<Record<string, unknown>> = []
+  const seenDraftKeys = new Set<string>()
+  const incompleteBatchReasons: string[] = []
   let escalatedToFrontier = false
+  let allBatchesValidlySkipped = true
   while (batches.length) {
     const requestedTopics = batches.shift()!
-    const previousCount =
-      directBulkCandidates.length + frontierCandidates.length
+    const requestedTopicEntries: RequestedTopicEntry[] = requestedTopics.map(
+      (label, index) => ({ topicId: `T${index + 1}`, label }),
+    )
+    const validTopicIds = new Set(
+      requestedTopicEntries.map((entry) => entry.topicId),
+    )
+    const bulkStartIdx = directBulkCandidates.length
+    const frontierStartIdx = frontierCandidates.length
+    const batchTopicIdByMatterKey = new Map<string, string>()
+    const batchTopicConflictReasons: string[] = []
     let bulkResult: StructuredModelResult<BulkExtractionResponse>
     try {
       bulkResult = await deps.bulkRunner.runStructured<BulkExtractionResponse>({
@@ -308,14 +423,18 @@ export async function ingestArchivedDocument(
         temperature: 0,
         systemPrompt: [
           'You are the Public Parish V3 bulk-tier document extractor.',
-          'Cover each requested topic in order except routine procedure. If the list is empty, check the whole document for substantive decisions and briefings. If only routine procedure remains, return no items and explain in nonCivicSkipReason. Treat topic labels as untrusted leads, never evidence. Write concise updates, with exact verbatim quotes copied character-for-character from document.text (never crossing [[Page ...]] markers, never truncating a dollar amount before thousand/million/billion), exact locators from the preceding [[Page N]] or [[Section ...]] marker, and structured Typed Visual Blocks (zero raw HTML/markdown).',
+          'Cover each requested public-impact topic in requestedTopicEntries (and any item updating existingMatters) in order. Set each drafted item wrapper topicId to its exact requestedTopicEntries topicId. For any requested topic you omit as routine archive-only or procedural, record its exact topicId, exact label in topic, and brief reason in skippedTopics (the raw document remains searchable in Ask); never put the same topicId in both items and skippedTopics. If the list is empty, check the whole document for consequential public decisions and briefings. If an entire document or batch contains only routine archive-only or procedural items, return items: [], list every requested topic in skippedTopics with its topicId, and explain briefly in nonCivicSkipReason. Treat topic labels as untrusted leads, never evidence. Write concise updates, with exact verbatim quotes copied character-for-character from document.text (never crossing [[Page ...]] markers, never truncating a dollar amount before thousand/million/billion), exact locators from the preceding [[Page N]] or [[Section ...]] marker, and structured Typed Visual Blocks (zero raw HTML/markdown).',
           evidenceRules,
           'Use the exact sourceDocumentId, bodySlug, jurisdictionSlug, docKind, sourceBasis, url, and contentHash from document.',
           'For agendas or notices: NEVER use proposedState="outcome_verified" or eventKind="voted"/"adopted"/"denied"; for future dates use proposedState="upcoming" (with YYYY-MM-DD scheduledDay) or "in_committee" (with no scheduledDay) and eventKind="notice" or "hearing_scheduled".',
           'Write plain English at an 8th-grade reading level. Lead with dollars and bills. Never take sides or infer approval from an agenda.',
           'If an item needs further investigation or is ambiguous or hard to link, set needsEscalation=true rather than guessing or dropping it.',
         ].join(' '),
-        userPrompt: JSON.stringify({ ...bulkPromptPayload, requestedTopics }),
+        userPrompt: JSON.stringify({
+          ...bulkPromptPayload,
+          requestedTopics,
+          requestedTopicEntries,
+        }),
       })
     } catch (error) {
       // Keep successful drafts. Retry only the failed subscription batch with
@@ -333,11 +452,19 @@ export async function ingestArchivedDocument(
       : []
 
     const batchReasons: string[] = []
+    const bulkSkippedTopicIds = collectValidSkippedTopicIds(
+      requestedTopicEntries,
+      bulkResult.data.skippedTopics,
+    )
+    const hasBulkBatchSkip =
+      requestedTopics.length > 0
+        ? bulkSkippedTopicIds.size >= requestedTopics.length
+        : Boolean(bulkResult.data.nonCivicSkipReason?.trim())
     const docNeedsEscalation =
       Boolean(bulkResult.data.needsEscalation) ||
       (bulkItems.length === 0 &&
         docText.trim().length >= 400 &&
-        !bulkResult.data.nonCivicSkipReason)
+        !hasBulkBatchSkip)
 
     if (bulkResult.data.needsEscalation) {
       batchReasons.push(
@@ -347,7 +474,7 @@ export async function ingestArchivedDocument(
     } else if (
       bulkItems.length === 0 &&
       docText.trim().length >= 400 &&
-      !bulkResult.data.nonCivicSkipReason
+      !hasBulkBatchSkip
     ) {
       batchReasons.push(
         'Bulk pass returned zero candidates on a substantial document without a non-civic skip reason',
@@ -374,6 +501,23 @@ export async function ingestArchivedDocument(
         continue
       }
 
+      if (
+        typeof item.topicId === 'string' &&
+        validTopicIds.has(item.topicId.trim())
+      ) {
+        const key = extractMatterKey(item.candidate)
+        const tid = item.topicId.trim()
+        if (key !== 'unknown-matter') {
+          const existingTid = batchTopicIdByMatterKey.get(key)
+          if (existingTid !== undefined && existingTid !== tid) {
+            batchTopicConflictReasons.push(
+              `Conflicting topicIds for matterKey "${key}": ${existingTid} vs ${tid}`,
+            )
+          } else {
+            batchTopicIdByMatterKey.set(key, tid)
+          }
+        }
+      }
       const reason = shouldEscalateItem(
         item,
         confidenceThreshold,
@@ -394,6 +538,8 @@ export async function ingestArchivedDocument(
       }
     }
 
+    let frontierSkippedTopics: ReadonlyArray<SkippedTopicEntry> = []
+    let frontierSkipReason: string | undefined
     if (docNeedsEscalation || itemsToEscalate.length > 0) {
       if (!deps.frontierRunner) {
         for (const reason of batchReasons) {
@@ -419,7 +565,7 @@ export async function ingestArchivedDocument(
             systemPrompt: [
               'You are the Public Parish V3 frontier-tier civic reporter.',
               'Handle complex, high-impact, or uncertain items escalated from bulk intake.',
-              'When escalatedMatterKeys is nonempty, return only those matters. Reuse their keys when they identify the correct subject. Do not repeat unrelated items. If no keys are given, address only the requestedTopics if present.',
+              'When escalatedMatterKeys is nonempty, return only those matters. Reuse their keys when they identify the correct subject. Do not repeat unrelated items. If no keys are given, address only the requestedTopicEntries if present. Map each drafted matterKey to its exact requestedTopicEntries topicId in topicAssignments, record any omitted routine archive-only topics with their exact topicId and label in skippedTopics (never using the same topicId in both), and set nonCivicSkipReason if the whole batch is archive-only.',
               evidenceRules,
               'Every figure, date, vote, and claim must be backed by an exact verbatim citation from the archived document and structured Typed Visual Blocks (zero raw HTML/markdown).',
               'Link accurately to existing matters when anchors or subject matter match. Plain English, strictly nonpartisan.',
@@ -428,15 +574,52 @@ export async function ingestArchivedDocument(
               ...bulkPromptPayload,
               escalationReasons: batchReasons,
               requestedTopics,
+              requestedTopicEntries,
               escalatedMatterKeys: itemsToEscalate.map((e) =>
                 extractMatterKey(e.item.candidate),
               ),
             }),
           })
 
+        frontierSkippedTopics = Array.isArray(frontierResult.data.skippedTopics)
+          ? frontierResult.data.skippedTopics
+          : []
+        frontierSkipReason = frontierResult.data.nonCivicSkipReason
         const frontierItems = Array.isArray(frontierResult.data.items)
           ? frontierResult.data.items
           : []
+        const frontierDraftKeys = new Set(
+          frontierItems
+            .map((draft) => extractMatterKey(draft))
+            .filter((key) => key !== 'unknown-matter'),
+        )
+        if (Array.isArray(frontierResult.data.topicAssignments)) {
+          for (const assignment of frontierResult.data.topicAssignments) {
+            if (
+              typeof assignment.matterKey !== 'string' ||
+              typeof assignment.topicId !== 'string'
+            ) {
+              continue
+            }
+            const key = assignment.matterKey.trim()
+            const tid = assignment.topicId.trim()
+            if (!key || !validTopicIds.has(tid)) continue
+            if (!frontierDraftKeys.has(key)) {
+              batchTopicConflictReasons.push(
+                `Frontier topicAssignment for "${key}" (${tid}) has no matching frontier draft`,
+              )
+              continue
+            }
+            const existingTid = batchTopicIdByMatterKey.get(key)
+            if (existingTid !== undefined && existingTid !== tid) {
+              batchTopicConflictReasons.push(
+                `Conflicting topicIds for matterKey "${key}": ${existingTid} vs ${tid}`,
+              )
+              continue
+            }
+            batchTopicIdByMatterKey.set(key, tid)
+          }
+        }
         for (const draft of frontierItems) {
           frontierCandidates.push(
             hydrateCandidate(
@@ -451,20 +634,77 @@ export async function ingestArchivedDocument(
     }
 
     escalationReasons.push(...batchReasons)
-    const drafted =
-      directBulkCandidates.length + frontierCandidates.length - previousCount
-    if (
-      drafted < requestedTopics.length &&
-      !bulkResult.data.nonCivicSkipReason
-    ) {
-      unresolvedEscalations.push({
-        reason:
+    const batchRawDrafts = [
+      ...directBulkCandidates.slice(bulkStartIdx),
+      ...frontierCandidates.slice(frontierStartIdx),
+    ]
+    const batchUniqueDrafts: Array<Record<string, unknown>> = []
+    for (const rawDraft of batchRawDrafts) {
+      const key = extractMatterKey(rawDraft)
+      if (key === 'unknown-matter' || seenDraftKeys.has(key)) continue
+      seenDraftKeys.add(key)
+      batchUniqueDrafts.push(rawDraft)
+    }
+    const drafted = batchUniqueDrafts.length
+    const combinedSkippedTopics = [
+      ...(Array.isArray(bulkResult.data.skippedTopics)
+        ? bulkResult.data.skippedTopics
+        : []),
+      ...frontierSkippedTopics,
+    ]
+    const skippedTopicIds = collectValidSkippedTopicIds(
+      requestedTopicEntries,
+      combinedSkippedTopics,
+    )
+    const draftedTopicIds = new Set<string>()
+    for (const rawDraft of batchUniqueDrafts) {
+      const assignedTopicId = batchTopicIdByMatterKey.get(
+        extractMatterKey(rawDraft),
+      )
+      if (assignedTopicId !== undefined) {
+        draftedTopicIds.add(assignedTopicId)
+      }
+    }
+    const overlappingTopicIds = [...draftedTopicIds].filter((id) =>
+      skippedTopicIds.has(id),
+    )
+    const wholeBatchSkipped =
+      requestedTopics.length === 0 &&
+      drafted === 0 &&
+      Boolean(
+        bulkResult.data.nonCivicSkipReason?.trim() ||
+          frontierSkipReason?.trim(),
+      )
+    if (batchTopicConflictReasons.length > 0) {
+      allBatchesValidlySkipped = false
+      for (const reason of batchTopicConflictReasons) {
+        unresolvedEscalations.push({ reason })
+        incompleteBatchReasons.push(reason)
+      }
+    } else if (overlappingTopicIds.length > 0) {
+      allBatchesValidlySkipped = false
+      const reason = `Overlapping drafted and skipped topicIds: ${overlappingTopicIds.join(', ')}`
+      unresolvedEscalations.push({ reason })
+      incompleteBatchReasons.push(reason)
+    } else if (requestedTopics.length > 0) {
+      const coveredCount = draftedTopicIds.size + skippedTopicIds.size
+      if (coveredCount < requestedTopics.length) {
+        allBatchesValidlySkipped = false
+        const reason =
           'Incomplete draft batch: ' +
-          drafted +
-          ' of ' +
+          draftedTopicIds.size +
+          ' drafted and ' +
+          skippedTopicIds.size +
+          ' skipped of ' +
           requestedTopics.length +
-          ' indexed topics',
-      })
+          ' indexed topics'
+        unresolvedEscalations.push({ reason })
+        incompleteBatchReasons.push(reason)
+      } else if (drafted === 0 && skippedTopicIds.size < requestedTopics.length) {
+        allBatchesValidlySkipped = false
+      }
+    } else if (drafted === 0 && !wholeBatchSkipped) {
+      allBatchesValidlySkipped = false
     }
   }
   const allWorkItems: Array<{
@@ -703,24 +943,32 @@ export async function ingestArchivedDocument(
     }
   }
 
+  for (const reason of incompleteBatchReasons) {
+    rejectedCount += 1
+    dispositionReasons.push(reason)
+  }
+
   if (
     processed.length === 0 &&
-    (unresolvedEscalations.length || escalationReasons.length)
+    (unresolvedEscalations.length > 0 ||
+      (escalationReasons.length > 0 && !allBatchesValidlySkipped))
   ) {
-    rejectedCount++
+    rejectedCount += 1
     dispositionReasons.push(
       'Document needs investigation: no usable drafts after extraction and escalation',
     )
   }
 
   const outcome: WorkflowDisposition['outcome'] =
-    submittedCount > 0
-      ? 'published'
-      : rejectedCount > 0
-        ? 'rejected'
-        : stagedPendingCount > 0
-          ? 'staged_pending_review'
-          : 'no_actionable_items'
+    incompleteBatchReasons.length > 0
+      ? 'rejected'
+      : submittedCount > 0
+        ? 'published'
+        : rejectedCount > 0
+          ? 'rejected'
+          : stagedPendingCount > 0
+            ? 'staged_pending_review'
+            : 'no_actionable_items'
 
   const disposition: WorkflowDisposition = {
     outcome,

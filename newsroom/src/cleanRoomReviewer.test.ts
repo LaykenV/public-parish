@@ -265,7 +265,8 @@ describe('clean-room reviewer, provider isolation, CLI stdin sandboxing, and sch
       if (split && requested[0] === 'five' && requested.length > 1) {
         throw new SubscriptionExtractionError()
       }
-      return {needsEscalation:false, items: requested.map(topic => ({
+      return {needsEscalation:false, items: requested.map((topic, idx) => ({
+        topicId: 'T' + (idx + 1),
         confidence: 1,
         candidate: {...baseCandidate, matterKey:'orleans:' + topic,
           slug: 'test-' + topic, citations: baseCandidate.citations.map(c => ({...c,contentHash:doc.contentHash}))},
@@ -1091,5 +1092,909 @@ describe('clean-room reviewer, provider isolation, CLI stdin sandboxing, and sch
         leaseToken: 'lease_esc_1',
       }),
     )
+  })
+
+  it('editorial triage prompts include archive-only bar and priority rubric, and routine archive-only skips invoke zero reviewer calls', async () => {
+    const routineDoc: ArchivedSourceDocument = {
+      ...archivedDoc,
+      sourceDocumentId: 'doc_routine_1',
+      title: 'Regular Council Agenda - Routine Items Only',
+      extractedText: [
+        '[[Page 1]]',
+        '1. Approval of minutes from the prior regular meeting.',
+        '2. Resolution authorizing purchase of one replacement grapple truck for Public Works.',
+        '3. Ordinance rezoning a single residential parcel at 46608 Morris Road to commercial for a small local storefront.',
+        '4. Setback variance for a residential carport and routine reappointment to the beautification board.',
+        '5. Adjournment of the regular meeting after routine department reports and announcements.',
+      ].join('\n'),
+    }
+
+    const capturedPrompts: Array<{ schemaName: string; systemPrompt: string }> =
+      []
+    const bulkRunner: ModelRunner = {
+      provider: 'openai',
+      model: 'gpt-6.3-astra',
+      providerFamily: 'openai',
+      async runStructured<T>(request: StructuredModelRequest) {
+        capturedPrompts.push({
+          schemaName: request.schemaName,
+          systemPrompt: request.systemPrompt,
+        })
+        if (request.schemaName === 'public_parish_decision_inventory') {
+          const data = { items: [] }
+          return {
+            data: data as T,
+            rawText: JSON.stringify(data),
+            provider: 'openai',
+            model: 'gpt-6.3-astra',
+            providerFamily: 'openai',
+          }
+        }
+        const data = {
+          items: [],
+          needsEscalation: false,
+          nonCivicSkipReason:
+            'Archive-only: routine fleet purchase and single-parcel small-lot rezoning remain searchable in Ask.',
+        }
+        return {
+          data: data as T,
+          rawText: JSON.stringify(data),
+          provider: 'openai',
+          model: 'gpt-6.3-astra',
+          providerFamily: 'openai',
+        }
+      },
+    }
+
+    const frontierSpy = vi.fn()
+    const frontierRunner = createMockRunner(
+      'openai',
+      'gpt-6.3-astra',
+      'openai',
+      () => {
+        frontierSpy()
+        return { items: [] }
+      },
+    )
+
+    const reviewerSpy = vi.fn()
+    const reviewer = createMockRunner(
+      'meta',
+      'meta/muse-ember-1.1',
+      'meta',
+      () => {
+        reviewerSpy()
+        return {
+          verdict: 'approved',
+          matterLinkConfirmed: true,
+          notes: 'Should never run.',
+          issues: [],
+        }
+      },
+    )
+
+    const submitSpy = vi.fn()
+
+    const result = await ingestArchivedDocument(
+      {
+        sourceDocumentId: routineDoc.sourceDocumentId,
+        document: routineDoc,
+        jobId: 'job_routine_1',
+        leaseToken: 'lease_routine_1',
+      },
+      {
+        writerClient: {
+          getDoc: async () => ({ document: routineDoc }),
+          listMatters: async () => ({ matters: [] }),
+          submitCandidate: submitSpy,
+        },
+        reviewerClient: {
+          attest: async () => ({ attestationId: 'att_never' }),
+        },
+        bulkRunner,
+        frontierRunner,
+        reviewers: [reviewer],
+        harnessVersion: 'v3.0.0',
+      },
+    )
+
+    const invPrompt = capturedPrompts.find(
+      (p) => p.schemaName === 'public_parish_decision_inventory',
+    )?.systemPrompt
+    const bulkPrompt = capturedPrompts.find(
+      (p) => p.schemaName === 'public_parish_bulk_ingest',
+    )?.systemPrompt
+
+    expect(invPrompt).toContain('archive-only')
+    expect(invPrompt).toContain('searchable in Ask')
+    expect(bulkPrompt).toContain('80-100')
+    expect(bulkPrompt).toContain('65-79')
+    expect(bulkPrompt).toContain('nonCivicSkipReason')
+
+    expect(result.indexedTopicCount).toBe(0)
+    expect(result.escalatedToFrontier).toBe(false)
+    expect(result.processed).toHaveLength(0)
+    expect(result.disposition.outcome).toBe('no_actionable_items')
+    expect(frontierSpy).not.toHaveBeenCalled()
+    expect(reviewerSpy).not.toHaveBeenCalled()
+    expect(submitSpy).not.toHaveBeenCalled()
+  })
+
+  it('tracks mixed-batch skippedTopics per topic so nonCivicSkipReason cannot hide silently dropped topics, and passes existingMatters to decisionInventory', async () => {
+    const longText = [
+      '[[Page 1]]',
+      archivedDoc.extractedText,
+      '2. Proposed 5-mill fire district tax renewal for voter approval.',
+      '3. Resolution approving $8.2 million annual water utility capital budget.',
+      '4. Routine purchase of one replacement grapple truck for Public Works.',
+      'Additional official agenda language to exceed the four hundred character inventory threshold for mixed-batch verification.',
+    ].join('\n')
+    const longHash = computeContentHash(longText)
+    const longDoc: ArchivedSourceDocument = {
+      ...archivedDoc,
+      extractedText: longText,
+      contentHash: longHash,
+    }
+
+    const { writerModel: _wm, writerProvider: _wp, harnessVersion: _hv, ...baseDraft } =
+      baseCandidate
+    const draft = {
+      ...baseDraft,
+      citations: baseDraft.citations.map((c) => ({
+        ...c,
+        sourceDocumentId: longDoc.sourceDocumentId,
+        contentHash: longHash,
+      })),
+    }
+
+    let inventoryUserPrompt = ''
+    const makeMixedRunner = (mode: 'silent_drop' | 'all_accounted'): ModelRunner => ({
+      provider: 'openai',
+      model: 'gpt-6.3-astra',
+      providerFamily: 'openai',
+      async runStructured<T>(request: StructuredModelRequest) {
+        if (request.schemaName === 'public_parish_decision_inventory') {
+          inventoryUserPrompt = request.userPrompt
+          const data = {
+            items:
+              mode === 'silent_drop'
+                ? [
+                    'Page 1 — Ord. 2026-14 pump contract',
+                    'Page 1 — 5-mill fire tax renewal',
+                    'Page 1 — $8.2M water capital budget',
+                    'Page 1 — Routine grapple truck purchase',
+                  ]
+                : [
+                    'Page 1 — Ord. 2026-14 pump contract',
+                    'Page 1 — Routine grapple truck purchase',
+                  ],
+          }
+          return {
+            data: data as T,
+            rawText: JSON.stringify(data),
+            provider: 'openai',
+            model: 'gpt-6.3-astra',
+            providerFamily: 'openai',
+          }
+        }
+        const data = {
+          needsEscalation: false,
+          nonCivicSkipReason: 'Skipped routine grapple truck purchase.',
+          skippedTopics: [
+            {
+              topicId: mode === 'silent_drop' ? 'T4' : 'T2',
+              topic: 'Page 1 — Routine grapple truck purchase',
+              reason: 'Archive-only routine fleet equipment purchase.',
+            },
+          ],
+          items: [
+            {
+              topicId: 'T1',
+              candidate: {
+                ...draft,
+                priorityScore: 72,
+                alertRecommended: false,
+                eventKind: 'notice',
+                proposedState: 'awaiting_record',
+              },
+              confidence: 0.95,
+            },
+          ],
+        }
+        return {
+          data: data as T,
+          rawText: JSON.stringify(data),
+          provider: 'openai',
+          model: 'gpt-6.3-astra',
+          providerFamily: 'openai',
+        }
+      },
+    })
+
+    const reviewer = createMockRunner(
+      'meta',
+      'meta/muse-ember-1.1',
+      'meta',
+      () => ({
+        verdict: 'approved',
+        matterLinkConfirmed: true,
+        notes: 'Verified.',
+        issues: [],
+      }),
+    )
+
+    const existingMatter = {
+      matterId: 'mat_existing_1',
+      matterKey: 'orleans-council:existing-truck-1',
+      slug: 'existing-truck-1',
+      bodySlug: 'orleans-council',
+      jurisdictionSlug: 'orleans-parish',
+      category: 'contracts_spending' as const,
+      title: 'Existing tracked matter',
+      plainSummary: 'Existing tracked matter awaiting minutes.',
+      state: 'awaiting_record' as const,
+      anchorType: 'ordinance' as const,
+      anchorValue: '2026-01',
+      latestEventDay: '2026-12-01',
+      sourceBasis: 'official_record' as const,
+      priorityScore: 68,
+      checkedSources: [],
+      trackerSlugs: [],
+    }
+
+    const silentDropResult = await ingestArchivedDocument(
+      {
+        sourceDocumentId: longDoc.sourceDocumentId,
+        document: longDoc,
+        jobId: 'job_mixed_drop',
+        leaseToken: 'lease_mixed_drop',
+      },
+      {
+        writerClient: {
+          getDoc: async () => ({ document: longDoc }),
+          listMatters: async () => ({ matters: [existingMatter] }),
+          submitCandidate: async () => ({
+            outcome: 'accepted',
+            matterId: 'mat_m1',
+            eventId: 'evt_m1',
+            reasons: [],
+          }),
+        },
+        reviewerClient: { attest: async () => ({ attestationId: 'att_m1' }) },
+        bulkRunner: makeMixedRunner('silent_drop'),
+        reviewers: [reviewer],
+        harnessVersion: 'v3.0.0',
+      },
+    )
+
+    // Inventory received existingMatters including priorityScore
+    expect(inventoryUserPrompt).toContain('orleans-council:existing-truck-1')
+    expect(inventoryUserPrompt).toContain('"priorityScore":68')
+
+    // 1 drafted + 1 skipped out of 4 topics MUST reject the batch even with nonCivicSkipReason
+    expect(silentDropResult.disposition.outcome).toBe('rejected')
+    expect(
+      silentDropResult.unresolvedEscalations.some((u) =>
+        u.reason.includes('Incomplete draft batch: 1 drafted and 1 skipped of 4'),
+      ),
+    ).toBe(true)
+
+    // Blanket nonCivicSkipReason with 0 drafts and duplicate/partial substring skips MUST fail when topics were indexed
+    const blanketSkipRunner: ModelRunner = {
+      provider: 'openai',
+      model: 'gpt-6.3-astra',
+      providerFamily: 'openai',
+      async runStructured<T>(request: StructuredModelRequest) {
+        if (request.schemaName === 'public_parish_decision_inventory') {
+          const data = {
+            items: [
+              'Page 1 — 5-mill fire tax renewal',
+              'Page 1 — Routine grapple truck purchase',
+            ],
+          }
+          return {
+            data: data as T,
+            rawText: JSON.stringify(data),
+            provider: 'openai',
+            model: 'gpt-6.3-astra',
+            providerFamily: 'openai',
+          }
+        }
+        const data = {
+          needsEscalation: false,
+          nonCivicSkipReason: 'All routine items skipped.',
+          skippedTopics: [
+            { topicId: 'T1', topic: 'Page 1', reason: 'Mismatched label must not count.' },
+            { topicId: 'T1', topic: 'Page 1', reason: 'Duplicate must not double-count.' },
+          ],
+          items: [],
+        }
+        return {
+          data: data as T,
+          rawText: JSON.stringify(data),
+          provider: 'openai',
+          model: 'gpt-6.3-astra',
+          providerFamily: 'openai',
+        }
+      },
+    }
+    const blanketRes = await ingestArchivedDocument(
+      {
+        sourceDocumentId: longDoc.sourceDocumentId,
+        document: longDoc,
+        jobId: 'job_blanket_skip',
+        leaseToken: 'lease_blanket_skip',
+      },
+      {
+        writerClient: {
+          getDoc: async () => ({ document: longDoc }),
+          listMatters: async () => ({ matters: [] }),
+          submitCandidate: async () => ({
+            outcome: 'accepted',
+            matterId: 'mat_never',
+            eventId: 'evt_never',
+            reasons: [],
+          }),
+        },
+        reviewerClient: { attest: async () => ({ attestationId: 'att_never' }) },
+        bulkRunner: blanketSkipRunner,
+        reviewers: [reviewer],
+        harnessVersion: 'v3.0.0',
+      },
+    )
+    expect(blanketRes.disposition.outcome).toBe('rejected')
+
+    // Valid frontier skip of every requested topic completes as no_actionable_items (no spurious retry)
+    const frontierSkipBulk: ModelRunner = {
+      provider: 'openai',
+      model: 'gpt-6.3-astra',
+      providerFamily: 'openai',
+      async runStructured<T>(request: StructuredModelRequest) {
+        if (request.schemaName === 'public_parish_decision_inventory') {
+          const data = { items: ['Page 1 — Routine grapple truck purchase'] }
+          return {
+            data: data as T,
+            rawText: JSON.stringify(data),
+            provider: 'openai',
+            model: 'gpt-6.3-astra',
+            providerFamily: 'openai',
+          }
+        }
+        const data = {
+          needsEscalation: true,
+          escalationReason: 'Check whether truck purchase is routine.',
+          items: [],
+        }
+        return {
+          data: data as T,
+          rawText: JSON.stringify(data),
+          provider: 'openai',
+          model: 'gpt-6.3-astra',
+          providerFamily: 'openai',
+        }
+      },
+    }
+    const frontierSkipRunner = createMockRunner(
+      'openai',
+      'gpt-6.3-astra',
+      'openai',
+      () => ({
+        items: [],
+        nonCivicSkipReason: 'Archive-only routine fleet purchase.',
+        skippedTopics: [
+          {
+            topicId: 'T1',
+            topic: 'Page 1 — Routine grapple truck purchase',
+            reason: 'Confirmed routine fleet equipment replacement.',
+          },
+        ],
+      }),
+    )
+    const frontierSkipRes = await ingestArchivedDocument(
+      {
+        sourceDocumentId: longDoc.sourceDocumentId,
+        document: longDoc,
+        jobId: 'job_frontier_skip',
+        leaseToken: 'lease_frontier_skip',
+      },
+      {
+        writerClient: {
+          getDoc: async () => ({ document: longDoc }),
+          listMatters: async () => ({ matters: [] }),
+          submitCandidate: async () => ({
+            outcome: 'accepted',
+            matterId: 'mat_never2',
+            eventId: 'evt_never2',
+            reasons: [],
+          }),
+        },
+        reviewerClient: { attest: async () => ({ attestationId: 'att_never2' }) },
+        bulkRunner: frontierSkipBulk,
+        frontierRunner: frontierSkipRunner,
+        reviewers: [reviewer],
+        harnessVersion: 'v3.0.0',
+      },
+    )
+    expect(frontierSkipRes.escalatedToFrontier).toBe(true)
+    expect(frontierSkipRes.unresolvedEscalations).toEqual([])
+    expect(frontierSkipRes.disposition.outcome).toBe('no_actionable_items')
+
+    // When all omitted topics are explicitly accounted for in skippedTopics, 0 incomplete-batch errors
+    const accountedResult = await ingestArchivedDocument(
+      {
+        sourceDocumentId: longDoc.sourceDocumentId,
+        document: longDoc,
+        jobId: 'job_mixed_ok',
+        leaseToken: 'lease_mixed_ok',
+      },
+      {
+        writerClient: {
+          getDoc: async () => ({ document: longDoc }),
+          listMatters: async () => ({ matters: [existingMatter] }),
+          submitCandidate: async () => ({
+            outcome: 'accepted',
+            matterId: 'mat_m2',
+            eventId: 'evt_m2',
+            reasons: [],
+          }),
+        },
+        reviewerClient: { attest: async () => ({ attestationId: 'att_m2' }) },
+        bulkRunner: makeMixedRunner('all_accounted'),
+        reviewers: [reviewer],
+        harnessVersion: 'v3.0.0',
+      },
+    )
+    expect(accountedResult.unresolvedEscalations).toEqual([])
+    expect(accountedResult.disposition.outcome).toBe('published')
+
+    // Duplicate matter keys (within bulk or across bulk+frontier) must NOT count as multiple topics
+    const dupKeyBulkRunner: ModelRunner = {
+      provider: 'openai',
+      model: 'gpt-6.3-astra',
+      providerFamily: 'openai',
+      async runStructured<T>(request: StructuredModelRequest) {
+        if (request.schemaName === 'public_parish_decision_inventory') {
+          const data = {
+            items: [
+              'Page 1 — Ord. 2026-14 pump contract',
+              'Page 1 — 5-mill fire tax renewal',
+              'Page 1 — Routine grapple truck purchase',
+            ],
+          }
+          return {
+            data: data as T,
+            rawText: JSON.stringify(data),
+            provider: 'openai',
+            model: 'gpt-6.3-astra',
+            providerFamily: 'openai',
+          }
+        }
+        const data = {
+          needsEscalation: false,
+          skippedTopics: [
+            {
+              topicId: 'T3',
+              topic: 'Page 1 — Routine grapple truck purchase',
+              reason: 'Archive-only routine fleet equipment purchase.',
+            },
+          ],
+          items: [
+            {
+              topicId: 'T1',
+              candidate: {
+                ...draft,
+                priorityScore: 72,
+                alertRecommended: false,
+                eventKind: 'notice',
+                proposedState: 'awaiting_record',
+              },
+              confidence: 0.95,
+            },
+            {
+              topicId: 'T1',
+              candidate: {
+                ...draft,
+                priorityScore: 72,
+                alertRecommended: false,
+                eventKind: 'notice',
+                proposedState: 'awaiting_record',
+              },
+              confidence: 0.95,
+            },
+          ],
+        }
+        return {
+          data: data as T,
+          rawText: JSON.stringify(data),
+          provider: 'openai',
+          model: 'gpt-6.3-astra',
+          providerFamily: 'openai',
+        }
+      },
+    }
+    const dupKeyRes = await ingestArchivedDocument(
+      {
+        sourceDocumentId: longDoc.sourceDocumentId,
+        document: longDoc,
+        jobId: 'job_dup_key',
+        leaseToken: 'lease_dup_key',
+      },
+      {
+        writerClient: {
+          getDoc: async () => ({ document: longDoc }),
+          listMatters: async () => ({ matters: [] }),
+          submitCandidate: async () => ({
+            outcome: 'accepted',
+            matterId: 'mat_dup',
+            eventId: 'evt_dup',
+            reasons: [],
+          }),
+        },
+        reviewerClient: { attest: async () => ({ attestationId: 'att_dup' }) },
+        bulkRunner: dupKeyBulkRunner,
+        reviewers: [reviewer],
+        harnessVersion: 'v3.0.0',
+      },
+    )
+    expect(dupKeyRes.disposition.outcome).toBe('rejected')
+    expect(
+      dupKeyRes.unresolvedEscalations.some((u) =>
+        u.reason.includes('Incomplete draft batch: 1 drafted and 1 skipped of 3'),
+      ),
+    ).toBe(true)
+
+    // Overlapping drafted + skipped topicId (even with completely different wording like "$2,500,000 paving contract") MUST reject
+    const overlapRunner: ModelRunner = {
+      provider: 'openai',
+      model: 'gpt-6.3-astra',
+      providerFamily: 'openai',
+      async runStructured<T>(request: StructuredModelRequest) {
+        if (request.schemaName === 'public_parish_decision_inventory') {
+          const data = {
+            items: [
+              'Page 1 — $2,500,000 paving contract',
+              'Page 1 — 5-mill fire tax renewal',
+            ],
+          }
+          return {
+            data: data as T,
+            rawText: JSON.stringify(data),
+            provider: 'openai',
+            model: 'gpt-6.3-astra',
+            providerFamily: 'openai',
+          }
+        }
+        const data = {
+          needsEscalation: false,
+          skippedTopics: [
+            {
+              topicId: 'T1',
+              topic: 'Page 1 — $2,500,000 paving contract',
+              reason: 'Overlaps drafted T1 and must not double-count.',
+            },
+          ],
+          items: [
+            {
+              topicId: 'T1',
+              candidate: {
+                ...draft,
+                priorityScore: 72,
+                alertRecommended: false,
+                eventKind: 'notice',
+                proposedState: 'awaiting_record',
+              },
+              confidence: 0.95,
+            },
+          ],
+        }
+        return {
+          data: data as T,
+          rawText: JSON.stringify(data),
+          provider: 'openai',
+          model: 'gpt-6.3-astra',
+          providerFamily: 'openai',
+        }
+      },
+    }
+    const overlapRes = await ingestArchivedDocument(
+      {
+        sourceDocumentId: longDoc.sourceDocumentId,
+        document: longDoc,
+        jobId: 'job_overlap',
+        leaseToken: 'lease_overlap',
+      },
+      {
+        writerClient: {
+          getDoc: async () => ({ document: longDoc }),
+          listMatters: async () => ({ matters: [] }),
+          submitCandidate: async () => ({
+            outcome: 'accepted',
+            matterId: 'mat_ov',
+            eventId: 'evt_ov',
+            reasons: [],
+          }),
+        },
+        reviewerClient: { attest: async () => ({ attestationId: 'att_ov' }) },
+        bulkRunner: overlapRunner,
+        reviewers: [reviewer],
+        harnessVersion: 'v3.0.0',
+      },
+    )
+    expect(overlapRes.disposition.outcome).toBe('rejected')
+    expect(
+      overlapRes.unresolvedEscalations.some((u) =>
+        u.reason.includes('Overlapping drafted and skipped topicIds: T1'),
+      ),
+    ).toBe(true)
+
+    // Draft omitting topicId when skippedTopics is present MUST NOT mask a missing topic
+    const missingTopicIdRunner: ModelRunner = {
+      provider: 'openai',
+      model: 'gpt-6.3-astra',
+      providerFamily: 'openai',
+      async runStructured<T>(request: StructuredModelRequest) {
+        if (request.schemaName === 'public_parish_decision_inventory') {
+          const data = {
+            items: [
+              'Page 1 — $2,500,000 paving contract',
+              'Page 1 — 5-mill fire tax renewal',
+            ],
+          }
+          return {
+            data: data as T,
+            rawText: JSON.stringify(data),
+            provider: 'openai',
+            model: 'gpt-6.3-astra',
+            providerFamily: 'openai',
+          }
+        }
+        const data = {
+          needsEscalation: false,
+          skippedTopics: [
+            {
+              topicId: 'T1',
+              topic: 'Page 1 — $2,500,000 paving contract',
+              reason: 'Skipped T1 while draft omits topicId.',
+            },
+          ],
+          items: [
+            {
+              candidate: {
+                ...draft,
+                priorityScore: 72,
+                alertRecommended: false,
+                eventKind: 'notice',
+                proposedState: 'awaiting_record',
+              },
+              confidence: 0.95,
+            },
+          ],
+        }
+        return {
+          data: data as T,
+          rawText: JSON.stringify(data),
+          provider: 'openai',
+          model: 'gpt-6.3-astra',
+          providerFamily: 'openai',
+        }
+      },
+    }
+    const missingTopicIdRes = await ingestArchivedDocument(
+      {
+        sourceDocumentId: longDoc.sourceDocumentId,
+        document: longDoc,
+        jobId: 'job_missing_tid',
+        leaseToken: 'lease_missing_tid',
+      },
+      {
+        writerClient: {
+          getDoc: async () => ({ document: longDoc }),
+          listMatters: async () => ({ matters: [] }),
+          submitCandidate: async () => ({
+            outcome: 'accepted',
+            matterId: 'mat_mtid',
+            eventId: 'evt_mtid',
+            reasons: [],
+          }),
+        },
+        reviewerClient: { attest: async () => ({ attestationId: 'att_mtid' }) },
+        bulkRunner: missingTopicIdRunner,
+        reviewers: [reviewer],
+        harnessVersion: 'v3.0.0',
+      },
+    )
+    expect(missingTopicIdRes.disposition.outcome).toBe('rejected')
+    expect(
+      missingTopicIdRes.unresolvedEscalations.some((u) =>
+        u.reason.includes('Incomplete draft batch: 0 drafted and 1 skipped of 2'),
+      ),
+    ).toBe(true)
+
+    // Frontier topicAssignment with no matching frontier draft cannot overwrite a bulk draft's topicId
+    const remapBulkRunner: ModelRunner = {
+      provider: 'openai',
+      model: 'gpt-6.3-astra',
+      providerFamily: 'openai',
+      async runStructured<T>(request: StructuredModelRequest) {
+        if (request.schemaName === 'public_parish_decision_inventory') {
+          const data = {
+            items: [
+              'Page 1 — $2,500,000 paving contract',
+              'Page 1 — 5-mill fire tax renewal',
+            ],
+          }
+          return {
+            data: data as T,
+            rawText: JSON.stringify(data),
+            provider: 'openai',
+            model: 'gpt-6.3-astra',
+            providerFamily: 'openai',
+          }
+        }
+        const data = {
+          needsEscalation: true,
+          escalationReason: 'Check T2 in frontier.',
+          items: [
+            {
+              topicId: 'T1',
+              candidate: {
+                ...draft,
+                priorityScore: 72,
+                alertRecommended: false,
+                eventKind: 'notice',
+                proposedState: 'awaiting_record',
+              },
+              confidence: 0.95,
+            },
+          ],
+        }
+        return {
+          data: data as T,
+          rawText: JSON.stringify(data),
+          provider: 'openai',
+          model: 'gpt-6.3-astra',
+          providerFamily: 'openai',
+        }
+      },
+    }
+    const remapFrontierRunner = createMockRunner(
+      'openai',
+      'gpt-6.3-astra',
+      'openai',
+      () => ({
+        items: [],
+        topicAssignments: [{ matterKey: draft.matterKey, topicId: 'T2' }],
+        skippedTopics: [
+          {
+            topicId: 'T1',
+            topic: 'Page 1 — $2,500,000 paving contract',
+            reason: 'Attempting to remap bulk T1 draft to T2.',
+          },
+        ],
+      }),
+    )
+    const remapRes = await ingestArchivedDocument(
+      {
+        sourceDocumentId: longDoc.sourceDocumentId,
+        document: longDoc,
+        jobId: 'job_remap',
+        leaseToken: 'lease_remap',
+      },
+      {
+        writerClient: {
+          getDoc: async () => ({ document: longDoc }),
+          listMatters: async () => ({ matters: [] }),
+          submitCandidate: async () => ({
+            outcome: 'accepted',
+            matterId: 'mat_rm',
+            eventId: 'evt_rm',
+            reasons: [],
+          }),
+        },
+        reviewerClient: { attest: async () => ({ attestationId: 'att_rm' }) },
+        bulkRunner: remapBulkRunner,
+        frontierRunner: remapFrontierRunner,
+        reviewers: [reviewer],
+        harnessVersion: 'v3.0.0',
+      },
+    )
+    expect(remapRes.disposition.outcome).toBe('rejected')
+    expect(
+      remapRes.unresolvedEscalations.some((u) =>
+        u.reason.includes('has no matching frontier draft'),
+      ),
+    ).toBe(true)
+
+    // Batches without skips must still enforce topicId coverage (two distinct matterKeys both tagged T1 cannot satisfy T2)
+    const dupTopicIdNoSkipRunner: ModelRunner = {
+      provider: 'openai',
+      model: 'gpt-6.3-astra',
+      providerFamily: 'openai',
+      async runStructured<T>(request: StructuredModelRequest) {
+        if (request.schemaName === 'public_parish_decision_inventory') {
+          const data = {
+            items: [
+              'Page 1 — $2,500,000 paving contract',
+              'Page 1 — 5-mill fire tax renewal',
+            ],
+          }
+          return {
+            data: data as T,
+            rawText: JSON.stringify(data),
+            provider: 'openai',
+            model: 'gpt-6.3-astra',
+            providerFamily: 'openai',
+          }
+        }
+        const data = {
+          needsEscalation: false,
+          items: [
+            {
+              topicId: 'T1',
+              candidate: {
+                ...draft,
+                matterKey: 'orleans-council:paving-a',
+                slug: 'paving-a',
+                priorityScore: 72,
+                alertRecommended: false,
+                eventKind: 'notice',
+                proposedState: 'awaiting_record',
+              },
+              confidence: 0.95,
+            },
+            {
+              topicId: 'T1',
+              candidate: {
+                ...draft,
+                matterKey: 'orleans-council:paving-b',
+                slug: 'paving-b',
+                priorityScore: 72,
+                alertRecommended: false,
+                eventKind: 'notice',
+                proposedState: 'awaiting_record',
+              },
+              confidence: 0.95,
+            },
+          ],
+        }
+        return {
+          data: data as T,
+          rawText: JSON.stringify(data),
+          provider: 'openai',
+          model: 'gpt-6.3-astra',
+          providerFamily: 'openai',
+        }
+      },
+    }
+    const dupTopicIdRes = await ingestArchivedDocument(
+      {
+        sourceDocumentId: longDoc.sourceDocumentId,
+        document: longDoc,
+        jobId: 'job_dup_tid',
+        leaseToken: 'lease_dup_tid',
+      },
+      {
+        writerClient: {
+          getDoc: async () => ({ document: longDoc }),
+          listMatters: async () => ({ matters: [] }),
+          submitCandidate: async () => ({
+            outcome: 'accepted',
+            matterId: 'mat_dtid',
+            eventId: 'evt_dtid',
+            reasons: [],
+          }),
+        },
+        reviewerClient: { attest: async () => ({ attestationId: 'att_dtid' }) },
+        bulkRunner: dupTopicIdNoSkipRunner,
+        reviewers: [reviewer],
+        harnessVersion: 'v3.0.0',
+      },
+    )
+    expect(dupTopicIdRes.disposition.outcome).toBe('rejected')
+    expect(
+      dupTopicIdRes.unresolvedEscalations.some((u) =>
+        u.reason.includes('Incomplete draft batch: 1 drafted and 0 skipped of 2'),
+      ),
+    ).toBe(true)
   })
 })

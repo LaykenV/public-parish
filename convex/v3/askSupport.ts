@@ -838,23 +838,63 @@ export async function retrieveV3General(
     if (matters.length >= V3_MAX_RESULTS) break
   }
 
-  // Keep sourceDocuments archive fallback working in V3 mode just like V2.
+  // Keep sourceDocuments archive fallback working in V3 mode just like V2,
+  // including server-verified V3 documents stored with status === 'fetched'
+  // (such as archive-only records that were intentionally skipped for matter cards).
   const archivedDocs: Array<V3ArchivedRecord> = []
   if (directHits < 2 && parsed.terms.length > 0) {
-    const archivedRows = await ctx.db
-      .query('sourceDocuments')
-      .withSearchIndex('search_extractedText', (q) =>
-        q.search('extractedText', parsed.terms).eq('status', 'no_receipts'),
-      )
-      .take(V3_MAX_ARCHIVED_DOCS)
-    for (const [index, doc] of archivedRows.entries()) {
+    const [noReceiptRows, fetchedRows] = await Promise.all([
+      ctx.db
+        .query('sourceDocuments')
+        .withSearchIndex('search_extractedText', (q) =>
+          q.search('extractedText', parsed.terms).eq('status', 'no_receipts'),
+        )
+        .take(V3_MAX_ARCHIVED_DOCS),
+      ctx.db
+        .query('sourceDocuments')
+        .withSearchIndex('search_extractedText', (q) =>
+          q.search('extractedText', parsed.terms).eq('status', 'fetched'),
+        )
+        .take(V3_MAX_ARCHIVED_DOCS * 2),
+    ])
+    const seenDocIds = new Set<string>()
+    const candidateDocs: Array<{
+      doc: Doc<'sourceDocuments'>
+      metaJurisdiction?: JurisdictionSlug
+    }> = []
+    for (const doc of noReceiptRows) {
+      if (seenDocIds.has(doc._id)) continue
+      seenDocIds.add(doc._id)
+      candidateDocs.push({ doc })
+    }
+    for (const doc of fetchedRows) {
+      if (seenDocIds.has(doc._id)) continue
+      const meta = await ctx.db
+        .query('v3DocumentMeta')
+        .withIndex('by_sourceDocumentId', (q) =>
+          q.eq('sourceDocumentId', doc._id),
+        )
+        .unique()
+      if (
+        meta === null ||
+        (meta.provenance !== 'server_verified' &&
+          meta.provenance !== 'server_verified_ocr')
+      ) {
+        continue
+      }
+      seenDocIds.add(doc._id)
+      candidateDocs.push({ doc, metaJurisdiction: meta.jurisdictionSlug })
+    }
+    for (const { doc, metaJurisdiction } of candidateDocs) {
+      if (archivedDocs.length >= V3_MAX_ARCHIVED_DOCS) break
       const source = await ctx.db.get('sources', doc.sourceId)
-      if (scope !== undefined && source?.jurisdictionSlug !== scope) continue
+      const docJurisdiction = source?.jurisdictionSlug ?? metaJurisdiction
+      if (scope !== undefined && docJurisdiction !== scope) continue
       if (containsPaymentDetails(doc.extractedText)) continue
       const excerpt = archivedExcerpt(doc.extractedText, parsed.terms)
       if (containsPaymentDetails(excerpt)) continue
       archivedDocs.push({
-        key: `archive:${index + 1}`,
+        key: `archive:${archivedDocs.length + 1}`,
         title: doc.title,
         sourceName:
           sourceNameForDocument(source, doc) || 'Louisiana public record',
