@@ -1,0 +1,23 @@
+services:
+  newsroom-writer:
+    group_add:
+      - "${CODEX_HOST_GID:?Set to the host user primary group ID}"
+    environment:
+      BULK_MODEL_ID: gpt-6.3-astra
+      OPENROUTER_API_KEY: ""
+      FRONTIER_PROVIDER: codex
+      NEWSROOM_CODEX_SOCKET: /run/newsroom-codex/codex.sock
+      FIRECRAWL_LOCAL_URL: unix:///run/newsroom-firecrawl/scrape.sock
+    volumes:
+      - type: bind
+        source: ${XDG_RUNTIME_DIR:?Run as the Dell user}/public-parish-dev-codex
+        target: /run/newsroom-codex
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${XDG_RUNTIME_DIR:?Run as the Dell user}/public-parish-firecrawl
+        target: /run/newsroom-firecrawl
+        read_only: true
+        bind:
+          create_host_path: false

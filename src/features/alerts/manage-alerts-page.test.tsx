@@ -1,3 +1,4 @@
+import { getFunctionName } from 'convex/server'
 import type { ComponentProps } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -93,9 +94,16 @@ test('a question remains editable without a public page or tracker lookup', () =
 })
 
 test('a legacy following link still selects only its parish and tracker', () => {
-  query.mockReturnValueOnce([
-    { slug: tracker.targetKey, title: 'Utility bills' },
-  ])
+  query.mockImplementation((ref: unknown) => {
+    const name = getFunctionName(ref as never)
+    if (name === 'v3/public:getCutoverConfig') {
+      return { readerMode: 'v2', alertsMode: 'paused', updatedAt: 0 }
+    }
+    if (name === 'trackers:featured') {
+      return [{ slug: tracker.targetKey, title: 'Utility bills' }]
+    }
+    return undefined
+  })
   const html = renderToStaticMarkup(
     <FollowingPage place="orleans-parish" tracker={tracker.targetKey} />,
   )
@@ -123,16 +131,24 @@ test('opening an unsubscribe link explains its scope without stopping email', ()
 test.each([false, true, undefined])(
   'a released feed describes the current sender permission (%s)',
   (live) => {
-    query
-      .mockReturnValueOnce([])
-      .mockReturnValueOnce({
-        hasQuestions: true,
-        cells: [],
-        places: [],
-        trackers: [],
-        sources: [],
-      })
-      .mockReturnValueOnce(live)
+    query.mockImplementation((ref: unknown) => {
+      const name = getFunctionName(ref as never)
+      if (name === 'v3/public:getCutoverConfig') {
+        return { readerMode: 'v2', alertsMode: 'paused', updatedAt: 0 }
+      }
+      if (name === 'trackers:featured') return []
+      if (name === 'receipts/public:overview') {
+        return {
+          hasQuestions: true,
+          cells: [],
+          places: [],
+          trackers: [],
+          sources: [],
+        }
+      }
+      if (name === 'email/matterPublic:alertsEnabled') return live
+      return undefined
+    })
     const html = renderToStaticMarkup(
       <FollowingPage place={undefined} tracker={undefined} />,
     )

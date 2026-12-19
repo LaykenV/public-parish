@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { useQueries } from 'convex/react'
+import { useQueries, useQuery } from 'convex/react'
 import { useMemo, useState } from 'react'
 import { api } from '../../../convex/_generated/api'
 import type {
@@ -16,6 +16,7 @@ import type { PublicReceipt } from '../../lib/types'
 import { CATEGORY_LABELS, PLACE_LABELS } from '../../lib/labels'
 import { useTopicFeed, PAGE_SIZE } from './use-topic-feed'
 import { useHomeFilters } from './use-home-filters'
+import { V3Feed } from '../v3/v3-feed'
 
 type Filters = { place?: JurisdictionSlug; topics: Array<ReceiptCategory> }
 export function HomePage({
@@ -33,9 +34,17 @@ export function HomePage({
   return (
     <>
       {place && <h1 className="sr-only">{PLACE_LABELS[place]}</h1>}
-      <Feed key={[place, ...topics].join(',')} place={place} topics={topics} />
+      <FeedSwitch place={place} topics={topics} />
     </>
   )
+}
+function FeedSwitch({ place, topics }: Filters) {
+  const cutover = useQuery(api.v3.public.getCutoverConfig)
+  const key = [place, ...topics].join(',')
+  if (cutover?.readerMode === 'v3') {
+    return <V3Feed key={key} place={place} topics={topics} />
+  }
+  return <Feed key={key} place={place} topics={topics} />
 }
 function Saved() {
   const saved = useBookmarks()

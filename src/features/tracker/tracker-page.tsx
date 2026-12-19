@@ -8,10 +8,13 @@ import { EntryPlaceholders, ReceiptEntry } from '../../components/receipt-entry'
 import { PageTitle } from '../../components/section'
 import { TrackerArt } from '../../components/tracker-art'
 import { trackerDisplay } from '../../../convex/trackerStats'
+import { formatCalendarDay, isCalendarDay } from '../../lib/chicago-day'
 import { useChicagoDay } from '../../lib/use-chicago-day'
 import { PLACE_LABELS } from '../../lib/labels'
 import type { PublicReceipt, Tracker } from '../../lib/types'
 import { useAsk } from '../ask/ask-provider'
+import { MatterCard, getMatterStatusDisplay } from '../v3/matter-card'
+import type { V3MatterSummary } from '../v3/v3-types'
 import { trackerName } from './tracker-name'
 
 export function TrackerPage({
@@ -21,11 +24,18 @@ export function TrackerPage({
   slug: string
   initial: Tracker | null | undefined
 }) {
+  const cutover = useQuery(api.v3.public.getCutoverConfig)
+  const isV3 = cutover?.readerMode === 'v3'
   const live = useQuery(api.trackers.bySlug, { slug })
   const tracker = live === undefined ? initial : live
-  const receipts = useQuery(api.receipts.public.byTracker, {
-    trackerSlug: slug,
-  })
+  const receipts = useQuery(
+    api.receipts.public.byTracker,
+    isV3 ? 'skip' : { trackerSlug: slug },
+  )
+  const matters = useQuery(
+    api.v3.public.listMattersByTracker,
+    isV3 ? { trackerSlug: slug } : 'skip',
+  )
   const today = useChicagoDay()
   const { openAsk } = useAsk()
   const [signup, setSignup] = useState(false)
@@ -44,18 +54,47 @@ export function TrackerPage({
       <>
         <PageTitle>Tracker not found</PageTitle>
         <p className="lede mt-4">
-          <Link to="/">Browse Louisiana receipts</Link>
+          <Link to="/">
+            {isV3 ? 'Browse Louisiana updates' : 'Browse Louisiana receipts'}
+          </Link>
         </p>
       </>
     )
   }
   const { statusLabel, next } = trackerDisplay(receipts ?? [], today)
+  const nextV3 = isV3
+    ? (matters ?? [])
+        .filter(
+          (matter): matter is V3MatterSummary & { scheduledDay: string } =>
+            matter.state === 'upcoming' &&
+            isCalendarDay(matter.scheduledDay) &&
+            matter.scheduledDay >= today,
+        )
+        .sort((a, b) => a.scheduledDay.localeCompare(b.scheduledDay))
+        .at(0)
+    : undefined
+  const v3StatusLabel =
+    matters === undefined
+      ? 'Tracker'
+      : matters.length === 0
+        ? 'No updates yet'
+        : getMatterStatusDisplay({
+            state: matters[0].state,
+            scheduledDay: matters[0].scheduledDay,
+            today,
+          }).label
   const archived = tracker.archivedAt !== undefined
   return (
     <article>
       <p className="mb-2 text-[15px] font-medium text-ink-soft">
         {PLACE_LABELS[tracker.jurisdictionSlug]} ·{' '}
-        {archived ? 'Archived' : receipts ? statusLabel : 'Tracker'}
+        {archived
+          ? 'Archived'
+          : isV3
+            ? v3StatusLabel
+            : receipts
+              ? statusLabel
+              : 'Tracker'}
       </p>
       <PageTitle>{trackerName(tracker)}</PageTitle>
       <TrackerArt
@@ -68,13 +107,19 @@ export function TrackerPage({
         slug={tracker.slug}
       />
       <p className="reading mt-5 text-pretty">{tracker.summaryPlainEnglish}</p>
-      {!archived && next ? (
+      {!archived && (isV3 ? nextV3 : next) ? (
         <div className="mt-4">
           <h2 className="text-base font-bold">What’s next</h2>
           <p className="reading mt-1">
-            <Link to="/receipt/$slug" params={{ slug: next.receipt.slug }}>
-              {next.deadline.text}
-            </Link>
+            {isV3 && nextV3 ? (
+              <Link to="/matter/$slug" params={{ slug: nextV3.slug }}>
+                {formatCalendarDay(nextV3.scheduledDay)} · {nextV3.title}
+              </Link>
+            ) : next ? (
+              <Link to="/receipt/$slug" params={{ slug: next.receipt.slug }}>
+                {next.deadline.text}
+              </Link>
+            ) : null}
           </p>
         </div>
       ) : null}
@@ -112,8 +157,48 @@ export function TrackerPage({
           targets={[{ targetType: 'tracker', targetKey: tracker.slug }]}
         />
       </section>
-      <TrackerReceipts tracker={tracker} receipts={receipts} />
+      {isV3 ? (
+        <TrackerMatters matters={matters} today={today} />
+      ) : (
+        <TrackerReceipts tracker={tracker} receipts={receipts} />
+      )}
     </article>
+  )
+}
+
+function TrackerMatters({
+  matters,
+  today,
+}: {
+  matters?: ReadonlyArray<V3MatterSummary>
+  today: string
+}) {
+  return (
+    <section className="mt-9">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-5 gap-y-1 border-b border-line pb-3">
+        <h2 className="title-section">Latest updates</h2>
+        {matters && matters.length > 0 ? (
+          <p className="text-[15px] font-medium text-ink-soft">
+            {matters.length} {matters.length === 1 ? 'update' : 'updates'}
+          </p>
+        ) : null}
+      </div>
+      {matters === undefined ? (
+        <EntryPlaceholders className="grid gap-4" count={3} />
+      ) : matters.length === 0 ? (
+        <p className="reading mt-5 text-ink-soft">
+          No updates for this story yet.
+        </p>
+      ) : (
+        <ol>
+          {matters.map((matter) => (
+            <li key={matter._id}>
+              <MatterCard matter={matter} today={today} />
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
   )
 }
 

@@ -13,9 +13,11 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as SplatRouteImport } from './routes/$'
 import { Route as AboutRouteImport } from './routes/about'
 import { Route as AskRouteImport } from './routes/ask'
+import { Route as AwaitingRouteImport } from './routes/awaiting'
 import { Route as FollowingRouteImport } from './routes/following'
 import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as StudioRouteImport } from './routes/studio'
+import { Route as MatterSlugRouteImport } from './routes/matter.$slug'
 import { Route as ReceiptSlugRouteImport } from './routes/receipt.$slug'
 import { Route as TrackerSlugRouteImport } from './routes/tracker.$slug'
 import { Route as EmailManageTokenRouteImport } from './routes/email.manage.$token'
@@ -41,6 +43,11 @@ const AskRoute = AskRouteImport.update({
   path: '/ask',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AwaitingRoute = AwaitingRouteImport.update({
+  id: '/awaiting',
+  path: '/awaiting',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const FollowingRoute = FollowingRouteImport.update({
   id: '/following',
   path: '/following',
@@ -54,6 +61,11 @@ const PrivacyRoute = PrivacyRouteImport.update({
 const StudioRoute = StudioRouteImport.update({
   id: '/studio',
   path: '/studio',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MatterSlugRoute = MatterSlugRouteImport.update({
+  id: '/matter/$slug',
+  path: '/matter/$slug',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ReceiptSlugRoute = ReceiptSlugRouteImport.update({
@@ -82,9 +94,11 @@ export interface FileRoutesByFullPath {
   '/$': typeof SplatRoute
   '/about': typeof AboutRoute
   '/ask': typeof AskRoute
+  '/awaiting': typeof AwaitingRoute
   '/following': typeof FollowingRoute
   '/privacy': typeof PrivacyRoute
   '/studio': typeof StudioRoute
+  '/matter/$slug': typeof MatterSlugRoute
   '/receipt/$slug': typeof ReceiptSlugRoute
   '/tracker/$slug': typeof TrackerSlugRoute
   '/email/manage/$token': typeof EmailManageTokenRoute
@@ -95,9 +109,11 @@ export interface FileRoutesByTo {
   '/$': typeof SplatRoute
   '/about': typeof AboutRoute
   '/ask': typeof AskRoute
+  '/awaiting': typeof AwaitingRoute
   '/following': typeof FollowingRoute
   '/privacy': typeof PrivacyRoute
   '/studio': typeof StudioRoute
+  '/matter/$slug': typeof MatterSlugRoute
   '/receipt/$slug': typeof ReceiptSlugRoute
   '/tracker/$slug': typeof TrackerSlugRoute
   '/email/manage/$token': typeof EmailManageTokenRoute
@@ -109,9 +125,11 @@ export interface FileRoutesById {
   '/$': typeof SplatRoute
   '/about': typeof AboutRoute
   '/ask': typeof AskRoute
+  '/awaiting': typeof AwaitingRoute
   '/following': typeof FollowingRoute
   '/privacy': typeof PrivacyRoute
   '/studio': typeof StudioRoute
+  '/matter/$slug': typeof MatterSlugRoute
   '/receipt/$slug': typeof ReceiptSlugRoute
   '/tracker/$slug': typeof TrackerSlugRoute
   '/email/manage/$token': typeof EmailManageTokenRoute
@@ -124,9 +142,11 @@ export interface FileRouteTypes {
     | '/$'
     | '/about'
     | '/ask'
+    | '/awaiting'
     | '/following'
     | '/privacy'
     | '/studio'
+    | '/matter/$slug'
     | '/receipt/$slug'
     | '/tracker/$slug'
     | '/email/manage/$token'
@@ -137,9 +157,11 @@ export interface FileRouteTypes {
     | '/$'
     | '/about'
     | '/ask'
+    | '/awaiting'
     | '/following'
     | '/privacy'
     | '/studio'
+    | '/matter/$slug'
     | '/receipt/$slug'
     | '/tracker/$slug'
     | '/email/manage/$token'
@@ -150,9 +172,11 @@ export interface FileRouteTypes {
     | '/$'
     | '/about'
     | '/ask'
+    | '/awaiting'
     | '/following'
     | '/privacy'
     | '/studio'
+    | '/matter/$slug'
     | '/receipt/$slug'
     | '/tracker/$slug'
     | '/email/manage/$token'
@@ -164,9 +188,11 @@ export interface RootRouteChildren {
   SplatRoute: typeof SplatRoute
   AboutRoute: typeof AboutRoute
   AskRoute: typeof AskRoute
+  AwaitingRoute: typeof AwaitingRoute
   FollowingRoute: typeof FollowingRoute
   PrivacyRoute: typeof PrivacyRoute
   StudioRoute: typeof StudioRoute
+  MatterSlugRoute: typeof MatterSlugRoute
   ReceiptSlugRoute: typeof ReceiptSlugRoute
   TrackerSlugRoute: typeof TrackerSlugRoute
   EmailManageTokenRoute: typeof EmailManageTokenRoute
@@ -203,6 +229,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AskRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/awaiting': {
+      id: '/awaiting'
+      path: '/awaiting'
+      fullPath: '/awaiting'
+      preLoaderRoute: typeof AwaitingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/following': {
       id: '/following'
       path: '/following'
@@ -222,6 +255,13 @@ declare module '@tanstack/react-router' {
       path: '/studio'
       fullPath: '/studio'
       preLoaderRoute: typeof StudioRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/matter/$slug': {
+      id: '/matter/$slug'
+      path: '/matter/$slug'
+      fullPath: '/matter/$slug'
+      preLoaderRoute: typeof MatterSlugRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/receipt/$slug': {
@@ -260,9 +300,11 @@ const rootRouteChildren: RootRouteChildren = {
   SplatRoute: SplatRoute,
   AboutRoute: AboutRoute,
   AskRoute: AskRoute,
+  AwaitingRoute: AwaitingRoute,
   FollowingRoute: FollowingRoute,
   PrivacyRoute: PrivacyRoute,
   StudioRoute: StudioRoute,
+  MatterSlugRoute: MatterSlugRoute,
   ReceiptSlugRoute: ReceiptSlugRoute,
   TrackerSlugRoute: TrackerSlugRoute,
   EmailManageTokenRoute: EmailManageTokenRoute,

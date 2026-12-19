@@ -15,12 +15,34 @@ import { plainQuote } from '../receipt/plain-quote'
 import { receiptStartersFor } from '../receipt/receipt-starters'
 import { trackerName } from '../tracker/tracker-name'
 import { askTarget, scopeKey } from './conversation'
-import type { Conversation, Focus, Turn } from './conversation'
+import type { Focus, Turn } from './conversation'
 import type { AskOptions } from './ask-provider'
 import { BACKGROUND_NOTE, MAX_QUESTION, canAsk } from './prefill'
 import { STARTERS } from './starters'
 import { readAskViewport } from './viewport'
 import './ask.css'
+
+type AskFocus = Focus & { isMatter?: boolean }
+type AskTurn = Omit<Turn, 'focus'> & { focus?: AskFocus }
+type AskConversation = {
+  draft: string
+  turns: AskTurn[]
+  focus?: AskFocus
+}
+
+function isMatterCitationUrl(url: string): boolean {
+  if (url.startsWith('/matter/')) return true
+  try {
+    return new URL(url).pathname.startsWith('/matter/')
+  } catch {
+    return false
+  }
+}
+
+function askScopeKey(options: AskOptions): string {
+  if (options.matterSlug) return 'matter:' + options.matterSlug
+  return scopeKey(options)
+}
 
 function Answer({
   result,
@@ -30,7 +52,7 @@ function Answer({
 }: {
   result: AskResult
   onToggle: () => void
-  follow?: (focus: Focus) => void
+  follow?: (focus: AskFocus) => void
   close?: () => void
 }) {
   const today = useChicagoDay()
@@ -42,45 +64,83 @@ function Answer({
       )}
       {result.citations.length > 0 && (
         <div className="ask-proof">
-          {result.citations.map(({ slug, headline, quote, pdfUrl }, index) => (
-            <details onToggle={onToggle} key={(slug || pdfUrl) + index}>
-              <summary>
-                <Icon name="file" />
-                <span>{headline}</span>
-                <Icon name="down" />
-              </summary>
-              {quote && <blockquote>“{plainQuote(quote)}”</blockquote>}
-              <div className="ask-links">
-                {slug && (
-                  <Link to="/receipt/$slug" params={{ slug }} onClick={close}>
-                    Read receipt
-                  </Link>
-                )}
-                <ExternalLink href={pdfUrl}>
-                  Official record
-                  <Icon name="arrow" />
-                </ExternalLink>
-                {slug && (
-                  <Link
-                    to="/receipt/$slug"
-                    params={{ slug }}
-                    hash="correction"
-                    onClick={close}
-                  >
-                    Report an error
-                  </Link>
-                )}
-                {slug && follow && (
-                  <button
-                    type="button"
-                    onClick={() => follow({ slug, headline })}
-                  >
-                    Ask about this receipt
-                  </button>
-                )}
-              </div>
-            </details>
-          ))}
+          {result.citations.map(
+            (
+              { slug, headline, quote, pdfUrl, receiptUrl, locator },
+              index,
+            ) => {
+              const isMatter = isMatterCitationUrl(receiptUrl)
+              const cleanLocator =
+                locator && locator.trim().toLowerCase() !== 'not stated'
+                  ? locator.trim()
+                  : null
+              return (
+                <details onToggle={onToggle} key={(slug || pdfUrl) + index}>
+                  <summary>
+                    <Icon name="file" />
+                    <span>{headline}</span>
+                    <Icon name="down" />
+                  </summary>
+                  {quote && <blockquote>“{plainQuote(quote)}”</blockquote>}
+                  {cleanLocator && <p className="ask-note">{cleanLocator}</p>}
+                  <div className="ask-links">
+                    {slug &&
+                      (isMatter ? (
+                        <Link
+                          to="/matter/$slug"
+                          params={{ slug }}
+                          onClick={close}
+                        >
+                          Read matter
+                        </Link>
+                      ) : (
+                        <Link
+                          to="/receipt/$slug"
+                          params={{ slug }}
+                          onClick={close}
+                        >
+                          Read receipt
+                        </Link>
+                      ))}
+                    <ExternalLink href={pdfUrl}>
+                      Official record
+                      <Icon name="arrow" />
+                    </ExternalLink>
+                    {slug &&
+                      (isMatter ? (
+                        <Link
+                          to="/matter/$slug"
+                          params={{ slug }}
+                          hash="correction"
+                          onClick={close}
+                        >
+                          Report an error
+                        </Link>
+                      ) : (
+                        <Link
+                          to="/receipt/$slug"
+                          params={{ slug }}
+                          hash="correction"
+                          onClick={close}
+                        >
+                          Report an error
+                        </Link>
+                      ))}
+                    {slug && follow && (
+                      <button
+                        type="button"
+                        onClick={() => follow({ slug, headline, isMatter })}
+                      >
+                        {isMatter
+                          ? 'Ask about this record'
+                          : 'Ask about this receipt'}
+                      </button>
+                    )}
+                  </div>
+                </details>
+              )
+            },
+          )}
         </div>
       )}
     </>
@@ -88,6 +148,10 @@ function Answer({
 }
 
 function useScopeDetails(scope: AskOptions, open: boolean) {
+  const matterDetail = useQuery(
+    api.v3.public.getMatterBySlug,
+    open && scope.matterSlug ? { slug: scope.matterSlug } : 'skip',
+  )
   const receipt = useQuery(
     api.receipts.public.bySlug,
     open && scope.receiptSlug ? { slug: scope.receiptSlug } : 'skip',
@@ -96,6 +160,15 @@ function useScopeDetails(scope: AskOptions, open: boolean) {
     api.trackers.bySlug,
     open && scope.trackerSlug ? { slug: scope.trackerSlug } : 'skip',
   )
+  if (scope.matterSlug) {
+    return {
+      title: matterDetail?.matter.title ?? 'This record',
+      heading: 'Ask about this record',
+      starters: receiptStartersFor(
+        matterDetail?.matter ?? { category: 'other' },
+      ),
+    }
+  }
   if (scope.receiptSlug) {
     return {
       title: receipt?.headline ?? 'This receipt',
@@ -135,7 +208,7 @@ function useScopeDetails(scope: AskOptions, open: boolean) {
   }
 }
 
-const empty: Conversation = { draft: '', turns: [] }
+const empty: AskConversation = { draft: '', turns: [] }
 
 export function AskChat({
   options,
@@ -154,10 +227,10 @@ export function AskChat({
 }) {
   const [cleared, setCleared] = useState<AskOptions>()
   const scope = options === cleared ? {} : options
-  const key = scopeKey(scope)
-  const [threads, setThreads] = useState<Partial<Record<string, Conversation>>>(
-    {},
-  )
+  const key = askScopeKey(scope)
+  const [threads, setThreads] = useState<
+    Partial<Record<string, AskConversation>>
+  >({})
   const { turns, draft, focus } = threads[key] ?? empty
   const last = turns.at(-1)
   const pending = !!last && !last.result && !last.error
@@ -175,23 +248,23 @@ export function AskChat({
 
   // Capture the scope at send time. A reader may visit a second record
   // before the first answer arrives, or type the next question meanwhile.
-  function update(change: (thread: Conversation) => Conversation) {
+  function update(change: (thread: AskConversation) => AskConversation) {
     setThreads((previous) => ({
       ...previous,
       [key]: change(previous[key] ?? empty),
     }))
   }
-  async function send(text: string, retry?: Turn) {
+  async function send(text: string, retry?: AskTurn) {
     const question = text.trim()
     if (!canAsk(question) || busy.current.has(key)) return
     busy.current.add(key)
-    const turn: Turn = { question, focus: retry ? retry.focus : focus }
+    const turn: AskTurn = { question, focus: retry ? retry.focus : focus }
     update((thread) => ({
       ...thread,
       draft: !retry && thread.draft.trim() === question ? '' : thread.draft,
       turns: [...(retry ? thread.turns.slice(0, -1) : thread.turns), turn],
     }))
-    function finish(value: Partial<Turn>) {
+    function finish(value: Partial<AskTurn>) {
       update((thread) => ({
         ...thread,
         turns: thread.turns.map((t) =>
@@ -200,13 +273,22 @@ export function AskChat({
       }))
     }
     try {
-      const target = askTarget(scope, turn.focus)
       const args = { question, browserToken: browserToken() }
-      const result = target.receiptSlug
-        ? await askReceipt({ ...args, receiptSlug: target.receiptSlug })
-        : target.trackerSlug
-          ? await askTracker({ ...args, trackerSlug: target.trackerSlug })
-          : await ask({ ...args, jurisdictionSlug: target.jurisdictionSlug })
+      let result: AskResult
+      if (turn.focus?.slug) {
+        result = turn.focus.isMatter
+          ? await ask({ ...args, matterSlug: turn.focus.slug })
+          : await askReceipt({ ...args, receiptSlug: turn.focus.slug })
+      } else if (scope.matterSlug) {
+        result = await ask({ ...args, matterSlug: scope.matterSlug })
+      } else {
+        const target = askTarget(scope)
+        result = target.receiptSlug
+          ? await askReceipt({ ...args, receiptSlug: target.receiptSlug })
+          : target.trackerSlug
+            ? await askTracker({ ...args, trackerSlug: target.trackerSlug })
+            : await ask({ ...args, jurisdictionSlug: target.jurisdictionSlug })
+      }
       finish({ result })
     } catch (error) {
       finish({
@@ -394,8 +476,8 @@ export function AskChat({
     measure()
   }, [last, open, key])
 
-  function follow(receiptFocus: Focus) {
-    update((thread) => ({ ...thread, focus: receiptFocus }))
+  function follow(recordFocus: AskFocus) {
+    update((thread) => ({ ...thread, focus: recordFocus }))
     input.current?.focus({ preventScroll: true })
   }
   function removeScope() {
@@ -456,7 +538,7 @@ export function AskChat({
           <div className="ask-welcome">
             <h1>{heading}</h1>
             <p>
-              {scope.receiptSlug || scope.trackerSlug
+              {scope.matterSlug || scope.receiptSlug || scope.trackerSlug
                 ? title
                 : 'Check a bill, a budget or a tax break against the official records.'}
             </p>
@@ -484,7 +566,7 @@ export function AskChat({
               <Answer
                 result={turn.result}
                 onToggle={measure}
-                follow={scope.receiptSlug ? undefined : follow}
+                follow={scope.matterSlug || scope.receiptSlug ? undefined : follow}
                 close={clearPlace ? undefined : close}
               />
             ) : turn.error ? (
@@ -536,7 +618,7 @@ export function AskChat({
               className="ask-scope"
               onClick={removeScope}
               aria-label={
-                focus ? 'Remove follow-up receipt' : 'Ask all of Louisiana'
+                focus ? 'Remove follow-up record' : 'Ask all of Louisiana'
               }
               title={focus?.headline ?? title}
             >
@@ -544,6 +626,7 @@ export function AskChat({
                 name={
                   scope.place &&
                   !focus &&
+                  !scope.matterSlug &&
                   !scope.receiptSlug &&
                   !scope.trackerSlug
                     ? 'pin'
@@ -562,7 +645,7 @@ export function AskChat({
               value={draft}
               aria-label="Your question"
               placeholder={
-                focus || scope.receiptSlug
+                focus || scope.matterSlug || scope.receiptSlug
                   ? 'Ask about this record…'
                   : scope.trackerSlug
                     ? 'Ask about this story…'

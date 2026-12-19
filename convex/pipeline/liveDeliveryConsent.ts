@@ -3,6 +3,7 @@ import { isCalendarDay } from '../../src/lib/chicago-day'
 import type { Doc, Id } from '../_generated/dataModel'
 import type { MutationCtx } from '../_generated/server'
 import { agentmail } from '../email/agentmail'
+import { weekKeyFor } from '../email/alertRuns'
 import { mapReceiptDeliveries } from './delivery'
 import type {
   DeliveryRecord,
@@ -223,6 +224,33 @@ async function history(
       continue
     }
     if (row.kind !== 'instant_alert' && row.kind !== 'weekly_roundup') continue
+    if (
+      row.kind === 'instant_alert' &&
+      row.receiptIds.length === 0 &&
+      row.idempotencyKey.startsWith('v3:instant:')
+    ) {
+      continue
+    }
+    const weeklyPrefix = 'weekly:' + subscriberId + ':'
+    if (
+      row.kind === 'weekly_roundup' &&
+      row.receiptIds.length === 0 &&
+      row.idempotencyKey.startsWith(weeklyPrefix)
+    ) {
+      const weekKey = row.idempotencyKey.slice(weeklyPrefix.length)
+      if (
+        !isCalendarDay(weekKey) ||
+        new Date(weekKey).getUTCDay() !== 1 ||
+        weekKey > weekKeyFor(row.createdAt)
+      )
+        return null
+      delivered.push({
+        timing: 'weekly',
+        weekKey,
+        units: [{ eventKey: 'v3:' + row._id, revision: 'v3:' + row._id }],
+      })
+      continue
+    }
     const old = legacyDeliveryRecord(row)
     if (!old) return null
     const linkedReceiptIds: Id<'receipts'>[] = []

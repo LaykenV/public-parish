@@ -3,6 +3,7 @@ import { expect, test, vi } from 'vitest'
 
 import { locateQuote } from '../receipts/locators'
 import { extractPdfText } from '../sources/pdfText'
+import { readOfficialPdf } from '../v3/archiveFetch'
 import {
   assembleEvidence,
   createOcrArchive,
@@ -163,6 +164,32 @@ test('only isolated blank council extracts with an earlier agenda item can be ar
   }
 })
 
+test('V3 checks sparse pages for scanned slides and keeps short readable votes', async () => {
+  const report = { text: 'The board heard the executive director report. '.repeat(6) }
+  const slide = packet([report, { text: '2 | Page', image: true }, report, report])
+  expect(await extractPdfText(slide)).toMatchObject({
+    truncated: false, needsOcrFallback: false, emptyPages: 1,
+  })
+  await expect(readOfficialPdf(slide, 'test-board', options.title)).rejects.toThrow(
+    'Incomplete PDF',
+  )
+
+  const vote = packet([report, { text: 'Motion passed 4 to 1.' }, report, report])
+  const archive = await readOfficialPdf(vote, 'test-board', options.title)
+  expect(locateQuote('Motion passed 4 to 1.', archive)).toBe('Page 2')
+  expect(archive).toContain('[[Page 4]]')
+})
+
+test('V3 holds a packet with an unreadable scanned attachment past page 20', async () => {
+  const pages = Array.from({ length: 20 }, () => ({
+    text: 'Council approved the public works agreement. '.repeat(4),
+  }))
+  const bytes = packet([...pages, { text: 'Exhibit A', image: 'full' }])
+  await expect(readOfficialPdf(bytes, 'test-board', options.title)).rejects.toThrow(
+    'Incomplete PDF',
+  )
+})
+
 test('reads past page 20 and 80,000 characters, including a vote on the next page', async () => {
   const input = Array.from({ length: 43 }, (_, i) => ({
     text:
@@ -180,6 +207,10 @@ test('reads past page 20 and 80,000 characters, including a vote on the next pag
   const legacy = await extractPdfText(bytes)
   expect(legacy.truncated).toBe(true)
   expect(legacy.text).not.toContain('M-26-500')
+  const archive = await readOfficialPdf(bytes, 'orleans-parish', options.title)
+  expect(locateQuote('M-26-500', archive)).toBe('Page 34')
+  expect(locateQuote('YEAS: 5 NAYS: 0\n59. MOTION', archive)).toBe('Page 35')
+  expect(archive).toContain('[[Page 43]]')
   const r = await readPacket(bytes, {
     ...options,
     sourceSlug: 'orleans-parish',

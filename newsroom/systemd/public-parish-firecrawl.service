@@ -1,0 +1,11 @@
+[Unit]
+Description=Public Parish Firecrawl Local (dev)
+[Service]
+Environment=FIRECRAWL_CLOUD=off
+UnsetEnvironment=FIRECRAWL_API_KEY FIRECRAWL_LOCAL_ALLOW_PRIVATE FIRECRAWL_LOCAL_TOKEN
+ExecStart=%h/.cargo/bin/firecrawl-local serve --host 127.0.0.1 --port 3002
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+[Install]
+WantedBy=default.target

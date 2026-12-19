@@ -183,6 +183,20 @@ import type * as trackerLifecycle from "../trackerLifecycle.js";
 import type * as trackerLinks from "../trackerLinks.js";
 import type * as trackerStats from "../trackerStats.js";
 import type * as trackers from "../trackers.js";
+import type * as v3_alerts from "../v3/alerts.js";
+import type * as v3_archiveFetch from "../v3/archiveFetch.js";
+import type * as v3_askSupport from "../v3/askSupport.js";
+import type * as v3_gate from "../v3/gate.js";
+import type * as v3_hash from "../v3/hash.js";
+import type * as v3_httpApi from "../v3/httpApi.js";
+import type * as v3_poll from "../v3/poll.js";
+import type * as v3_public from "../v3/public.js";
+import type * as v3_queue from "../v3/queue.js";
+import type * as v3_quoteMoney from "../v3/quoteMoney.js";
+import type * as v3_recordText from "../v3/recordText.js";
+import type * as v3_time from "../v3/time.js";
+import type * as v3_validators from "../v3/validators.js";
+import type * as v3_watchers from "../v3/watchers.js";
 import type * as validators from "../validators.js";
 
 import type {
@@ -367,6 +381,20 @@ declare const fullApi: ApiFromModules<{
   trackerLinks: typeof trackerLinks;
   trackerStats: typeof trackerStats;
   trackers: typeof trackers;
+  "v3/alerts": typeof v3_alerts;
+  "v3/archiveFetch": typeof v3_archiveFetch;
+  "v3/askSupport": typeof v3_askSupport;
+  "v3/gate": typeof v3_gate;
+  "v3/hash": typeof v3_hash;
+  "v3/httpApi": typeof v3_httpApi;
+  "v3/poll": typeof v3_poll;
+  "v3/public": typeof v3_public;
+  "v3/queue": typeof v3_queue;
+  "v3/quoteMoney": typeof v3_quoteMoney;
+  "v3/recordText": typeof v3_recordText;
+  "v3/time": typeof v3_time;
+  "v3/validators": typeof v3_validators;
+  "v3/watchers": typeof v3_watchers;
   validators: typeof validators;
 }>;
 

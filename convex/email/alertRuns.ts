@@ -32,6 +32,10 @@ async function runAlerts(
     continuation?: number
   } = {},
 ): Promise<Infer<typeof sendResult>> {
+  // Skip legacy V1/V2 alert dispatch while V3 reader cutover is active.
+  if (await ctx.runQuery(internal.v3.alerts.isV3ReaderActive, {})) {
+    return { sent: 0, skipped: 0 }
+  }
   const now = options.now ?? Date.now()
   const weekKey = options.weekKey ?? weekKeyFor(now)
   let phase: PlanPhase = options.phase ?? 'targeted'

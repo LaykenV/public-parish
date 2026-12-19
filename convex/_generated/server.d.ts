@@ -60,6 +60,10 @@ type Env = {
   readonly PUBLIC_SITE_URL: string | undefined;
   readonly SOURCE_MONITORING_ENABLED: string | undefined;
   readonly STUDIO_API_KEY: string | undefined;
+  readonly V3_NEWSROOM_TOKEN: string | undefined;
+  readonly V3_POLL_MAX_BODIES: string | undefined;
+  readonly V3_POLL_MAX_DOCS_PER_BODY: string | undefined;
+  readonly V3_REVIEWER_TOKEN: string | undefined;
 };
 
 /**

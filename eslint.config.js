@@ -28,6 +28,9 @@ export default [
       'prettier.config.js',
       'convex/_generated/**',
       'src/routeTree.gen.ts',
+      'newsroom/dist/**',
+      'newsroom/vitest.config.ts',
+      'research/private/**',
     ],
   },
 ]

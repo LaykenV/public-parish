@@ -109,4 +109,50 @@ crons.interval(
   {},
 )
 
+// Public Parish V3 bounded queue & overdue-matter sweeps.
+crons.interval(
+  'v3 promote delayed jobs',
+  { minutes: 2 },
+  internal.v3.queue.promoteDelayedJobs,
+  {},
+)
+crons.interval(
+  'v3 reclaim expired leases',
+  { minutes: 5 },
+  internal.v3.queue.reclaimExpiredLeases,
+  {},
+)
+crons.interval(
+  'v3 sweep overdue matters',
+  { minutes: 15 },
+  internal.v3.watchers.sweepOverdueMattersCron,
+  {},
+)
+crons.interval(
+  'v3 instant alerts',
+  { minutes: 15 },
+  internal.v3.alerts.dispatchV3Alerts,
+  { cadence: 'instant' },
+)
+// Mondays at 14:00 UTC: 8 a.m. Central in winter, 9 a.m. in summer.
+crons.cron(
+  'v3 weekly roundups',
+  '0 14 * * 1',
+  internal.v3.alerts.dispatchV3Alerts,
+  { cadence: 'weekly' },
+)
+crons.interval(
+  'v3 reconcile alert deliveries',
+  { minutes: 30 },
+  internal.v3.alerts.reconcileV3Deliveries,
+  {},
+)
+// Does nothing unless SOURCE_MONITORING_ENABLED is "true" and v3CutoverConfig.readerMode is "v3".
+crons.interval(
+  'v3 poll due bodies',
+  { hours: 1 },
+  internal.v3.poll.pollDueV3Bodies,
+  {},
+)
+
 export default crons

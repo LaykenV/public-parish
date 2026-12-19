@@ -11,14 +11,25 @@ import {
   internalQuery,
 } from '../_generated/server'
 import type { AskResult } from '../ask'
-import { answerAboutReceipt, answerGeneral, spendGlobalAskToken } from '../ask'
+import {
+  answerAboutMatter,
+  answerAboutReceipt,
+  answerGeneral,
+  spendGlobalAskToken,
+} from '../ask'
 import { sha256HexOfText } from '../lib/hashing'
+import {
+  isV3AskActive,
+  normalizeLocator,
+  resolveRepliedV3MatterSlug,
+} from '../v3/askSupport'
 import { inboundEmailOutcome } from '../validators'
 import { agentmail, checkedRecipient, updatesInboxId } from './agentmail'
 import type { BuiltEmail } from './alertEmails'
 import { publicSiteBase } from './alertEmails'
 import type { InboundMessage } from './inboundMail'
 import {
+  MAX_QUESTION_CHARS,
   MIN_QUESTION_CHARS,
   askFallbackEmail,
   askReplyEmail,
@@ -54,6 +65,65 @@ const limiter = new RateLimiter(components.rateLimiter, {
 
 // Instant alerts a reply can point at: the subscriber's newest ones.
 const RECENT_DELIVERIES = 50
+
+const INLINE_EMAIL_PATTERN =
+  /(?:mailto:)?<?\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b>?/gi
+const US_PHONE_PATTERNS = [
+  // (337) 555-0199, +1 (337) 555-0199, 1 (337) 555.0199 x12
+  /(?<!\d)(?:\+?1[\s.-]?)?\(\s*[2-9]\d{2}\s*\)[\s.-]*\d{3}[\s.-]*\d{4}(?:\s*(?:ext\.?|x)\s*\d{1,5})?(?!\d)/gi,
+  // 337-555-0199, 337.555.0199, 337 555 0199, +1 337-555-0199, 1-337-555-0199
+  /(?<![\dA-Za-z$/#-])(?:\+?1[\s.-])?[2-9]\d{2}[\s.-]\d{3}[\s.-]\d{4}(?:\s*(?:ext\.?|x)\s*\d{1,5})?(?![\dA-Za-z-])(?!(?:\s*[-/]\s*\d))/gi,
+  // +13375550199
+  /(?<![\d$/#-])\+1[2-9]\d{2}\d{3}\d{4}(?:\s*(?:ext\.?|x)\s*\d{1,5})?(?!\d)/gi,
+  // Bare 10-digit NANP number (3375550199, including followed by punctuation
+  // like "3375550199, please") not attached to currency, dockets, or comma-grouped numbers
+  /(?<![\dA-Za-z$,.#/-])(?:1)?[2-9]\d{2}[2-9]\d{6}(?![\dA-Za-z-])(?!,\d)/g,
+  // Local 7-digit US phone number (555-0199, 555.0199) — avoids 4-digit years
+  // (2026-1234), dockets (U-37425), and dollar amounts ($555.0199).
+  /(?<![\dA-Za-z$/#-])[2-9]\d{2}[-.]\d{4}(?:\s*(?:ext\.?|x)\s*\d{1,5})?(?![\dA-Za-z-])/gi,
+] as const
+
+// Deterministically redacts inline email addresses and US phone numbers from
+// a resident's cleaned reply question before Ask or askLogs ever see it, while
+// leaving dollar amounts, dates, and docket/ordinance numbers intact.
+export function scrubInboundQuestionPii(question: string): string {
+  let scrubbed = question.replace(INLINE_EMAIL_PATTERN, '[redacted]')
+  for (const pattern of US_PHONE_PATTERNS) {
+    scrubbed = scrubbed.replace(pattern, '[redacted]')
+  }
+  const flat = scrubbed.replace(/\s+/g, ' ').trim()
+  if (flat.length <= MAX_QUESTION_CHARS) return flat
+  const cut = flat.slice(0, MAX_QUESTION_CHARS)
+  const space = cut.lastIndexOf(' ')
+  return (space > MAX_QUESTION_CHARS / 2 ? cut.slice(0, space) : cut).trim()
+}
+
+export function hasMeaningfulQuestion(scrubbed: string): boolean {
+  const remaining = scrubbed
+    .replace(/\[redacted\]/g, ' ')
+    .replace(/[^a-z0-9]+/gi, ' ')
+    .trim()
+  return remaining.length >= MIN_QUESTION_CHARS
+}
+
+function withCitationLocators(result: AskResult): AskResult {
+  if (!result.citations.some((citation) => normalizeLocator(citation.locator))) {
+    return result
+  }
+  return {
+    ...result,
+    citations: result.citations.map((citation) => {
+      const locator = normalizeLocator(citation.locator)
+      if (!locator || citation.headline.includes(`(${locator})`)) {
+        return citation
+      }
+      return {
+        ...citation,
+        headline: `${citation.headline} (${locator})`,
+      }
+    }),
+  }
+}
 
 async function record(
   ctx: MutationCtx,
@@ -239,16 +309,16 @@ export const onMessageReceived = internalMutation({
       return null
     }
 
-    const question = extractQuestion(message)
+    const rawQuestion = extractQuestion(message)
     const subjectOnly =
-      question.length === 0 &&
+      rawQuestion.length === 0 &&
       isUnsubscribeCommand(
         stripReplyPrefixes(
           typeof message.subject === 'string' ? message.subject : '',
         ),
       )
     // Unsubscribing costs nothing and always works, so it skips the limits.
-    if (isUnsubscribeCommand(question) || subjectOnly) {
+    if (isUnsubscribeCommand(rawQuestion) || subjectOnly) {
       await stopAllEmail(ctx, subscriber)
       await queueReply(ctx, {
         inboxId,
@@ -262,7 +332,8 @@ export const onMessageReceived = internalMutation({
       await record(ctx, ids, 'unsubscribed')
       return null
     }
-    if (question.length < MIN_QUESTION_CHARS) {
+    const question = scrubInboundQuestionPii(rawQuestion)
+    if (!hasMeaningfulQuestion(question)) {
       await record(ctx, ids, 'ignored', { reason: 'empty' })
       return null
     }
@@ -282,11 +353,22 @@ export const onMessageReceived = internalMutation({
       return null
     }
 
-    const receipt = await repliedReceipt(
-      ctx,
-      subscriber._id,
-      message.subject ?? thread.subject,
-    )
+    const v3Active = await isV3AskActive(ctx)
+    const matterSlug = v3Active
+      ? await resolveRepliedV3MatterSlug(ctx, subscriber._id, {
+          subject: message.subject ?? thread.subject,
+          text: message.text,
+          html: message.html,
+        })
+      : null
+    const receipt =
+      matterSlug === null
+        ? await repliedReceipt(
+            ctx,
+            subscriber._id,
+            message.subject ?? thread.subject,
+          )
+        : null
     // Email Ask spends from the same hourly pool as Ask on the site. When it
     // is empty the resident gets the calm fallback, not silence.
     const askOpen = await spendGlobalAskToken(ctx)
@@ -302,6 +384,7 @@ export const onMessageReceived = internalMutation({
       askerHash: await sha256HexOfText(`email:${addressHash}`),
       question,
       askOpen,
+      ...(matterSlug ? { matterSlug } : {}),
       ...(receipt ? { receiptSlug: receipt.slug } : {}),
     })
     return null
@@ -319,7 +402,7 @@ export const replyTarget = internalQuery({
   },
 })
 
-// Runs the Ask that fits (receipt or general), then sends the reply.
+// Runs the Ask that fits (matter, receipt, or general), then sends the reply.
 export const answerByEmail = internalAction({
   args: {
     inboundEventId: v.id('inboundEmailEvents'),
@@ -329,16 +412,28 @@ export const answerByEmail = internalAction({
     askerHash: v.string(),
     question: v.string(),
     askOpen: v.boolean(),
+    matterSlug: v.optional(v.string()),
     receiptSlug: v.optional(v.string()),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
     const site = publicSiteBase(env.CONVEX_SITE_URL)
-    const asker = { question: args.question, browserHash: args.askerHash }
+    const cleanQuestion = scrubInboundQuestionPii(args.question)
+    if (!hasMeaningfulQuestion(cleanQuestion)) {
+      await ctx.runMutation(internal.email.inbound.finish, {
+        inboundEventId: args.inboundEventId,
+        outcome: 'ignored',
+        reason: 'empty',
+      })
+      return null
+    }
+    const asker = { question: cleanQuestion, browserHash: args.askerHash }
     let result: AskResult | null = null
     if (args.askOpen) {
       try {
-        if (args.receiptSlug !== undefined) {
+        if (args.matterSlug !== undefined) {
+          result = await answerAboutMatter(ctx, asker, args.matterSlug, 'reply')
+        } else if (args.receiptSlug !== undefined) {
           result = await answerAboutReceipt(ctx, asker, args.receiptSlug)
         }
         if (result === null || result.outcome === 'no_receipts') {
@@ -354,7 +449,7 @@ export const answerByEmail = internalAction({
     const answered = result !== null && result.outcome !== 'failed'
     const email =
       answered && result
-        ? askReplyEmail(site, args.question, result)
+        ? askReplyEmail(site, cleanQuestion, withCitationLocators(result))
         : askFallbackEmail(site)
     const target = await ctx.runQuery(internal.email.inbound.replyTarget, {
       subscriberId: args.subscriberId,

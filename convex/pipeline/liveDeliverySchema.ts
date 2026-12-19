@@ -128,6 +128,7 @@ export const liveDeliveryTables = {
   })
     .index('by_deliveryId', ['deliveryId'])
     .index('by_subscriberId_and_retired', ['subscriberId', 'retired'])
+    .index('by_retired_and_nextAt', ['retired', 'nextAt'])
     .index('by_nextAt', ['nextAt']),
   pipelineDeliveryHolds: defineTable({
     subscriberId,

@@ -4,6 +4,7 @@ import { httpRouter } from 'convex/server'
 import { components } from './_generated/api'
 import { webhook as agentmailWebhook } from './email/agentmail'
 import { radar } from './studio'
+import { registerV3NewsroomRoutes } from './v3/httpApi'
 
 const http = httpRouter()
 
@@ -19,6 +20,8 @@ http.route({
   method: 'GET',
   handler: radar,
 })
+
+registerV3NewsroomRoutes(http)
 
 registerStaticRoutes(http, components.staticHosting)
 

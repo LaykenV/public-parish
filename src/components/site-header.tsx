@@ -1,8 +1,10 @@
 import { Link, useLocation } from '@tanstack/react-router'
 import { useQuery } from 'convex/react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { JurisdictionSlug } from '../../convex/validators'
 import { api } from '../../convex/_generated/api'
 import { useFeedPlace } from '../features/home/feed-navigation'
+import type { AskOptions } from '../features/ask/ask-provider'
 import { useAsk } from '../features/ask/ask-provider'
 import { SEEDED_FEATURED } from '../features/home/featured-trackers'
 import { ParishPicker, useChoosePlace } from '../features/home/parish-picker'
@@ -44,17 +46,36 @@ function Trackers({ close }: { close: () => void }) {
   )
 }
 
+export function askOptionsForPath(
+  path: string,
+  place?: JurisdictionSlug,
+): AskOptions {
+  const [, kind, slug] = path.split('/')
+  return {
+    place,
+    receiptSlug: kind === 'receipt' ? slug : undefined,
+    matterSlug: kind === 'matter' ? slug : undefined,
+    trackerSlug: kind === 'tracker' ? slug : undefined,
+  }
+}
+
 export function SiteHeader() {
   const { openAsk } = useAsk()
+  const cutover = useQuery(api.v3.public.getCutoverConfig)
+  const isV3 = cutover?.readerMode === 'v3'
   const path = useLocation({ select: (l) => l.pathname })
   const place = useFeedPlace()
   const [panel, setPanel] = useState<'menu' | 'places' | 'trackers' | null>(
     null,
   )
-  const [dark, setDark] = useState(() =>
-    document.documentElement.classList.contains('dark'),
+  const [dark, setDark] = useState(
+    () =>
+      typeof document !== 'undefined' &&
+      document.documentElement.classList.contains('dark'),
   )
-  const [scrolled, setScrolled] = useState(() => window.scrollY > 10)
+  const [scrolled, setScrolled] = useState(
+    () => typeof window !== 'undefined' && window.scrollY > 10,
+  )
   const menu = useRef<HTMLDialogElement>(null)
   const choose = useChoosePlace()
   useEffect(() => {
@@ -100,12 +121,7 @@ export function SiteHeader() {
     setDark(!dark)
   }
   function ask() {
-    const [, kind, slug] = path.split('/')
-    openAsk({
-      place,
-      receiptSlug: kind === 'receipt' ? slug : undefined,
-      trackerSlug: kind === 'tracker' ? slug : undefined,
-    })
+    openAsk(askOptionsForPath(path, place))
   }
   async function fold(next?: () => void) {
     const node = menu.current
@@ -164,10 +180,16 @@ export function SiteHeader() {
             >
               Trackers
             </button>
-            <Link className="desktop-only" to="/" search={{ saved: true }}>
-              <Icon name="saved" />
-              Saved
-            </Link>
+            {isV3 ? (
+              <Link className="desktop-only" to="/awaiting" search={{ place }}>
+                Awaiting
+              </Link>
+            ) : (
+              <Link className="desktop-only" to="/" search={{ saved: true }}>
+                <Icon name="saved" />
+                Saved
+              </Link>
+            )}
             <Link className="desktop-only" to="/following" search={{ place }}>
               <Icon name="alerts" />
               Alerts
@@ -238,7 +260,7 @@ export function SiteHeader() {
           </div>
           <nav>
             <button onClick={() => void fold(() => choose())}>
-              All receipts
+              {isV3 ? 'All updates' : 'All receipts'}
             </button>
             <button onClick={() => void fold(() => setPanel('places'))}>
               Find your parish
@@ -246,9 +268,19 @@ export function SiteHeader() {
             <button onClick={() => void fold(() => setPanel('trackers'))}>
               Trackers
             </button>
-            <Link to="/" search={{ saved: true }} onClick={() => void fold()}>
-              Saved receipts
-            </Link>
+            {isV3 ? (
+              <Link
+                to="/awaiting"
+                search={{ place }}
+                onClick={() => void fold()}
+              >
+                Awaiting
+              </Link>
+            ) : (
+              <Link to="/" search={{ saved: true }} onClick={() => void fold()}>
+                Saved receipts
+              </Link>
+            )}
             <Link
               to="/following"
               search={{ place }}
