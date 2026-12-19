@@ -1380,3 +1380,753 @@ describe('payment details stay out of model context and logs', () => {
     expect(JSON.stringify(response)).not.toContain('000000000')
   })
 })
+
+describe('v3 ask cutover and matter-scoped Q&A', () => {
+  async function setReaderMode(t: Harness, readerMode: 'v2' | 'v3') {
+    await t.run(async (ctx) => {
+      const existing = await ctx.db
+        .query('v3CutoverConfig')
+        .withIndex('by_key', (q) => q.eq('key', 'default'))
+        .unique()
+      if (existing) {
+        await ctx.db.patch('v3CutoverConfig', existing._id, {
+          readerMode,
+          updatedAt: Date.now(),
+        })
+      } else {
+        await ctx.db.insert('v3CutoverConfig', {
+          key: 'default',
+          readerMode,
+          alertsMode: 'paused',
+          updatedAt: Date.now(),
+        })
+      }
+    })
+  }
+
+  async function seedV3Matter(
+    t: Harness,
+    input: {
+      slug: string
+      title: string
+      plainSummary: string
+      state:
+        | 'upcoming'
+        | 'awaiting_record'
+        | 'outcome_verified'
+        | 'deferred'
+        | 'withdrawn'
+        | 'in_committee'
+        | 'record_missing'
+      jurisdictionSlug?: 'lafayette-parish' | 'louisiana'
+      category?: 'coastal_infra' | 'utilities' | 'tax_breaks'
+      scheduledDay?: string
+      trackerSlugs?: Array<string>
+      docText: string
+      docUrl: string
+      quote: string
+      locator?: string
+    },
+  ) {
+    await t.run(async (ctx) => {
+      const seed = (await ctx.db.query('receipts').first())!
+      const jurisdictionSlug = input.jurisdictionSlug ?? 'lafayette-parish'
+      const bodySlug =
+        jurisdictionSlug === 'louisiana' ? 'lpsc' : 'lafayette-parish'
+      const existingBody = await ctx.db
+        .query('v3Bodies')
+        .withIndex('by_slug', (q) => q.eq('slug', bodySlug))
+        .unique()
+      if (!existingBody) {
+        await ctx.db.insert('v3Bodies', {
+          slug: bodySlug,
+          name:
+            bodySlug === 'lpsc'
+              ? 'Louisiana Public Service Commission'
+              : 'Lafayette Parish Council',
+          jurisdictionSlug,
+          category: bodySlug === 'lpsc' ? 'utility' : 'parish',
+          urls: [input.docUrl],
+          outcomeSources: [],
+          checkIntervalHours: 24,
+          expectedMinutesLagDays: 7,
+          graceDays: 3,
+          status: 'active',
+        })
+      }
+      const docId = await ctx.db.insert('sourceDocuments', {
+        sourceId: seed.sourceId,
+        url: input.docUrl,
+        title: input.title,
+        contentHash: `hash-${input.slug}`,
+        extractedText: input.docText,
+        extractedTextTruncated: false,
+        fetchedAt: Date.now(),
+        status: 'extracted',
+      })
+      const attestationId = await ctx.db.insert('v3ReviewAttestations', {
+        payloadHash: `p-${input.slug}`,
+        evidenceHash: `e-${input.slug}`,
+        verdict: 'approved',
+        reviewerProvider: 'openrouter',
+        reviewerModel: 'meta/muse-ember-1.1',
+        matterLinkConfirmed: true,
+        notes: 'Verified',
+        harnessVersion: 'v3-test',
+        createdAt: Date.now(),
+      })
+      const matterKey = `${bodySlug}:${input.slug}`
+      const matterId = await ctx.db.insert('v3Matters', {
+        matterKey,
+        slug: input.slug,
+        bodySlug,
+        jurisdictionSlug,
+        category: input.category ?? 'coastal_infra',
+        title: input.title,
+        plainSummary: input.plainSummary,
+        state: input.state,
+        anchorType: 'ordinance',
+        anchorValue: 'ORD-2026-99',
+        ...(input.scheduledDay ? { scheduledDay: input.scheduledDay } : {}),
+        latestEventDay: '2026-12-18',
+        sourceBasis: 'official_record',
+        priorityScore: 90,
+        priorityRationale: 'High resident impact',
+        alertEligible: true,
+        checkedSources: [{ name: 'Official portal', url: input.docUrl, checkedAt: 1 }],
+        lastCheckedAt: Date.now(),
+        trackerSlugs: input.trackerSlugs ?? [],
+        legacyReceiptSlugs: [],
+        harnessVersion: 'v3-test',
+        updatedAt: Date.now(),
+        searchText: `${input.title} ${input.plainSummary} ${input.quote}`,
+      })
+      const eventId = await ctx.db.insert('v3MatterEvents', {
+        matterId,
+        matterKey,
+        eventKind:
+          input.state === 'outcome_verified' ? 'adopted' : 'hearing_scheduled',
+        eventDay: '2026-12-18',
+        headline: input.title,
+        plainSummary: input.plainSummary,
+        evidenceDocIds: [docId],
+        citations: [
+          {
+            id: 'c1',
+            sourceDocumentId: docId,
+            contentHash: `hash-${input.slug}`,
+            quote: input.quote,
+            locator: input.locator ?? 'Page 1',
+            url: input.docUrl,
+            docKind: input.state === 'outcome_verified' ? 'minutes' : 'agenda',
+          },
+        ],
+        visualBlocks: [],
+        sourceBasis: 'official_record',
+        writerModel: 'google/gemini-4-neon',
+        writerProvider: 'google',
+        reviewerModel: 'meta/muse-ember-1.1',
+        reviewerProvider: 'openrouter',
+        payloadHash: `p-${input.slug}`,
+        evidenceHash: `e-${input.slug}`,
+        reviewAttestationId: attestationId,
+        harnessVersion: 'v3-test',
+        publishedAt: Date.now(),
+      })
+      await ctx.db.patch('v3Matters', matterId, { latestEventId: eventId })
+    })
+  }
+
+  test('general V3 Ask query returns /matter/$slug citation grounded in v3MatterEvents', async () => {
+    const t = await setup()
+    await setReaderMode(t, 'v3')
+    const quote =
+      'The Lafayette Parish Council adopted a $6,500,000 drainage bond on December 15, 2026.'
+    const docUrl = 'https://www.lafayettela.gov/minutes/dec-15-2026.pdf'
+    await seedV3Matter(t, {
+      slug: 'lafayette-drainage-bond-2026',
+      title: 'Lafayette approves $6.5 million drainage bond',
+      plainSummary: 'Council adopted a $6.5 million drainage bond.',
+      state: 'outcome_verified',
+      docText: `[[Page 1]]\nLAFAYETTE PARISH COUNCIL\n${quote}`,
+      docUrl,
+      quote,
+    })
+
+    const calls = stubModel({
+      answer: quote,
+      covered: true,
+      usedSlugs: ['lafayette-drainage-bond-2026'],
+    })
+
+    const result = await t.action(api.ask.ask, {
+      question: 'Did Lafayette approve the drainage bond?',
+      browserToken: BROWSER,
+      jurisdictionSlug: 'lafayette-parish',
+    })
+
+    expect(calls).toHaveLength(1)
+    expect(JSON.stringify(calls[0].messages)).toContain('outcome_verified')
+    expect(result.outcome).toBe('answered')
+    expect(result.answer).toContain('$6,500,000')
+    expect(result.citations).toHaveLength(1)
+    expect(result.citations[0]).toMatchObject({
+      slug: 'lafayette-drainage-bond-2026',
+      receiptUrl:
+        'https://test-deployment.convex.site/matter/lafayette-drainage-bond-2026',
+      pdfUrl: docUrl,
+      quote,
+    })
+  })
+
+  test('single-matter matterSlug Ask on an awaiting_record agenda never claims a vote happened', async () => {
+    const t = await setup()
+    await setReaderMode(t, 'v3')
+    const agendaQuote =
+      'Agenda item 7 schedules a vote on the $3,000,000 pump station contract for December 10, 2026.'
+    const docUrl = 'https://www.lafayettela.gov/agendas/dec-10-2026.pdf'
+    await seedV3Matter(t, {
+      slug: 'lafayette-pump-station-agenda',
+      title: 'Lafayette considers $3 million pump station contract',
+      plainSummary:
+        'The agenda proposes a $3 million pump station contract for December 10, 2026.',
+      state: 'awaiting_record',
+      scheduledDay: '2026-12-10',
+      docText: `[[Page 1]]\nLAFAYETTE PARISH COUNCIL AGENDA\n${agendaQuote}`,
+      docUrl,
+      quote: agendaQuote,
+    })
+
+    // Even if the model hallucinates a vote passage, V3 Ask must strip it and
+    // state clearly that the result has not been verified.
+    stubModel({
+      answer:
+        'Yes, the council approved the $3,000,000 pump station contract 5-0.',
+      covered: true,
+      quotes: [agendaQuote],
+    })
+
+    const result = await t.action(api.ask.ask, {
+      question: 'Did the pump station contract pass?',
+      matterSlug: 'lafayette-pump-station-agenda',
+      browserToken: BROWSER,
+    })
+
+    expect(result.outcome).toBe('answered')
+    expect(result.answer).toContain('Awaiting official record')
+    expect(result.answer).toContain("We haven't verified the result.")
+    expect(result.answer).not.toMatch(/approved|passed|5-0/i)
+    expect(result.citations).toHaveLength(1)
+    expect(result.citations[0]).toMatchObject({
+      slug: 'lafayette-pump-station-agenda',
+      receiptUrl:
+        'https://test-deployment.convex.site/matter/lafayette-pump-station-agenda',
+      pdfUrl: docUrl,
+    })
+  })
+
+  test('tracker-scoped V3 Ask queries matters matching trackerSlugs and returns /matter/$slug', async () => {
+    const t = await setup()
+    await setReaderMode(t, 'v3')
+    const quote =
+      'The Commission approved a $7 monthly utility rider for grid hardening.'
+    const docUrl = 'https://lpsc.louisiana.gov/orders/grid-2026.pdf'
+    await seedV3Matter(t, {
+      slug: 'lpsc-grid-hardening-rider',
+      title: 'LPSC approves $7 monthly grid hardening rider',
+      plainSummary: 'Utility customers see a $7 monthly rider.',
+      state: 'outcome_verified',
+      jurisdictionSlug: 'louisiana',
+      category: 'utilities',
+      trackerSlugs: ['louisiana-utility-bill-hikes'],
+      docText: `[[Page 1]]\n${quote}`,
+      docUrl,
+      quote,
+    })
+
+    stubModel({
+      answer: quote,
+      covered: true,
+      usedSlugs: ['lpsc-grid-hardening-rider'],
+    })
+
+    const result = await t.action(api.ask.askAboutTracker, {
+      trackerSlug: 'louisiana-utility-bill-hikes',
+      question: 'Did the commission approve the grid hardening rider?',
+      browserToken: BROWSER,
+    })
+
+    expect(result.outcome).toBe('answered')
+    expect(result.citations).toHaveLength(1)
+    expect(result.citations[0]).toMatchObject({
+      slug: 'lpsc-grid-hardening-rider',
+      receiptUrl:
+        'https://test-deployment.convex.site/matter/lpsc-grid-hardening-rider',
+      pdfUrl: docUrl,
+      quote,
+    })
+  })
+
+  test('V2 fallback stays 100% intact when readerMode is v2', async () => {
+    const t = await setup()
+    await setReaderMode(t, 'v2')
+    const v3Quote = 'The Lafayette Parish Council adopted a $9 million bond.'
+    await seedV3Matter(t, {
+      slug: 'lafayette-v3-only-bond',
+      title: 'Lafayette approves $9 million bond',
+      plainSummary: 'Adopted a $9 million bond.',
+      state: 'outcome_verified',
+      docText: `[[Page 1]]\n${v3Quote}`,
+      docUrl: 'https://www.lafayettela.gov/minutes/v3.pdf',
+      quote: v3Quote,
+    })
+
+    const calls = stubModel({
+      answer: 'Residential bills rise by $5 a month starting January 1, 2027.',
+      covered: true,
+      usedSlugs: ['entergy-rate-increase'],
+    })
+
+    const result = await t.action(api.ask.ask, {
+      question: 'How much will Entergy bills rise?',
+      browserToken: BROWSER,
+    })
+
+    expect(calls).toHaveLength(1)
+    expect(JSON.stringify(calls[0].messages)).not.toContain(
+      'lafayette-v3-only-bond',
+    )
+    expect(result.outcome).toBe('answered')
+    expect(result.citations[0]).toMatchObject({
+      slug: 'entergy-rate-increase',
+      receiptUrl:
+        'https://test-deployment.convex.site/receipt/entergy-rate-increase',
+    })
+  })
+
+  test.each([
+    [
+      'idiomatic approval with agenda quote',
+      'The council gave the drainage bond the green light.',
+      ['Consideration of the drainage bond.'],
+    ],
+    [
+      'In Louisiana prefix with zero quotes (civicOnly bypass attempt)',
+      'In Louisiana, the council gave the drainage bond the green light.',
+      [],
+    ],
+  ])(
+    'single-matter Ask on an in_committee matter enforces deterministic notice guard against %s',
+    async (_label, modelReply, quotes) => {
+      const t = await setup()
+      await setReaderMode(t, 'v3')
+      const docUrl = 'https://www.lafayettela.gov/agendas/drainage-committee.pdf'
+      await seedV3Matter(t, {
+        slug: 'lafayette-drainage-bond-committee',
+        title: 'Lafayette drainage bond referred to committee',
+        plainSummary: 'Consideration of the drainage bond.',
+        state: 'in_committee',
+        docText: '[[Page 2]]\nConsideration of the drainage bond.',
+        docUrl,
+        quote: 'Consideration of the drainage bond.',
+        locator: 'Page 2',
+      })
+
+      stubModel({
+        answer: modelReply,
+        covered: true,
+        quotes,
+      })
+
+      const result = await t.action(api.ask.ask, {
+        question: 'What is happening with the drainage bond?',
+        matterSlug: 'lafayette-drainage-bond-committee',
+        browserToken: BROWSER,
+      })
+
+      expect(result.outcome).toBe('answered')
+      expect(result.answer).toContain('In committee')
+      expect(result.answer).toContain('No final vote has been verified.')
+      expect(result.answer).not.toMatch(/green light|approved|passed/i)
+      expect(result.citations).toHaveLength(1)
+      expect(result.citations[0]).toMatchObject({
+        slug: 'lafayette-drainage-bond-committee',
+        pdfUrl: docUrl,
+        locator: 'Page 2',
+      })
+    },
+  )
+
+  test('general V3 Ask blocks idiomatic approval paraphrases and civicOnly bypasses', async () => {
+    const t = await setup()
+    await setReaderMode(t, 'v3')
+    await seedV3Matter(t, {
+      slug: 'drainage-bond-consideration',
+      title: 'Lafayette drainage bond',
+      plainSummary: 'Consideration of the drainage bond.',
+      state: 'outcome_verified',
+      docText: '[[Page 1]]\nConsideration of the drainage bond.',
+      docUrl: 'https://www.lafayettela.gov/records/bond-note.pdf',
+      quote: 'Consideration of the drainage bond.',
+    })
+
+    // 1. Unsupported idiomatic approval against non-outcome quote is refused.
+    stubModel({
+      answer: 'The council gave the drainage bond the green light.',
+      covered: true,
+      usedSlugs: ['drainage-bond-consideration'],
+    })
+    const direct = await t.action(api.ask.ask, {
+      question: 'What is happening with the drainage bond?',
+      browserToken: BROWSER,
+      jurisdictionSlug: 'lafayette-parish',
+    })
+    expect(direct).toMatchObject({ outcome: 'refused', citations: [] })
+    expect(direct.answer).not.toMatch(/green light/i)
+
+    // 2. Prefixing "In Louisiana" with zero citations cannot bypass civicOnly.
+    stubModel({
+      answer:
+        'In Louisiana, the council gave the drainage bond the green light.',
+      covered: true,
+      usedSlugs: [],
+    })
+    const bypassed = await t.action(api.ask.ask, {
+      question: 'What is happening with the drainage bond?',
+      browserToken: BROWSER,
+      jurisdictionSlug: 'lafayette-parish',
+    })
+    expect(bypassed).toMatchObject({ outcome: 'refused', citations: [] })
+    expect(bypassed.answer).not.toMatch(/green light/i)
+  })
+
+  test('general V3 Ask preserves verified matter citations when mixed with a notice-state matter', async () => {
+    const t = await setup()
+    await setReaderMode(t, 'v3')
+    const verifiedQuote =
+      'The Lafayette Parish Council adopted a $6,500,000 drainage bond on December 15, 2026.'
+    const verifiedUrl = 'https://www.lafayettela.gov/minutes/dec-15-2026.pdf'
+    await seedV3Matter(t, {
+      slug: 'lafayette-drainage-bond-adopted',
+      title: 'Lafayette approves $6.5 million drainage bond',
+      plainSummary: 'Council adopted a $6.5 million drainage bond.',
+      state: 'outcome_verified',
+      docText: `[[Page 3]]\n${verifiedQuote}`,
+      docUrl: verifiedUrl,
+      quote: verifiedQuote,
+      locator: 'Page 3',
+    })
+    const committeeUrl =
+      'https://www.lafayettela.gov/agendas/culvert-committee.pdf'
+    await seedV3Matter(t, {
+      slug: 'lafayette-culvert-committee',
+      title: 'Lafayette culvert study in committee',
+      plainSummary: 'Consideration of the culvert study.',
+      state: 'in_committee',
+      docText: '[[Page 2]]\nConsideration of the culvert study.',
+      docUrl: committeeUrl,
+      quote: 'Consideration of the culvert study.',
+      locator: 'Page 2',
+    })
+
+    stubModel({
+      answer: `${verifiedQuote} The council also gave the culvert study the green light.`,
+      covered: true,
+      usedSlugs: [
+        'lafayette-drainage-bond-adopted',
+        'lafayette-culvert-committee',
+      ],
+    })
+
+    const result = await t.action(api.ask.ask, {
+      question: 'What is happening with Lafayette drainage and culverts?',
+      browserToken: BROWSER,
+      jurisdictionSlug: 'lafayette-parish',
+    })
+
+    expect(result.outcome).toBe('answered')
+    expect(result.answer).toContain(verifiedQuote)
+    expect(result.answer).toContain('In committee')
+    expect(result.answer).toContain('No final vote has been verified.')
+    expect(result.answer).not.toMatch(/green light/i)
+    expect(result.citations).toHaveLength(2)
+    expect(result.citations[0]).toMatchObject({
+      slug: 'lafayette-drainage-bond-adopted',
+      pdfUrl: verifiedUrl,
+      locator: 'Page 3',
+    })
+    expect(result.citations[1]).toMatchObject({
+      slug: 'lafayette-culvert-committee',
+      pdfUrl: committeeUrl,
+      locator: 'Page 2',
+    })
+  })
+
+  test('single-matter Ask attributes a quote from document #2 to document #2 URL and preserves locator and timestampSec', async () => {
+    const t = await setup()
+    await setReaderMode(t, 'v3')
+    const agendaUrl = 'https://www.lafayettela.gov/agendas/bond-agenda.pdf'
+    const minutesUrl = 'https://www.lafayettela.gov/minutes/bond-minutes.pdf'
+    const videoUrl = 'https://www.lafayettela.gov/video/council-dec-15.mp4'
+    const agendaQuote = 'Item 5: Consideration of the $6,500,000 drainage bond.'
+    const minutesQuote =
+      'The Lafayette Parish Council adopted the $6,500,000 drainage bond by a 5-0 vote.'
+    const transcriptQuote =
+      'Clerk announced the drainage bond ordinance passed unanimously.'
+
+    await t.run(async (ctx) => {
+      const seed = (await ctx.db.query('receipts').first())!
+      await ctx.db.insert('v3Bodies', {
+        slug: 'lafayette-parish',
+        name: 'Lafayette Parish Council',
+        jurisdictionSlug: 'lafayette-parish',
+        category: 'parish',
+        urls: [agendaUrl, minutesUrl],
+        outcomeSources: [],
+        checkIntervalHours: 24,
+        expectedMinutesLagDays: 7,
+        graceDays: 3,
+        status: 'active',
+      })
+      const doc1Id = await ctx.db.insert('sourceDocuments', {
+        sourceId: seed.sourceId,
+        url: agendaUrl,
+        title: 'December 10 Agenda',
+        contentHash: 'hash-doc-1',
+        extractedText: `[[Page 1]]\nLAFAYETTE AGENDA\n${agendaQuote}`,
+        extractedTextTruncated: false,
+        fetchedAt: Date.now() - 10_000,
+        status: 'extracted',
+      })
+      const doc2Id = await ctx.db.insert('sourceDocuments', {
+        sourceId: seed.sourceId,
+        url: minutesUrl,
+        title: 'December 15 Minutes',
+        contentHash: 'hash-doc-2',
+        extractedText: `[[Page 1]]\nCall to order.\n[[Page 4]]\n${minutesQuote}`,
+        extractedTextTruncated: false,
+        fetchedAt: Date.now(),
+        status: 'extracted',
+      })
+      const doc3Id = await ctx.db.insert('v3WorkerDocuments', {
+        bodySlug: 'lafayette-parish',
+        jurisdictionSlug: 'lafayette-parish',
+        url: videoUrl,
+        title: 'December 15 Video Transcript',
+        contentHash: 'hash-doc-3',
+        extractedText: `[[Section 00:14:25]]\n${transcriptQuote}`,
+        docKind: 'video_transcript',
+        archivedAt: Date.now(),
+      })
+      const attestationId = await ctx.db.insert('v3ReviewAttestations', {
+        payloadHash: 'p-multi-doc',
+        evidenceHash: 'e-multi-doc',
+        verdict: 'approved',
+        reviewerProvider: 'openrouter',
+        reviewerModel: 'meta/muse-ember-1.1',
+        matterLinkConfirmed: true,
+        notes: 'Verified',
+        harnessVersion: 'v3-test',
+        createdAt: Date.now(),
+      })
+      const matterId = await ctx.db.insert('v3Matters', {
+        matterKey: 'lafayette-parish:multi-doc-bond',
+        slug: 'lafayette-multi-doc-bond',
+        bodySlug: 'lafayette-parish',
+        jurisdictionSlug: 'lafayette-parish',
+        category: 'coastal_infra',
+        title: 'Lafayette approves $6.5 million drainage bond',
+        plainSummary: 'Adopted $6.5 million drainage bond.',
+        state: 'outcome_verified',
+        anchorType: 'ordinance',
+        anchorValue: 'ORD-2026-88',
+        latestEventDay: '2026-12-15',
+        sourceBasis: 'official_record',
+        priorityScore: 92,
+        priorityRationale: 'High impact',
+        alertEligible: true,
+        checkedSources: [{ name: 'Portal', url: agendaUrl, checkedAt: 1 }],
+        lastCheckedAt: Date.now(),
+        trackerSlugs: [],
+        legacyReceiptSlugs: [],
+        harnessVersion: 'v3-test',
+        updatedAt: Date.now(),
+        searchText: 'Lafayette drainage bond adopted 6.5 million',
+      })
+      const eventId = await ctx.db.insert('v3MatterEvents', {
+        matterId,
+        matterKey: 'lafayette-parish:multi-doc-bond',
+        eventKind: 'adopted',
+        eventDay: '2026-12-15',
+        headline: 'Lafayette approves $6.5 million drainage bond',
+        plainSummary: 'Adopted $6.5 million drainage bond.',
+        evidenceDocIds: [doc1Id, doc2Id, doc3Id],
+        citations: [
+          {
+            id: 'c-agenda',
+            sourceDocumentId: doc1Id,
+            contentHash: 'hash-doc-1',
+            quote: agendaQuote,
+            locator: 'Page 1',
+            url: agendaUrl,
+            docKind: 'agenda',
+          },
+        ],
+        visualBlocks: [],
+        sourceBasis: 'official_record',
+        writerModel: 'google/gemini-4-neon',
+        writerProvider: 'google',
+        reviewerModel: 'meta/muse-ember-1.1',
+        reviewerProvider: 'openrouter',
+        payloadHash: 'p-multi-doc',
+        evidenceHash: 'e-multi-doc',
+        reviewAttestationId: attestationId,
+        harnessVersion: 'v3-test',
+        publishedAt: Date.now(),
+      })
+      await ctx.db.patch('v3Matters', matterId, { latestEventId: eventId })
+    })
+
+    // Quote from document #2 (minutes) must link to minutesUrl with Page 4,
+    // NOT document #1 (agendaUrl).
+    stubModel({
+      answer: minutesQuote,
+      covered: true,
+      quotes: [minutesQuote],
+    })
+    const minutesResult = await t.action(api.ask.ask, {
+      question: 'Did the drainage bond pass?',
+      matterSlug: 'lafayette-multi-doc-bond',
+      browserToken: BROWSER,
+    })
+    expect(minutesResult.outcome).toBe('answered')
+    expect(minutesResult.citations).toHaveLength(1)
+    expect(minutesResult.citations[0]).toMatchObject({
+      slug: 'lafayette-multi-doc-bond',
+      pdfUrl: minutesUrl,
+      quote: minutesQuote,
+      locator: 'Page 4',
+    })
+    expect(minutesResult.citations[0].pdfUrl).not.toBe(agendaUrl)
+
+    // Quote from document #3 (video transcript) resolves Section 00:14:25 and
+    // timestampSec = 865.
+    stubModel({
+      answer: transcriptQuote,
+      covered: true,
+      quotes: [transcriptQuote],
+    })
+    const videoResult = await t.action(api.ask.ask, {
+      question: 'What did the clerk announce about the drainage bond?',
+      matterSlug: 'lafayette-multi-doc-bond',
+      browserToken: BROWSER,
+    })
+    expect(videoResult.outcome).toBe('answered')
+    expect(videoResult.citations).toHaveLength(1)
+    expect(videoResult.citations[0]).toMatchObject({
+      slug: 'lafayette-multi-doc-bond',
+      pdfUrl: videoUrl,
+      quote: transcriptQuote,
+      locator: 'Section 00:14:25',
+      timestampSec: 865,
+    })
+  })
+
+  test('direct matterSlug Ask in V2 mode returns no_receipts/RECEIPT_MISSING with zero model calls', async () => {
+    const t = await setup()
+    await setReaderMode(t, 'v3')
+    const quote = 'The council adopted a $5 million drainage project.'
+    await seedV3Matter(t, {
+      slug: 'lafayette-v2-gated-matter',
+      title: 'Lafayette approves $5 million drainage project',
+      plainSummary: 'Adopted $5 million drainage project.',
+      state: 'outcome_verified',
+      docText: `[[Page 1]]\n${quote}`,
+      docUrl: 'https://www.lafayettela.gov/minutes/gated.pdf',
+      quote,
+    })
+    await setReaderMode(t, 'v2')
+
+    const calls = stubModel({
+      answer: quote,
+      covered: true,
+      quotes: [quote],
+    })
+
+    const result = await t.action(api.ask.ask, {
+      question: 'Did Lafayette approve the drainage project?',
+      matterSlug: 'lafayette-v2-gated-matter',
+      browserToken: BROWSER,
+    })
+
+    expect(calls).toHaveLength(0)
+    expect(result).toEqual({
+      outcome: 'no_receipts',
+      answer:
+        'Ask can’t use this receipt right now. Check the receipt for updates or corrections.',
+      citations: [],
+    })
+  })
+
+  test('mid-flight V3 to V2 rollback during single-matter Ask blocks publishing the V3 answer', async () => {
+    const t = await setup()
+    await setReaderMode(t, 'v3')
+    const quote = 'The council adopted a $7 million levee repair.'
+    await seedV3Matter(t, {
+      slug: 'lafayette-midflight-rollback',
+      title: 'Lafayette approves $7 million levee repair',
+      plainSummary: 'Adopted $7 million levee repair.',
+      state: 'outcome_verified',
+      docText: `[[Page 1]]\n${quote}`,
+      docUrl: 'https://www.lafayettela.gov/minutes/levee.pdf',
+      quote,
+    })
+
+    // Flip readerMode from v3 -> v2 while the model call is in flight.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+        await setReaderMode(t, 'v2')
+        const parsed = JSON.parse(String(init?.body)) as Record<string, unknown>
+        return Response.json({
+          id: 'gen-midflight',
+          model: String(parsed.model ?? 'gemini-4-hydrogen'),
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: {
+                content: JSON.stringify({
+                  answer: quote,
+                  covered: true,
+                  quotes: [quote],
+                }),
+              },
+            },
+          ],
+          usage: {
+            prompt_tokens: 1_000,
+            completion_tokens: 200,
+            total_tokens: 1_200,
+          },
+        })
+      }),
+    )
+
+    const result = await t.action(api.ask.ask, {
+      question: 'Did Lafayette approve the levee repair?',
+      matterSlug: 'lafayette-midflight-rollback',
+      browserToken: BROWSER,
+    })
+
+    expect(result).toEqual({
+      outcome: 'no_receipts',
+      answer:
+        'Ask can’t use this receipt right now. Check the receipt for updates or corrections.',
+      citations: [],
+    })
+    const logged = await logs(t)
+    expect(logged).toHaveLength(1)
+    expect(logged[0].outcome).toBe('no_receipts')
+    expect(logged[0].answer).not.toContain('$7 million')
+  })
+})

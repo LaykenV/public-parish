@@ -4,6 +4,7 @@ import type { JurisdictionSlug } from '../../../convex/validators'
 export type AskOptions = {
   place?: JurisdictionSlug
   receiptSlug?: string
+  matterSlug?: string
   trackerSlug?: string
 }
 

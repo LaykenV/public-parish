@@ -598,6 +598,11 @@ export const deliver = internalMutation({
   returns: v.boolean(),
   handler: async (ctx, args) => {
     if (args.deliveries.length === 0 || !(await legacySender(ctx))) return false
+    const v3Config = await ctx.db
+      .query('v3CutoverConfig')
+      .withIndex('by_key', (q) => q.eq('key', 'default'))
+      .unique()
+    if (v3Config?.readerMode === 'v3') return false
     const now = Date.now()
     const subscriber = await openJob(
       ctx,

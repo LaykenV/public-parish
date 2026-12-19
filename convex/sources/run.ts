@@ -178,6 +178,13 @@ export const runDue = internalAction({
   returns: v.array(v.string()),
   handler: async (ctx): Promise<string[]> => {
     if (env.SOURCE_MONITORING_ENABLED !== 'true') return []
+    // Mutual exclusion: yield to V3 polling when V3 is the active reader so V2
+    // never double-spends or races V3 on sourceDocuments URLs.
+    const readerMode = await ctx.runQuery(
+      internal.v3.watchers.getCutoverReaderMode,
+      {},
+    )
+    if (readerMode === 'v3') return []
     const due: string[] = (
       await ctx.runQuery(internal.sources.store.dueSources, {
         now: Date.now(),

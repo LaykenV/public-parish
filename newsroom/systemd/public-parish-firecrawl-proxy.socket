@@ -1,0 +1,9 @@
+[Unit]
+Description=Private Firecrawl socket for the dev writer
+[Socket]
+ListenStream=%t/public-parish-firecrawl/scrape.sock
+DirectoryMode=0710
+SocketMode=0660
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

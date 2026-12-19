@@ -7,6 +7,10 @@ import { internal } from '../_generated/api'
 import schema from '../schema'
 import { modules } from '../test.setup'
 import {
+  hasMeaningfulQuestion,
+  scrubInboundQuestionPii,
+} from './inbound'
+import {
   BACKGROUND_NOTE,
   FOLLOW_UP_LINE,
   askFallbackEmail,
@@ -683,5 +687,379 @@ describe('reply emails', () => {
     const email = askFallbackEmail(PUBLIC)
     expect(email.text).toContain(`${PUBLIC}/ask`)
     expect(email.html).toContain('Ask on Public Parish')
+  })
+})
+
+describe('v3 reply to ask', () => {
+  async function seedV3AlertMatter(
+    env: Harness,
+    input: {
+      slug: string
+      matterKey: string
+      title: string
+      state: 'outcome_verified' | 'awaiting_record'
+      scheduledDay?: string
+      docText: string
+      docUrl: string
+      quote: string
+      recordInstantDelivery?: boolean
+    },
+  ) {
+    await env.t.run(async (ctx) => {
+      await ctx.db.insert('v3CutoverConfig', {
+        key: 'default',
+        readerMode: 'v3',
+        alertsMode: 'v3_live',
+        updatedAt: Date.now(),
+      })
+      const source = (await ctx.db.query('sources').first())!
+      await ctx.db.insert('v3Bodies', {
+        slug: 'lafayette-parish',
+        name: 'Lafayette Parish Council',
+        jurisdictionSlug: 'lafayette-parish',
+        category: 'parish',
+        urls: [input.docUrl],
+        outcomeSources: [],
+        checkIntervalHours: 24,
+        expectedMinutesLagDays: 7,
+        graceDays: 3,
+        status: 'active',
+      })
+      const docId = await ctx.db.insert('sourceDocuments', {
+        sourceId: source._id,
+        url: input.docUrl,
+        title: input.title,
+        contentHash: `hash-${input.slug}`,
+        extractedText: input.docText,
+        extractedTextTruncated: false,
+        fetchedAt: Date.now(),
+        status: 'extracted',
+      })
+      const attestationId = await ctx.db.insert('v3ReviewAttestations', {
+        payloadHash: `p-${input.slug}`,
+        evidenceHash: `e-${input.slug}`,
+        verdict: 'approved',
+        reviewerProvider: 'openrouter',
+        reviewerModel: 'meta/muse-ember-1.1',
+        matterLinkConfirmed: true,
+        notes: 'Verified',
+        harnessVersion: 'v3-test',
+        createdAt: Date.now(),
+      })
+      const matterId = await ctx.db.insert('v3Matters', {
+        matterKey: input.matterKey,
+        slug: input.slug,
+        bodySlug: 'lafayette-parish',
+        jurisdictionSlug: 'lafayette-parish',
+        category: 'coastal_infra',
+        title: input.title,
+        plainSummary: input.title,
+        state: input.state,
+        anchorType: 'ordinance',
+        anchorValue: 'ORD-2026-55',
+        ...(input.scheduledDay ? { scheduledDay: input.scheduledDay } : {}),
+        latestEventDay: '2026-12-18',
+        sourceBasis: 'official_record',
+        priorityScore: 90,
+        priorityRationale: 'High impact',
+        alertEligible: true,
+        checkedSources: [{ name: 'Council', url: input.docUrl, checkedAt: 1 }],
+        lastCheckedAt: Date.now(),
+        trackerSlugs: [],
+        legacyReceiptSlugs: [],
+        harnessVersion: 'v3-test',
+        updatedAt: Date.now(),
+        searchText: `${input.title} ${input.quote}`,
+      })
+      const eventId = await ctx.db.insert('v3MatterEvents', {
+        matterId,
+        matterKey: input.matterKey,
+        eventKind:
+          input.state === 'outcome_verified' ? 'adopted' : 'hearing_scheduled',
+        eventDay: '2026-12-18',
+        headline: input.title,
+        plainSummary: input.title,
+        evidenceDocIds: [docId],
+        citations: [
+          {
+            id: 'c1',
+            sourceDocumentId: docId,
+            contentHash: `hash-${input.slug}`,
+            quote: input.quote,
+            locator: 'Page 1',
+            url: input.docUrl,
+            docKind: input.state === 'outcome_verified' ? 'minutes' : 'agenda',
+          },
+        ],
+        visualBlocks: [],
+        sourceBasis: 'official_record',
+        writerModel: 'google/gemini-4-neon',
+        writerProvider: 'google',
+        reviewerModel: 'meta/muse-ember-1.1',
+        reviewerProvider: 'openrouter',
+        payloadHash: `p-${input.slug}`,
+        evidenceHash: `e-${input.slug}`,
+        reviewAttestationId: attestationId,
+        harnessVersion: 'v3-test',
+        publishedAt: Date.now(),
+      })
+      await ctx.db.patch('v3Matters', matterId, { latestEventId: eventId })
+      if (input.recordInstantDelivery) {
+        await ctx.db.insert('emailDeliveries', {
+          idempotencyKey: `v3:instant:${env.subscriberId}:${input.matterKey}:${eventId}`,
+          subscriberId: env.subscriberId,
+          kind: 'instant_alert',
+          receiptIds: [],
+          status: 'sent',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        })
+      }
+    })
+  }
+
+  test('a reply to a V3 instant alert resolves matterSlug and links /matter/<slug> without leaking PII', async () => {
+    const quote =
+      'The Lafayette Parish Council adopted a $4,800,000 culvert repair contract on December 14, 2026.'
+    const docUrl = 'https://www.lafayettela.gov/minutes/dec-14-2026.pdf'
+    const { replies, modelCalls } = stubNetwork(() => ({
+      answer: quote,
+      covered: true,
+      quotes: [quote],
+    }))
+    const env = await setup()
+    await seedV3AlertMatter(env, {
+      slug: 'lafayette-culvert-contract',
+      matterKey: 'lafayette-parish:ord-2026-55',
+      title: 'Lafayette approves $4.8 million culvert repair contract',
+      state: 'outcome_verified',
+      docText: `[[Page 1]]\nLAFAYETTE PARISH COUNCIL MINUTES\n${quote}`,
+      docUrl,
+      quote,
+      recordInstantDelivery: true,
+    })
+
+    const payload = message({
+      subject:
+        'Re: New update: Lafayette approves $4.8 million culvert repair contract',
+      text: [
+        'How much is the culvert repair contract?',
+        '',
+        'On Mon, Dec 14, 2026 at 9:00 AM Public Parish <alerts@publicparish.com> wrote:',
+        `> Read the matter: ${PUBLIC}/matter/lafayette-culvert-contract`,
+        `> Official record: ${docUrl}`,
+      ].join('\n'),
+    })
+    await receive(env.t, payload)
+
+    expect(modelCalls).toHaveLength(1)
+    expect(modelCalls[0]).toContain('lafayette-culvert-contract')
+    expect(modelCalls[0]).not.toContain(RESIDENT)
+    expect(replies).toHaveLength(1)
+    const [reply] = replies
+    const text = String(reply.body.text)
+    const html = String(reply.body.html)
+    expect(text).toContain('$4,800,000')
+    expect(text).toContain('(Page 1)')
+    expect(text).toContain(`${PUBLIC}/matter/lafayette-culvert-contract`)
+    expect(text).toContain(`Official record: ${docUrl}`)
+    expect(html).toContain(`href="${PUBLIC}/matter/lafayette-culvert-contract"`)
+    expect(html).toContain('(Page 1)')
+
+    const stored = await env.t.run(async (ctx) =>
+      JSON.stringify([
+        await ctx.db.query('inboundEmailEvents').collect(),
+        await ctx.db.query('emailDeliveries').collect(),
+        await ctx.db.query('askLogs').collect(),
+      ]),
+    )
+    expect(stored).not.toContain(RESIDENT)
+  })
+
+  test('a reply quoting a /matter/<slug> link for an awaiting_record matter resolves it and never claims a vote happened', async () => {
+    const agendaQuote =
+      'Agenda item 3 proposes a $2,200,000 bridge repair for December 11, 2026.'
+    const docUrl = 'https://www.lafayettela.gov/agendas/dec-11-2026.pdf'
+    const { replies, modelCalls } = stubNetwork(() => ({
+      answer: 'The council passed the $2,200,000 bridge repair unanimously.',
+      covered: true,
+      quotes: [agendaQuote],
+    }))
+    const env = await setup()
+    await seedV3AlertMatter(env, {
+      slug: 'lafayette-bridge-agenda',
+      matterKey: 'lafayette-parish:ord-2026-77',
+      title: 'Lafayette considers $2.2 million bridge repair',
+      state: 'awaiting_record',
+      scheduledDay: '2026-12-11',
+      docText: `[[Page 1]]\nLAFAYETTE AGENDA\n${agendaQuote}`,
+      docUrl,
+      quote: agendaQuote,
+      recordInstantDelivery: false,
+    })
+
+    const payload = message({
+      subject: 'Re: Question about this alert',
+      text: [
+        'Did the bridge repair pass?',
+        '',
+        'On Thu, Dec 10, 2026 Public Parish <alerts@publicparish.com> wrote:',
+        `> Read the matter: ${PUBLIC}/matter/lafayette-bridge-agenda`,
+      ].join('\n'),
+    })
+    await receive(env.t, payload)
+
+    expect(modelCalls).toHaveLength(1)
+    expect(replies).toHaveLength(1)
+    const text = String(replies[0].body.text)
+    expect(text).toContain('Awaiting official record')
+    expect(text).toContain("We haven't verified the result.")
+    expect(text).not.toMatch(/passed|unanimously/i)
+    expect(text).toContain(`${PUBLIC}/matter/lafayette-bridge-agenda`)
+  })
+
+  test('when rolled back to V2, inbound replies ignore V3 matter links and fall through to V2 handling', async () => {
+    const v3Quote =
+      'The Lafayette Parish Council adopted a $4,800,000 culvert repair contract.'
+    const v3Url = 'https://www.lafayettela.gov/minutes/dec-14-2026.pdf'
+    const { replies, modelCalls } = stubNetwork(() => generalAnswer())
+    const env = await setup()
+    await seedV3AlertMatter(env, {
+      slug: 'lafayette-culvert-v2-rollback',
+      matterKey: 'lafayette-parish:ord-2026-55',
+      title: 'Lafayette approves $4.8 million culvert repair contract',
+      state: 'outcome_verified',
+      docText: `[[Page 1]]\n${v3Quote}`,
+      docUrl: v3Url,
+      quote: v3Quote,
+      recordInstantDelivery: true,
+    })
+
+    // Roll readerMode back to v2 before the inbound reply arrives.
+    await env.t.run(async (ctx) => {
+      const config = await ctx.db
+        .query('v3CutoverConfig')
+        .withIndex('by_key', (q) => q.eq('key', 'default'))
+        .unique()
+      await ctx.db.patch('v3CutoverConfig', config!._id, {
+        readerMode: 'v2',
+        updatedAt: Date.now(),
+      })
+    })
+
+    const payload = message({
+      subject:
+        'Re: New update: Lafayette approves $4.8 million culvert repair contract',
+      text: [
+        'How much will my Entergy bill go up?',
+        '',
+        'On Mon, Dec 14, 2026 Public Parish <alerts@publicparish.com> wrote:',
+        `> Read the matter: ${PUBLIC}/matter/lafayette-culvert-v2-rollback`,
+      ].join('\n'),
+    })
+    await receive(env.t, payload)
+
+    expect(modelCalls).toHaveLength(1)
+    expect(modelCalls[0]).not.toContain('lafayette-culvert-v2-rollback')
+    expect(modelCalls[0]).toContain('entergy-rate-increase')
+    expect(replies).toHaveLength(1)
+    const text = String(replies[0].body.text)
+    expect(text).toContain(`${PUBLIC}/receipt/entergy-rate-increase`)
+    expect(text).not.toContain('lafayette-culvert-v2-rollback')
+  })
+})
+
+describe('inbound question PII scrubbing', () => {
+  test('redacts inline email addresses and US phone numbers while preserving dollars, dates, and dockets', () => {
+    const cleaned = scrubInboundQuestionPii(
+      'What happened to Ordinance ORD-2026-42 ($4,200,000) on 2026-12-18 or docket U-37425 and 20260133-ITE? Reach me at jane.doe+la@example.com or (337) 555-0199 or +1 225-555-0142 or 555-0188.',
+    )
+    expect(cleaned).not.toContain('jane.doe+la@example.com')
+    expect(cleaned).not.toContain('337')
+    expect(cleaned).not.toContain('225')
+    expect(cleaned).not.toContain('555-0199')
+    expect(cleaned).not.toContain('555-0142')
+    expect(cleaned).not.toContain('555-0188')
+    expect(cleaned).toContain('[redacted]')
+    expect(cleaned).toContain('ORD-2026-42')
+    expect(cleaned).toContain('$4,200,000')
+    expect(cleaned).toContain('2026-12-18')
+    expect(cleaned).toContain('U-37425')
+    expect(cleaned).toContain('20260133-ITE')
+    expect(hasMeaningfulQuestion(cleaned)).toBe(true)
+
+    const piiOnly = scrubInboundQuestionPii(
+      'jane.doe@example.com (337) 555-0199',
+    )
+    expect(hasMeaningfulQuestion(piiOnly)).toBe(false)
+
+    // Bare 10-digit phone number followed by a comma/punctuation must also be scrubbed
+    const bareWithComma = scrubInboundQuestionPii(
+      'Call 3375550199, please. What is the schedule?',
+    )
+    expect(bareWithComma).not.toContain('3375550199')
+    expect(bareWithComma).toContain('[redacted]')
+    expect(bareWithComma).toContain('What is the schedule?')
+  })
+
+  test('inline email address and phone number in a reply never reach Ask, askLogs, or stored records', async () => {
+    const inlineEmail = 'personal.resident+test@example.org'
+    const inlinePhone = '(337) 555-0199'
+    const { replies, modelCalls } = stubNetwork(() => generalAnswer())
+    const env = await setup()
+
+    const payload = message({
+      text: `How much will my Entergy bill go up for $5 on 2027-01-01 docket U-37425? Call me at ${inlinePhone} or email ${inlineEmail}.`,
+    })
+    await receive(env.t, payload)
+
+    expect(modelCalls).toHaveLength(1)
+    expect(modelCalls[0]).toContain('$5')
+    expect(modelCalls[0]).toContain('2027-01-01')
+    expect(modelCalls[0]).toContain('U-37425')
+    expect(modelCalls[0]).not.toContain(inlineEmail)
+    expect(modelCalls[0]).not.toContain(inlinePhone)
+    expect(modelCalls[0]).not.toContain('555-0199')
+
+    expect(replies).toHaveLength(1)
+    const replyBody = `${String(replies[0].body.text)}\n${String(replies[0].body.html)}`
+    expect(replyBody).not.toContain(inlineEmail)
+    expect(replyBody).not.toContain(inlinePhone)
+    expect(replyBody).not.toContain('555-0199')
+
+    const stored = await env.t.run(async (ctx) =>
+      JSON.stringify([
+        await ctx.db.query('askLogs').collect(),
+        await ctx.db.query('inboundEmailEvents').collect(),
+        await ctx.db.query('emailDeliveries').collect(),
+      ]),
+    )
+    expect(stored).not.toContain(inlineEmail)
+    expect(stored).not.toContain(inlinePhone)
+    expect(stored).not.toContain('555-0199')
+    expect(stored).not.toContain(RESIDENT)
+  })
+
+  test('a reply containing only inline PII is declined with no Ask call or askLogs entry', async () => {
+    const { replies, modelCalls } = stubNetwork(() => generalAnswer())
+    const env = await setup()
+
+    await receive(
+      env.t,
+      message({
+        text: 'personal.resident@example.org (337) 555-0199',
+      }),
+    )
+
+    expect(modelCalls).toHaveLength(0)
+    expect(replies).toHaveLength(0)
+    expect((await events(env.t))[0]).toMatchObject({
+      outcome: 'ignored',
+      reason: 'empty',
+    })
+    const askLogs = await env.t.run(
+      async (ctx) => await ctx.db.query('askLogs').collect(),
+    )
+    expect(askLogs).toHaveLength(0)
   })
 })

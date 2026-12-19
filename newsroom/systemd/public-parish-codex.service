@@ -1,0 +1,17 @@
+[Unit]
+Description=Public Parish Codex Astra host bridge (dev)
+
+[Service]
+Type=simple
+WorkingDirectory=%t/public-parish-dev-codex
+RuntimeDirectory=public-parish-dev-codex
+RuntimeDirectoryMode=0710
+RuntimeDirectoryPreserve=restart
+Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+ExecStart=/usr/bin/env node "%h/projects/varholdt/public-parish/newsroom/dist/codexHost.js"
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

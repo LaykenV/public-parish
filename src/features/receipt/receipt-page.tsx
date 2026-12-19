@@ -1,5 +1,6 @@
-import { Link } from '@tanstack/react-router'
+import { Link, useRouter } from '@tanstack/react-router'
 import { useQuery } from 'convex/react'
+import { useEffect } from 'react'
 
 import { api } from '../../../convex/_generated/api'
 import { ExternalLink } from '../../components/external-link'
@@ -34,7 +35,44 @@ export function ReceiptPage({
   slug: string
   initial: PublicReceipt | null | undefined
 }) {
-  const live = useQuery(api.receipts.public.bySlug, { slug })
+  const router = useRouter()
+  const cutover = useQuery(api.v3.public.getCutoverConfig)
+  const isV3 = cutover?.readerMode === 'v3'
+  const legacyRedirect = useQuery(
+    api.v3.public.resolveLegacyReceiptSlug,
+    isV3 ? { legacySlug: slug } : 'skip',
+  )
+  const awaitingCutover =
+    (cutover === undefined && initial == null) ||
+    (isV3 && legacyRedirect === undefined)
+  const redirectSlug = isV3 ? legacyRedirect?.matterSlug : undefined
+  useEffect(() => {
+    if (!redirectSlug || typeof router.navigate !== 'function') return
+    void router.navigate({
+      to: '/matter/$slug',
+      params: { slug: redirectSlug },
+      replace: true,
+    })
+  }, [redirectSlug, router])
+  const live = useQuery(
+    api.receipts.public.bySlug,
+    awaitingCutover || redirectSlug ? 'skip' : { slug },
+  )
+  if (awaitingCutover) return <ReceiptPlaceholder />
+  if (redirectSlug) {
+    return (
+      <div className="py-4" data-testid="v3-legacy-redirect">
+        <PageTitle>Moving to the updated record…</PageTitle>
+        <p className="lede mt-4">
+          This link now lives at the updated matter page.{' '}
+          <Link params={{ slug: redirectSlug }} to="/matter/$slug">
+            Open the updated record
+          </Link>
+          .
+        </p>
+      </div>
+    )
+  }
   const receipt = live === undefined ? initial : live
   if (receipt === undefined) return <ReceiptPlaceholder />
   if (receipt === null) {

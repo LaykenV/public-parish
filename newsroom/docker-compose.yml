@@ -1,0 +1,84 @@
+services:
+  newsroom-writer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: public-parish-newsroom-writer
+    command: ["start"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+      # Writable ephemeral home for bundled Claude/Codex CLIs under read_only: true.
+      # If authenticating via host CLI credentials instead, swap in a read-only credential bind mount.
+      - /home/newsroom:rw,nosuid,size=128m
+    volumes:
+      # Ephemeral writer cache only. Never mount host repos, prod keys, or reviewer tokens.
+      - newsroom_writer_cache:/var/cache/newsroom
+    environment:
+      CONVEX_SITE_URL: ${CONVEX_SITE_URL:?CONVEX_SITE_URL is required}
+      # Writer service holds ONLY V3_NEWSROOM_TOKEN (NEVER V3_REVIEWER_TOKEN).
+      V3_NEWSROOM_TOKEN: ${V3_NEWSROOM_TOKEN:?V3_NEWSROOM_TOKEN is required}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
+      BULK_MODEL_ID: ${BULK_MODEL_ID:-google/gemini-helium}
+      FIRECRAWL_LOCAL_URL: ${FIRECRAWL_LOCAL_URL:-http://host.docker.internal:3002}
+      NEWSROOM_OCR_PDFTOTEXT_FALLBACK: ${NEWSROOM_OCR_PDFTOTEXT_FALLBACK:-false}
+      NEWSROOM_VIDEO_CLI_ENABLED: ${NEWSROOM_VIDEO_CLI_ENABLED:-false}
+      FRONTIER_PROVIDER: ${FRONTIER_PROVIDER:-auto}
+      CLAUDE_CLI_BIN: ${CLAUDE_CLI_BIN:-claude}
+      CODEX_CLI_BIN: ${CODEX_CLI_BIN:-codex}
+      HARNESS_VERSION: ${HARNESS_VERSION:-v3.0.0}
+      NEWSROOM_CACHE_DIR: /var/cache/newsroom
+      NEWSROOM_WORKER_ID: ${NEWSROOM_WORKER_ID:-newsroom-writer-1}
+      NEWSROOM_POLL_INTERVAL_MS: ${NEWSROOM_POLL_INTERVAL_MS:-15000}
+      NEWSROOM_HEARTBEAT_INTERVAL_MS: ${NEWSROOM_HEARTBEAT_INTERVAL_MS:-20000}
+      NEWSROOM_REVIEW_POLL_INTERVAL_MS: ${NEWSROOM_REVIEW_POLL_INTERVAL_MS:-2000}
+      NEWSROOM_REVIEW_WAIT_TIMEOUT_MS: ${NEWSROOM_REVIEW_WAIT_TIMEOUT_MS:-120000}
+
+  newsroom-reviewer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: public-parish-newsroom-reviewer
+    command: ["reviewer"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+      # Writable ephemeral home for bundled Claude/Codex CLIs under read_only: true.
+      # If authenticating via host CLI credentials instead, swap in a read-only credential bind mount.
+      - /home/newsroom:rw,nosuid,size=128m
+    volumes:
+      # Ephemeral reviewer cache only. Never mount host repos, prod keys, or writer tokens.
+      - newsroom_reviewer_cache:/var/cache/newsroom
+    environment:
+      CONVEX_SITE_URL: ${CONVEX_SITE_URL:?CONVEX_SITE_URL is required}
+      # Reviewer service holds ONLY V3_REVIEWER_TOKEN (NEVER V3_NEWSROOM_TOKEN).
+      V3_REVIEWER_TOKEN: ${V3_REVIEWER_TOKEN:?V3_REVIEWER_TOKEN is required}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-https://openrouter.ai/api/v1}
+      REVIEWER_PRIMARY_MODEL_ID: ${REVIEWER_PRIMARY_MODEL_ID:-meta/muse-ember-1.1}
+      REVIEWER_SECONDARY_MODEL_ID: ${REVIEWER_SECONDARY_MODEL_ID:-deepseek/deepseek-v4.1-flash}
+      CLAUDE_CLI_BIN: ${CLAUDE_CLI_BIN:-claude}
+      CODEX_CLI_BIN: ${CODEX_CLI_BIN:-codex}
+      HARNESS_VERSION: ${HARNESS_VERSION:-v3.0.0}
+      NEWSROOM_CACHE_DIR: /var/cache/newsroom
+      NEWSROOM_REVIEWER_ID: ${NEWSROOM_REVIEWER_ID:-newsroom-reviewer-1}
+      NEWSROOM_REVIEWER_POLL_INTERVAL_MS: ${NEWSROOM_REVIEWER_POLL_INTERVAL_MS:-5000}
+
+volumes:
+  newsroom_writer_cache:
+  newsroom_reviewer_cache:

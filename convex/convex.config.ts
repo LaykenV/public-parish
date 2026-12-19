@@ -39,6 +39,10 @@ const app = defineApp({
     SOURCE_MONITORING_ENABLED: v.optional(v.string()),
     STUDIO_API_KEY: v.optional(v.string()),
     PUBLIC_SITE_URL: v.optional(v.string()),
+    V3_NEWSROOM_TOKEN: v.optional(v.string()),
+    V3_REVIEWER_TOKEN: v.optional(v.string()),
+    V3_POLL_MAX_BODIES: v.optional(v.string()),
+    V3_POLL_MAX_DOCS_PER_BODY: v.optional(v.string()),
   },
 })
 

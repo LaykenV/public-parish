@@ -40,6 +40,7 @@ import { handoffTables } from './pipeline/handoffSchema'
 import { pipelineTables } from './pipeline/tables'
 import { historyTables } from './pipeline/historySchema'
 import { modelTables } from './pipeline/modelSchema'
+import { v3Tables } from './v3/schema'
 
 export default defineSchema({
   ...pipelineTables,
@@ -49,6 +50,7 @@ export default defineSchema({
   ...liveDeliveryTables,
   ...historyTables,
   ...modelTables,
+  ...v3Tables,
 
   // Sources and ingestion
 

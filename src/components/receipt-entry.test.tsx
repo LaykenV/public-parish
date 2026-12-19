@@ -1,3 +1,4 @@
+import { getFunctionName } from 'convex/server'
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -87,15 +88,22 @@ const tracker = {
 
 function surfaces(row: PublicReceipt) {
   const feed = renderToStaticMarkup(<ReceiptEntry receipt={row} />)
+  query.mockImplementation((ref: unknown) => {
+    const name = getFunctionName(ref as never)
+    if (name === 'v3/public:getCutoverConfig') {
+      return { readerMode: 'v2', alertsMode: 'paused', updatedAt: 0 }
+    }
+    if (name === 'receipts/public:byTracker') return [row]
+    if (name === 'receipts/public:overview') {
+      return {
+        trackers: [{ trackerId: tracker._id, receipts: 3, dollars: 60_000_000 }],
+      }
+    }
+    return undefined
+  })
   const page = renderToStaticMarkup(
     <ReceiptPage slug={row.slug} initial={row} />,
   )
-  query
-    .mockReturnValueOnce(undefined)
-    .mockReturnValueOnce([row])
-    .mockReturnValueOnce({
-      trackers: [{ trackerId: tracker._id, receipts: 3, dollars: 60_000_000 }],
-    })
   const timeline = renderToStaticMarkup(
     <TrackerPage slug={tracker.slug} initial={tracker} />,
   )

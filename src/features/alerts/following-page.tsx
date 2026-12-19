@@ -73,13 +73,20 @@ export function FollowingPage({
   place: JurisdictionSlug | undefined
   tracker: string | undefined
 }) {
+  const cutover = useQuery(api.v3.public.getCutoverConfig)
+  const isV3 = cutover?.readerMode === 'v3'
   const trackers = useQuery(api.trackers.featured)
-  const overview = useQuery(api.receipts.public.overview)
-  const live =
+  const coveredJurisdictions = useQuery(
+    api.v3.public.listCoveredJurisdictions,
+    isV3 ? {} : 'skip',
+  )
+  const overview = useQuery(api.receipts.public.overview, isV3 ? 'skip' : {})
+  const v2Live =
     useQuery(
       api.email.matterPublic.alertsEnabled,
-      overview?.hasQuestions ? {} : 'skip',
+      !isV3 && overview?.hasQuestions ? {} : 'skip',
     ) === true
+  const live = isV3 ? cutover.alertsMode === 'v3_live' : v2Live
   const [picks, setPicks] = useState<Array<FollowTarget>>(() => {
     const initial: Array<FollowTarget> = []
     if (place) initial.push({ targetType: 'jurisdiction', targetKey: place })
@@ -88,10 +95,13 @@ export function FollowingPage({
   })
   const [cadence, setCadence] = useState<FollowCadence>('both')
   const [editing, setEditing] = useState(false)
+  const coveredSet = coveredJurisdictions
+    ? new Set(coveredJurisdictions)
+    : null
   const places: Array<Choice> = [
     {
       target: { targetType: 'jurisdiction', targetKey: ALL_JURISDICTIONS_KEY },
-      label: 'All receipts',
+      label: isV3 ? 'All updates' : 'All receipts',
       note: 'State records and every parish',
     },
     {
@@ -104,11 +114,15 @@ export function FollowingPage({
   ).map((slug) => ({
     label: PLACE_LABELS[slug],
     target: { targetType: 'jurisdiction', targetKey: slug },
-    // A capped overview may have missed a parish with records.
-    note:
-      overview &&
-      !overview.capped &&
-      !overview.places.some((entry) => entry.jurisdictionSlug === slug)
+    // A capped V2 overview may have missed a parish with records; V3 checks
+    // active bodies with a successful check and published matters directly.
+    note: isV3
+      ? coveredSet && !coveredSet.has(slug)
+        ? 'No records yet. Alerts start when we add this parish.'
+        : undefined
+      : overview &&
+          !overview.capped &&
+          !overview.places.some((entry) => entry.jurisdictionSlug === slug)
         ? 'No records yet. Alerts start when we add this parish.'
         : undefined,
   }))
@@ -224,7 +238,22 @@ export function FollowingPage({
           </>
         }
       />
-      {overview?.hasQuestions && (
+      {isV3 ? (
+        !live ? (
+          <section
+            className="mt-8 border-t border-line pt-5"
+            data-testid="v3-alerts-paused"
+          >
+            <h2 className="text-lg font-bold tracking-tight">
+              Email alerts are paused
+            </h2>
+            <p className="mt-2 text-ink-soft">
+              You can save your places and trackers now. Alerts will start
+              automatically once sending resumes.
+            </p>
+          </section>
+        ) : null
+      ) : overview?.hasQuestions ? (
         <section className="mt-8 border-t border-line pt-5">
           <h2 className="text-lg font-bold tracking-tight">
             Following a question
@@ -236,7 +265,7 @@ export function FollowingPage({
               ' Question alerts are paused. You can save your choices now.'}
           </p>
         </section>
-      )}
+      ) : null}
     </div>
   )
 }

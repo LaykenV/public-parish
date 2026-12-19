@@ -1,0 +1,7 @@
+[Unit]
+Description=Forward the dev writer socket to loopback Firecrawl Local
+Requires=public-parish-firecrawl.service
+After=public-parish-firecrawl.service
+[Service]
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd 127.0.0.1:3002
+NoNewPrivileges=yes

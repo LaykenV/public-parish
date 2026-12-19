@@ -45,6 +45,11 @@ export const advance = internalMutation({
     outboxId: v.optional(outboxArg),
   }),
   handler: async (ctx, args): Promise<Progress> => {
+    const v3Config = await ctx.db
+      .query('v3CutoverConfig')
+      .withIndex('by_key', (q) => q.eq('key', 'default'))
+      .unique()
+    if (v3Config?.readerMode === 'v3') return { state: 'off' }
     const permit = await activePermit(ctx, args.epoch)
     if (!permit) return { state: 'off' }
     if (args.epoch === undefined) await observeDue(ctx, Date.now())
@@ -128,6 +133,11 @@ export const enqueue = internalMutation({
   args: { outboxId: outboxArg, manage: v.string(), unsubscribe: v.string() },
   returns: v.boolean(),
   handler: async (ctx, args) => {
+    const v3Config = await ctx.db
+      .query('v3CutoverConfig')
+      .withIndex('by_key', (q) => q.eq('key', 'default'))
+      .unique()
+    if (v3Config?.readerMode === 'v3') return false
     const now = Date.now()
     const box = await ctx.db.get('pipelineDeliveryOutbox', args.outboxId)
     if (!box || box.state !== 'planned') return false

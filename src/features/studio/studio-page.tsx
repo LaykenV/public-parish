@@ -12,6 +12,7 @@ import { PageTitle } from '../../components/section'
 import { CardsTab } from './cards-tab'
 import { HealthTab } from './health-tab'
 import { RadarTab } from './radar-tab'
+import { NewsroomConsole } from '../v3/newsroom-console'
 
 export type StudioTab = 'radar' | 'cards' | 'health'
 
@@ -36,6 +37,7 @@ const title = <PageTitle>Studio</PageTitle>
 export function StudioPage({ tab, slug }: { tab: StudioTab; slug?: string }) {
   const user = useQuery(api.auth.currentUser)
   const { signOut } = useAuthActions()
+  const [newsroomOpen, setNewsroomOpen] = useState(false)
   if (user === undefined) {
     return (
       <div aria-busy="true" aria-label="Loading studio">
@@ -77,20 +79,35 @@ export function StudioPage({ tab, slug }: { tab: StudioTab; slug?: string }) {
       >
         {TABS.map(([key, label]) => (
           <Link
-            aria-current={tab === key ? 'page' : undefined}
+            aria-current={!newsroomOpen && tab === key ? 'page' : undefined}
             className="pill text-ink no-underline aria-[current=page]:border-violet aria-[current=page]:bg-violet aria-[current=page]:text-on-violet"
             key={key}
+            onClick={() => setNewsroomOpen(false)}
             search={{ tab: key }}
             to="/studio"
           >
             {label}
           </Link>
         ))}
+        <button
+          aria-current={newsroomOpen ? 'page' : undefined}
+          className="pill text-ink no-underline aria-[current=page]:border-violet aria-[current=page]:bg-violet aria-[current=page]:text-on-violet"
+          onClick={() => setNewsroomOpen(true)}
+          type="button"
+        >
+          Newsroom (V3)
+        </button>
       </nav>
       <div className="mt-8">
-        {tab === 'radar' ? <RadarTab /> : null}
-        {tab === 'cards' ? <CardsTab slug={slug} /> : null}
-        {tab === 'health' ? <HealthTab /> : null}
+        {newsroomOpen ? (
+          <NewsroomConsole />
+        ) : (
+          <>
+            {tab === 'radar' ? <RadarTab /> : null}
+            {tab === 'cards' ? <CardsTab slug={slug} /> : null}
+            {tab === 'health' ? <HealthTab /> : null}
+          </>
+        )}
       </div>
     </>
   )
